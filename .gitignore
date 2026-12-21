@@ -11,16 +11,27 @@ local.properties
 *.keystore
 *.p12
 keystore.properties
-signing/
+/signing/
 
 # Secrets — never commit credentials, tokens, or account material
 .env*
 *.env
 !.env.example
-*cookie*
-*musickey*
-*credential*
-*secret*
+# Narrowed from broad substring patterns per Codex review (REVIEW-M0-AGY.md, a0cf21e)
+# so source/resource paths (e.g. account/cookie/Store.kt, musickey.rs, credential/Vault.kt, ic_secret.xml) are never ignored.
+/secrets/
+*cookie*.json
+*cookie*.txt
+*.cookie
+*musickey*.json
+*musickey*.txt
+*.musickey
+*credential*.json
+*credential*.properties
+*credential*.txt
+*secret*.json
+*secret*.properties
+*secret*.txt
 *.pem
 # Note: *.key may clash with ordinary source/resource files ending in .key;
 # add an explicit negation (!path/to/file.key) if a legitimate non-secret .key file is ever needed.
