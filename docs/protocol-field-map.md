@@ -1,0 +1,20 @@
+# E2 协议字段对照
+
+仅核对本地源码，未登录、未请求服务端。表内“已核”指字段名有源码证据，未验证线上必填性、签名选择、返回类型兼容性及应用 my.elyms.music 回跳登记。只记录接口事实，未引入参考实现。
+
+- Q 为 QQMusicApi/qqmusic_api/（GPL），Y 为 YAQMC/crates/yaqmc-provider-qqmusic/src/（GPL）。
+- W 为 QMusicWatch/app/src/main/java/com/ronan/qmusicwatch/network/ApiClient.kt（Apache-2.0），K 为 qq-music-api-yakult/src/services/user/playlistTracks.ts（MIT）。
+- CGI 均为 POST https://u.y.qq.com/cgi-bin/musicu.fcg 或签名分支 https://u.y.qq.com/cgi-bin/musics.fcg 。Q core/executor.py 已核单调用请求 comm、req_0.{module,method,param} 和响应 code、req_0.{code,data}。下表列 param 与 data，构造器不注入设备、签名或会话。
+- D 表示目录 id（tid/dissid）、dirid（dirId）、title（dirName/dissname/name）、songnum（songNum/song_cnt），别名见 Q models/base.py。P 表示 disstid、dirid、song_begin（从零开始）、song_num、tag、userinfo、orderlist。T 表示 code、subcode、dirinfo（D、creator.musicid/nick）、songlist_size、songlist[].id/mid/title、total_song_num、hasmore，见 Q models/songlist.py、models/base.py。
+
+|端点与方法|请求|响应|证据与许可见上|状态|
+|---|---|---|---|---|
+|GET graph.qq.com/oauth2.0/authorize → y.qq.com/portal/wx_redirect.html（HTTPS）|state、redirect_uri|login_type=1、surl、state、code|Y qqmusic/oauth.rs|已核 QQ 渠道回跳形状|
+|QQConnectLogin.LoginServer / QQLogin|code，comm.tmeLoginType=2|musicid、str_musicid、musickey、openid、access_token、refresh_token、refresh_key、encryptUin、musickeyCreateTime、keyExpiresIn、loginType|Q modules/login.py、models/request.py，Y qmapi/credential.rs|已核|
+|music.musicasset.PlaylistBaseRead / GetPlaylistByUin|uin 字符串|total、bFinish、v_playlist[]（D、uin）|Q modules/user.py、models/user.py，K、W|已核，DTO 采用布尔 bFinish，W 另容忍数字|
+|music.srfDissInfo.DissInfo / CgiGetDiss（我喜欢）|P，disstid=0、dirid=201、enc_host_uin|T|Q modules/user.py，W|已核|
+|music.srfDissInfo.DissInfo / CgiGetDiss（详情）|P、onlysonglist|T|Q modules/songlist.py，K、W|已核|
+|music.vkey.GetEVkey / CgiGetEVkey 或 music.vkey.GetVkey / UrlGetVkey|uin、guid、ctx、filename[]、songmid[]、songtype[]|expiration、midurlinfo[].songmid/filename/result/purl/vkey/ekey|Q modules/song.py、models/song.py，Y qmapi/vkey.rs，W 旁证 UrlGetVkey|已核，按 filename 关联，F0M0 .mflac、M800 .mp3、C400 .m4a 表示请求档位|
+|music.musichallSong.PlayLyricInfo / GetPlayLyricInfo|songId 或 songMid、type、qrc、trans、roma、lrc_t、qrc_t、trans_t、roma_t、needSingingAnnotations|songID、lyric、trans、roma、lrc_t、qrc_t、trans_t、roma_t|Q modules/lyric.py、models/lyric.py，Y qmapi/lyric.rs，W|已核，qrc=0/1 请求逐行/逐字，均读 lyric，实际格式待内容核验|
+
+未核实字段 1 项。取址的 sip 在所选 Q 响应模型中未确认，未纳入 DTO。禁止据 filename 推定实际音质。登录错误码依据 Q modules/login.py，地区与挑战由明确的外部信号传入。按项目 §7 保留播放 104003 和搜索 2001 的未知原因。
