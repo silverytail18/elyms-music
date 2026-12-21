@@ -94,6 +94,7 @@ class QueueStore(private val file: File) {
                 snapshot.history.forEach { out.uuid(it) }
             }
             val payload = buffer.toByteArray()
+            if (12 + payload.size > MAX_BYTES) return QueueError.INVALID
             val target = file.absoluteFile.toPath()
             val directory = Files.createDirectories(requireNotNull(target.parent))
             val temp = Files.createTempFile(directory, "queue-", ".tmp")

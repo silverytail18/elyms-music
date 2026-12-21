@@ -39,7 +39,8 @@ data class QueueSnapshot(
             order.size == ids.size && order.toSet() == ids &&
             (shuffle || items.indices.all { items[it].entryId == order[it] }) &&
             (if (ids.isEmpty()) currentEntryId == null else currentEntryId in ids) &&
-            history.size <= HISTORY_LIMIT && history.all { it in ids }
+            history.size <= HISTORY_LIMIT && history.all { it in ids } &&
+            (history.isEmpty() || history.last() != currentEntryId)
     }
 
     override fun toString() = "QueueSnapshot(version=$version, size=${items.size})"

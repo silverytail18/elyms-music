@@ -26,9 +26,9 @@ class QueueEngine : PlaybackQueue {
             if (!synchronized(lock) { this in observers }) return
             try {
                 listener(value)
-            } catch (_: Exception) {
-                // A faulty consumer must not roll back a committed transition or block others.
+            } catch (failure: Throwable) {
                 close()
+                if (failure !is Exception) throw failure
             }
         }
     }
@@ -41,15 +41,30 @@ class QueueEngine : PlaybackQueue {
             if (draining || pending.isEmpty()) return result
             draining = true
         }
-        while (true) {
-            val notify = synchronized(lock) {
-                pending.pollFirst() ?: run {
-                    draining = false
-                    return result
+        var ownsDrain = true
+        var firstFailure: Throwable? = null
+        try {
+            while (true) {
+                val notify = synchronized(lock) {
+                    // Release atomically with the empty check. Another writer may take over immediately.
+                    pending.pollFirst().also {
+                        if (it == null) {
+                            draining = false
+                            ownsDrain = false
+                        }
+                    }
+                } ?: break
+                try {
+                    notify()
+                } catch (failure: Throwable) {
+                    if (firstFailure == null) firstFailure = failure
                 }
             }
-            notify()
+        } finally {
+            if (ownsDrain) synchronized(lock) { draining = false }
         }
+        firstFailure?.let { throw it }
+        return result
     }
 
     private fun publish(next: QueueSnapshot) {

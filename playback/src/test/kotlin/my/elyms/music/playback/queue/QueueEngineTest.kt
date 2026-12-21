@@ -109,15 +109,105 @@ class QueueEngineTest {
         assertEquals(songs.first(), queue.movePrevious())
     }
 
+    @Test fun emptyQueueOperations() {
+        with(QueueEngine()) {
+            assertNull(peekNext(true))
+            assertNull(peekNext(false))
+            assertNull(moveNext(false))
+            assertFalse(remove(UUID.randomUUID()))
+            assertFalse(move(0, 0))
+            setShuffle(true, 42)
+            val empty = QueueSnapshot(shuffle = true, seed = 42)
+            assertEquals(empty, snapshot())
+            clear()
+            assertEquals(empty, snapshot())
+        }
+    }
+
+    @Test fun singleItemReplayDoesNotPublishOrPushHistory() {
+        val song = songs.first()
+        for (mode in RepeatMode.values()) with(QueueEngine()) {
+            enqueueLast(song)
+            setRepeatMode(mode)
+            val initial = snapshot()
+            val seen = mutableListOf<QueueSnapshot>()
+            observe { seen.add(it) }
+            assertTrue(move(0, 0))
+            for (auto in listOf(false, true)) {
+                val replay = mode == RepeatMode.ALL || (mode == RepeatMode.ONE && auto)
+                val expected = if (replay) song else null
+                assertEquals(expected, peekNext(auto))
+                assertEquals(expected, moveNext(auto))
+            }
+            assertEquals(initial, snapshot())
+            assertTrue(snapshot().history.isEmpty())
+            assertEquals(listOf(initial), seen)
+            setShuffle(true, 42)
+            assertEquals(initial.copy(shuffle = true, seed = 42), snapshot())
+        }
+    }
+
+    @Test fun historyKeepsOnlyLast1024Transitions() {
+        val queue = QueueEngine()
+        songs.forEach { queue.enqueueLast(it) }
+        queue.setRepeatMode(RepeatMode.ALL)
+        val departed = List(1025) { index -> songs[index % songs.size] }
+        repeat(1024) { queue.moveNext(false) }
+        assertEquals(departed.take(1024).map { it.entryId }, queue.snapshot().history)
+        assertTrue(queue.snapshot().isValid())
+        queue.moveNext(false)
+        val full = departed.map { it.entryId }
+        assertEquals(full.drop(1), queue.snapshot().history)
+        assertFalse(queue.snapshot().copy(history = Snapshot(full)).isValid())
+        for (song in departed.drop(1).asReversed()) assertEquals(song, queue.movePrevious())
+        assertNull(queue.movePrevious())
+    }
+
+    @Test fun rejectsHistoryEndingAtCurrentEntry() {
+        val queue = QueueEngine()
+        queue.enqueueLast(songs[0])
+        queue.enqueueLast(songs[1])
+        val invalid = queue.snapshot().copy(history = Snapshot(listOf(songs[1].entryId, songs[0].entryId)))
+        assertFalse(invalid.isValid())
+        assertFalse(queue.restore(invalid))
+        assertEquals(QueueSnapshot(), queue.snapshot())
+    }
+
+    @Test fun assertionErrorDoesNotStallNotifications() {
+        val queue = QueueEngine()
+        val faulty = mutableListOf<Int>()
+        val seen = mutableListOf<Int>()
+        val failure = AssertionError("boom")
+        queue.observe {
+            faulty.add(it.items.size)
+            if (it.items.size == 1) throw failure
+        }
+        queue.observe { seen.add(it.items.size) }
+        assertSame(failure, runCatching { queue.enqueueLast(songs[0]) }.exceptionOrNull())
+        assertEquals(listOf(0, 1), seen)
+        queue.enqueueLast(songs[1])
+        val late = mutableListOf<Int>()
+        queue.observe { late.add(it.items.size) }
+        queue.clear()
+        assertEquals(listOf(0, 1), faulty)
+        assertEquals(listOf(0, 1, 2, 0), seen)
+        assertEquals(listOf(2, 0), late)
+    }
+
     @Test fun invalidRestoreResetsEverything() {
         val queue = QueueEngine()
         queue.enqueueLast(songs.first())
+        queue.enqueueLast(songs[1])
         val good = queue.snapshot()
         for (bad in listOf(
             good.copy(version = 0), good.copy(currentEntryId = null),
             good.copy(history = Snapshot(listOf(UUID.randomUUID()))),
             good.copy(order = Snapshot(emptyList())),
-            good.copy(items = Snapshot(listOf(songs.first(), songs.first())))
+            good.copy(items = Snapshot(listOf(songs.first(), songs.first()))),
+            good.copy(order = Snapshot(good.order.reversed())),
+            good.copy(shuffle = true, order = Snapshot(List(2) { songs.first().entryId })),
+            QueueSnapshot(currentEntryId = songs.first().entryId),
+            QueueSnapshot(history = Snapshot(listOf(songs.first().entryId)))
         )) {
             assertTrue(queue.restore(good))
             assertFalse(queue.restore(bad))
