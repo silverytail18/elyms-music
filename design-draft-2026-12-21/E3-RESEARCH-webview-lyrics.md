@@ -1,6 +1,6 @@
 # E3 专项研究：WebView OAuth 兼容 / `wtloginmqq://` 外跳 / 歌词 `crypt=1`
 
-- **文档性质**：研究与修订提案（不修改任何既有代码与已冻结契约；待 Codex 复核与协调者终审后按建议阶段另行落地）。
+- **文档性质**：研究与修订提案（状态更新：2026-12-21 验证轮 V3 已将 **§1.3 T04 WebView 规格修订** 与 **§2.3 `wtloginmqq://` 外跳决策层** 落地代码与正式规格文档，见提交 `5779205`、`2eef70e` 及正式规格 [`docs/t04-webview-spec.md`](../docs/t04-webview-spec.md)，**正式取代**旧 E2「全关 JS / DOM Storage + 仅放行 GET 6 路径」口径；系统 Intent `startActivity` 拉起待 K80 真机验证，§3 歌词 `crypt=1` 与 §4 实登闭环前置另行推进）。
 - **任务来源**：S1 签收证据包（`design-draft-2026-12-21/S1-EVIDENCE-DRAFT.md`）§6 未验项第 2 条，经银拾授权联网与只读参考仓检索求解；本版依次依据 R3 复核意见（`design-draft-2026-12-21/review-e3-research-by-codex.md`）与 R3b 复验意见（`design-draft-2026-12-21/review-e3-research-rereview-by-codex.md`）完成修订。
 - **日期**：2026-12-21
 - **主责 / 复核**：agy（主责） / Codex（复核）
@@ -82,7 +82,9 @@
   2. `shouldInterceptRequest` **仅接收网络请求的首跳**（HTTP 3xx 重定向的后续跳不会再次回调），且不覆盖 `blob:`、`javascript:` 等非网络子资源；
   3. `onPageStarted` 仅在主帧开始加载时通知，**既不能保证在请求数据发送前拦截，也未承诺响应已到达或每一个重定向目标都必然获通知**；且 `WebView.stopLoading()` 只停止当前正在进行的加载，不能作为平台层必然阻止展示的硬保证。
 
-### 1.3 结论与受控开启方案（T04 规格修订提案）
+### 1.3 结论与受控开启方案（T04 规格修订 —— 已落地，取代旧「全关 JS/DOM」口径）
+
+> **落地状态（2026-12-21 验证轮 V3）**：本节规格修订已于提交 `5779205`（代码）与 `2eef70e`（单测）落地，正式规格及真页匿名静态分析证据见 [`docs/t04-webview-spec.md`](../docs/t04-webview-spec.md)。旧 E2「全关 JS / DOM Storage + `require(!javascript)` + 仅放行 GET 6 路径」口径已被正式取代。
 
 **核心结论（风险判断 + 提案）**：当前 T04「全关 JS / DOM Storage + 仅放行 GET 6 路径」在真实腾讯 OAuth 页面上存在高概率无法渲染或无法提交表单的风险。建议按「最小放行面」修订 T04 规格：**受控开启 JS 与 DOM Storage、放宽主帧到 9 域精确 HTTPS 白名单、按 WebView API 边界分层落实方法限制与回调信任边界、继续死锁 JS 桥与本地访问，并补齐串行化的浏览器状态清理策略**。
 
@@ -228,7 +230,9 @@
    - `LoginActivity` 维持 `android:exported="false"`；
    - 回跳仍完全收口于 `LoginMachine.callback` 的 5 重校验（`attemptId` 一次消费、`AwaitingCallback`、`120s` 超时、`allowedPage(source)`、`state` 一致性）及 `AccountVault` 代次守卫。
 
-### 2.3 结论与外跳处理规则提案
+### 2.3 结论与外跳处理规则（决策层已落地，系统 Intent 拉起待 K80 验）
+
+> **落地状态（2026-12-21 验证轮 V3）**：`wtloginmqq://ptlogin/qlogin` 规则校验、结构化决策（待确认 / 单弹窗去重拦截 / 来源不明拒绝）及 5 项原子复查逻辑已于提交 `5779205` / `2eef70e` 落地（见 [`docs/t04-webview-spec.md`](../docs/t04-webview-spec.md)）；系统 `startActivity` 拉起与弹窗 UI 留待 K80 真机验证阶段接线。
 
 | 维度 | 提案规则 |
 |---|---|
@@ -361,7 +365,7 @@
 
 | 受影响契约 / 文档 / 模块 | 影响内容 | 性质 | 建议落地阶段 |
 |---|---|---|---|
-| **T04 规格**（`Navigation.kt`、`LoginWebView.kt`、`LoginActivity.kt`、`LoginMachineTest.kt`、`app/AndroidManifest.xml`） | ① `WebViewRestrictionSpec` 允许 `javascript=true`、`domStorage=true`，保留其余死锁不变量；② 主帧白名单扩为 9 域精确 HTTPS 源（同步在 `LoginMachineTest.kt:44-53` 确认显式 `:443` 与异常路径负例回归保留）；③ 按执行点 A/B/C/D 重构拦截与方法限制：区分 `pendingMainFrameTarget` 与 `confirmedMainFramePage`（页面变化/失败/失配即作废，来源不明拒绝消费回调或外跳），严禁回调前缀放行与子帧通用 HTTPS 放行，执行点 C 先拒回调候选再分主帧/非主帧并声明子帧识别限制，执行点 D 收到失配通知时尽力停止、应用层不消费回调、不展示列为实测目标并配失败处置，补非白名单主帧 POST、跨域保留方法重定向与子帧 POST 三类验收用例；④ `callbackCode` 保留精确路径与唯一参数校验并防御性修 `+` 解码；⑤ 接入 `wtloginmqq://ptlogin/qlogin` 外跳（每次确认 + 单弹窗去重 + 失配/变页即作废 + 确认时复查实际顶层页与原页面绑定/等待态/尝试 ID/期限/代次 + 失败兜底）；⑥ 补跨尝试清理门控（等待结束删除回调后 `flush()` 收尾并放行下次启动、页面失效只禁旧业务回调而清理完成信号仍释放门控、延迟旧删除回调并立即重入验收、`WebStorage` 尽力清理）、`onReceivedSslError` 取消与 `excludeFromRecents` | 修订已冻结 T04 规格（需 Codex 复核 + 协调者批准） | **E2 真机联调前置 / E3 同步补丁**（与 §4 实登前置项分期推进） |
+| **T04 规格**（`Navigation.kt`、`LoginWebView.kt`、`LoginActivity.kt`、`LoginMachineTest.kt`、`WebViewPolicyTest.kt`、`app/AndroidManifest.xml`） | ① `WebViewRestrictionSpec` 允许 `javascript=true`、`domStorage=true`，保留其余死锁不变量；② 主帧白名单扩为 9 域精确 HTTPS 源（同步在 `LoginMachineTest.kt:44-53` 确认显式 `:443` 与异常路径负例回归保留）；③ 按执行点 A/B/C/D 重构拦截与方法限制：区分 `pendingMainFrameTarget` 与 `confirmedMainFramePage`（页面变化/失败/失配即作废，来源不明拒绝消费回调或外跳），严禁回调前缀放行与子帧通用 HTTPS 放行，执行点 C 先拒回调候选再分主帧/非主帧并声明子帧识别限制，执行点 D 收到失配通知时尽力停止、应用层不消费回调、不展示列为实测目标并配失败处置，补非白名单主帧 POST、跨域保留方法重定向与子帧 POST 三类验收用例；④ `callbackCode` 保留精确路径与唯一参数校验并防御性修 `+` 解码；⑤ 接入 `wtloginmqq://ptlogin/qlogin` 外跳决策（每次确认 + 单弹窗去重 + 失配/变页即作废 + 确认时复查实际顶层页与原页面绑定/等待态/尝试 ID/期限/代次；系统 Intent 拉起待 K80 验）；⑥ 补跨尝试清理门控（等待结束删除回调后 `flush()` 收尾并放行下次启动、页面失效只禁旧业务回调而清理完成信号仍释放门控、延迟旧删除回调并立即重入验收、`WebStorage` 尽力清理）、`onReceivedSslError` 取消与 `excludeFromRecents` | **已落地（`5779205`、`2eef70e`，见 `docs/t04-webview-spec.md`，正式取代旧 E2「全关 JS/DOM + 6 路径」口径）**；系统 Intent 拉起与真机验证待 K80 | **验证轮 V3 已落地（待 Codex 复核 + CI + K80 真机验证）** |
 | **T03 联测与竞态约束**（`AccountVault`、`LoginMachine`、`LoginMachineTest`） | 补列浏览器清理与 T03 联测项：验证浏览器清理**不得删除已提交凭据、不得自行推进代次**；验证退出、切号、转 T05 扫码后旧 WebView 请求或迟到兑换回调**不得提交凭据或清掉新会话**；保留 `LoginMachine.callback` 兑换前代次检查与 `AccountVault.login` 提交守卫，**不修改 T03 凭据存储格式** | 增量联测与竞态守卫确认（不改存储格式） | **随 T04 修订与 §4 接线同步联测** |
 | **§4 实登闭环前置接线**（`:app` / `:data` / `:ui`） | 合并清单 `INTERNET` 权限核验、替换 `newLoginPlaceholder` 绑定真实入口与状态机、实现真实 `AuthGateway` 兑换与候选验证、补取消及转 T05 扫码路由接线 | 实登闭环前置工程（独立于页面规则修订） | **实登联调前分期落地** |
 | **T02 协议 DTO 与单测**（`Wire.kt`、`WireTest.kt`、`docs/protocol-field-map.md`） | `Lyrics` 新增 `crypt: Int = 1`；`LyricPayload` 可选补 `crypt`/`qrc`；在 `WireTest.kt:34-44` 验证 `encodeDefaults = true` 下的实际请求、可选响应字段与旧样本兼容；`protocol-field-map.md` 按修正后的证据等级登记（逐样本观察，不写成通用协议保证） | 增量修订 T02 DTO（向后兼容） | **T16-B（E5 末）** 或随 E3 协议小修一并登记 |
