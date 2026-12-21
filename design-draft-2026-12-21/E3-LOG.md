@@ -12,3 +12,5 @@
 - 2026-12-21 21:16 CST 事件：worker B（Codex，T08）读 DECISION.md 后以「不协助为第三方播放器接入受保护音乐解密路径」为由拒绝执行，未做任何改动，已批准其发送 worker_done(failed)。协调者处置：以合规审计定位重写简报 B2（纯许可证审计 + 抽象接口/假实现、明确不含解密实现与链接）重试一次；若再拒，改派并在报告中如实记录。worker A 探针脚本审批已放行（只读匿名请求，简报内授权）；worker C 正常推进中。
 - 2026-12-21 21:35 CST 集成：worker A 两提交（9866d90 T07、0051279 T09，经 bundle 从韩国机取回拣入）、worker B2 四提交（75b5aa4 补审、ad23484 接口、4b7bdf5 假实现与测试、7d930cc 决策稿）已拣入 impl/e3-source 并推送。韩国机克隆 origin 为 HTTPS 无凭据，worker 提交经 git bundle 转移（已知机制问题，非 worker 之误）。
 - 2026-12-21 21:38 CST bootstrap-locks run 50809717753 成功（新增 okhttp 4.12.0），产物已复核：app/data/source 锁文件与 verification-metadata 更新，其余模块不变。
+- 2026-12-21 21:47 CST Actions：push run 50810420329 的 verify 成功（candidate/sign/publish 按分支规则跳过）；workflow_dispatch run 50810420770 的 verify 亦成功，candidate 进行中。集成 tip c35f669。
+- 2026-12-21 21:48 CST worker A 实测要点（详见 docs/e3-source.md）：推荐/歌单详情（总数 526）/歌手（1012）/专辑字段与分页已实测；免费整曲 C400 与官方试听 RS02 的 purl 均取得（未访问媒体）；sip 六次均为空数组、回退主机未验可达；四类匿名搜索（Mobile+Desktop 两模块、含 searchid 变体）全部返回空页——非空搜索未验，是本轮最大未验缺口。worker C 仍在研究中（多次 refs 读权限已逐条放行）。
