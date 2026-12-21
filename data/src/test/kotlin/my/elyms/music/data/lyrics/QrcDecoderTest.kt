@@ -453,4 +453,116 @@ class QrcDecoderTest {
         assertFalse(guard.record(Operation.LYRICS, "track-2", f2.kind))
         assertTrue(guard.record(Operation.LYRICS, "track-3", f3.kind))
     }
+
+    // --- 4. R2 blocker 4 & suggestions regression tests (F5) ---
+
+    @Test
+    fun scalesLinearlyOnLongMalformedEntitiesParensAndLrcTags() {
+        val smallN = 12_000
+        val largeN = 60_000 // 5x scale: linear ~5x, quadratic ~25x
+
+        fun measureQrc(contentBuilder: (Int) -> String): Pair<Long, Long> {
+            val c1 = ScanCounter()
+            val xml1 = """<QrcInfos><LyricInfo><Lyric_1 LyricContent="${contentBuilder(smallN)}"/></LyricInfo></QrcInfos>"""
+            val r1 = QrcLyricsMapper.parseDecodedText(xml1, c1)
+            assertTrue(r1 is QrcLinesResult.Parsed)
+
+            val c2 = ScanCounter()
+            val xml2 = """<QrcInfos><LyricInfo><Lyric_1 LyricContent="${contentBuilder(largeN)}"/></LyricInfo></QrcInfos>"""
+            val r2 = QrcLyricsMapper.parseDecodedText(xml2, c2)
+            assertTrue(r2 is QrcLinesResult.Parsed)
+            return c1.steps to c2.steps
+        }
+
+        // 1. Unterminated '&' flood (no ';') and repeated 11-char non-entity '&aaaaaaaaaa'
+        for (builder in listOf<(Int) -> String>(
+            { n -> "[0,1000]" + "&".repeat(n) + "(0,1000)" },
+            { n -> "[0,1000]" + "&aaaaaaaaaa".repeat(n / 11) + "(0,1000)" }
+        )) {
+            val (s1, s2) = measureQrc(builder)
+            assertTrue("expected linear upper bound for largeN=$largeN, got $s2", s2 <= 4L * largeN + 512L)
+            val ratio = s2.toDouble() / s1.toDouble()
+            assertTrue("expected ~5x linear scaling ratio, got $ratio (s1=$s1, s2=$s2)", ratio < 6.5)
+        }
+
+        // 2. Unterminated '(' flood, nested '(' with single trailing ')', and partial '(123,' flood
+        for (builder in listOf<(Int) -> String>(
+            { n -> "[0,1000]" + "(".repeat(n) + "tail(0,1000)" },
+            { n -> "[0,1000]" + "(".repeat(n) + ")tail(0,1000)" },
+            { n -> "[0,1000]" + "(123,".repeat(n / 5) + "tail(0,1000)" }
+        )) {
+            val (s1, s2) = measureQrc(builder)
+            assertTrue("expected linear upper bound for largeN=$largeN, got $s2", s2 <= 4L * largeN + 512L)
+            val ratio = s2.toDouble() / s1.toDouble()
+            assertTrue("expected ~5x linear scaling ratio, got $ratio (s1=$s1, s2=$s2)", ratio < 6.5)
+        }
+
+        // 3. Long malformed LRC '[' without ']' (bounded tag window)
+        val lrcC1 = ScanCounter()
+        assertEquals(
+            QrcLinesResult.Failed(QrcFailureReason.INVALID_QRC_FORMAT, ResultKind.SchemaChanged),
+            QrcLyricsMapper.parseDecodedText("[" + "a".repeat(smallN) + "]", lrcC1)
+        )
+        val lrcC2 = ScanCounter()
+        assertEquals(
+            QrcLinesResult.Failed(QrcFailureReason.INVALID_QRC_FORMAT, ResultKind.SchemaChanged),
+            QrcLyricsMapper.parseDecodedText("[" + "a".repeat(largeN) + "]", lrcC2)
+        )
+        assertTrue("bounded LRC tag scan must stay O(1) per malformed header", lrcC2.steps <= 64L)
+        assertEquals(lrcC1.steps, lrcC2.steps)
+    }
+
+    @Test
+    fun ignoresTrailingAppendedCiphertextBlockAfterCompletedZlibStream() {
+        val qrcXml = """<QrcInfos><LyricInfo><Lyric_1 LyricContent="[0,500]Ok(0,500)"/></LyricInfo></QrcInfos>"""
+        val validHex = encryptSyntheticQrcHex(qrcXml.toByteArray(Charsets.UTF_8))
+
+        // Append a full extra 8-byte encrypted block after the completed zlib stream.
+        // Because QRC has no MAC and Inflater terminates at the zlib stream end marker + Adler-32,
+        // post-stream padding / trailing blocks are ignored rather than rejected.
+        val extraBlockHex = toHex(QrcTripleDes.encryptBlocks("TRAILING".toByteArray(Charsets.US_ASCII)))
+        val withAppendedBlock = validHex + extraBlockHex
+
+        assertEquals(QrcDecodeResult.Decoded(qrcXml), QrcDecoder.decodeHex(withAppendedBlock))
+    }
+
+    @Test
+    fun preservesTrailingUntaggedTextByDegradingOnlyThatLineToLineLevelTiming() {
+        val qrcXml = """
+            <QrcInfos><LyricInfo><Lyric_1 LyricContent="[0,1000]Hel(0,400)lo(400,400) world&#10;[1000,800]Foo(12(1000,400)Bar(1400,400)&#10;[2000,600]Clean(2000,600)"/></LyricInfo></QrcInfos>
+        """.trimIndent()
+
+        val result = QrcLyricsMapper.parseDecodedText(qrcXml)
+        assertTrue(result is QrcLinesResult.Parsed)
+        val parsed = result as QrcLinesResult.Parsed
+        assertTrue(parsed.isWordTimed)
+        assertEquals(
+            listOf(
+                // Line 1 has untagged suffix " world": full text preserved, degraded to line-level timing
+                LyricLine(
+                    startMs = 0L,
+                    text = "Hello world",
+                    words = Snapshot(emptyList())
+                ),
+                // Line 2 verifies digits immediately before a later '(' are preserved as literal text
+                LyricLine(
+                    startMs = 1000L,
+                    text = "Foo(12Bar",
+                    words = Snapshot(
+                        listOf(
+                            TimedWord(1000L, 1400L, "Foo(12"),
+                            TimedWord(1400L, 1800L, "Bar")
+                        )
+                    )
+                ),
+                // Line 3 remains word-timed without interference
+                LyricLine(
+                    startMs = 2000L,
+                    text = "Clean",
+                    words = Snapshot(listOf(TimedWord(2000L, 2600L, "Clean")))
+                )
+            ),
+            parsed.lines
+        )
+    }
 }

@@ -25,9 +25,9 @@
 | **3. QQ 定制 DES — PC-2** | C 半部（0..23）同标准 DES；D 半部（24..47）相对标准 DES 整体 +1 偏移，索引 39 值为 `57`（越出 56 位 CD 寄存器），恒取位 `0` | 标准 DES PC-2 D 半部为 `41..32`（范围 29..56） | 同上（单块 KAT 翻转位 57 即失配，已验证） |
 | **4. QQ 定制 DES — 字节打包** | 64 位数据块与 64 位密钥均按两个 32 位小端整数加载/写回 `(w0 << 32) \| w1`，随后按高位优先（MSB-first）执行置换 | 标准 DES 按 64 位大端字节序读取 | 同上 |
 | **5. 3DES 密钥与级联** | `K1 = "!@#)(*$%"`、`K2 = "123ZXC!@"`、`K3 = "!@#)(NHL"`；ECB 模式逐 8 字节块独立执行 **`DES_Decrypt(K3)` → `DES_Encrypt(K2)` → `DES_Decrypt(K1)`** | 不可用 JCE `DESede/ECB/NoPadding`（单测已显式断言标准 JCE DES 不匹配 KAT） | `wangqr/QQMusicDES`（MIT）、`QMusicWatch`（Apache-2.0）、`QQMusicApi`（GPL-3.0） |
-| **6. 分组填充与流终止** | 不做 PKCS#7 去填充；解密字节直接送入 RFC 1950 zlib `Inflater(false)`，以 zlib 流结束标记终止（自动忽略尾部块对齐字节，含 0 字节精确对齐情形） | 3DES-ECB 无 MAC，密文篡改通过 zlib 头 / deflate / Adler-32 校验暴露为 `ZLIB_CORRUPT` | `QMusicWatch/QqQrcDecoder.kt`（Apache-2.0）、`QQMusicApi/algorithms/__init__.py`（GPL-3.0） |
+| **6. 分组填充与流终止** | 不做 PKCS#7 去填充；解密字节直接送入 RFC 1950 zlib `Inflater(false)`，以 zlib 流结束标记与 Adler-32 校验终止（自动忽略流后的块对齐填充及尾随块，含 0 字节精确对齐情形） | 3DES-ECB 无 MAC：**流内损坏**（篡改或截断属于有效 zlib 流头/主体/Adler-32 范围内的密文块）报 `ZLIB_CORRUPT`；**流后填充或额外追加的整块尾随数据**在 `Inflater.finished()` 后被忽略、不报错（不承诺抗尾随追加的密码学完整性） | `QMusicWatch/QqQrcDecoder.kt`（Apache-2.0）、`QQMusicApi/algorithms/__init__.py`（GPL-3.0） |
 | **7. Zlib 有界解压与严格 UTF-8** | 解压字节上限 `2 MiB`（`2_097_152` bytes）与 UTF-16 字符上限 `2_000_000` chars **独立校验、不等量换算**；严格 UTF-8（`CodingErrorAction.REPORT`）；移除可选 BOM（`\uFEFF`）；拒绝空文本、`U+FFFD` 及非 `\t`/`\n`/`\r` 控制字符 | — | `QMusicWatch`（Apache-2.0）、`YAQMC/qmapi/lyric.rs` 不可读拒显（GPL-3.0）、`E3-RESEARCH` §3.5 #4 |
-| **8. QRC XML / LRC 映射** | 线性无回溯扫描 `<Lyric_1 ... LyricContent="...">`，拒绝 `<!DOCTYPE` / `<!ENTITY`（防 XXE）及实体偷渡控制字符；解析 `[startMs,durMs]` 与 `word(startMs,durMs)` 为 `:domain` 的 `LyricLine` / `TimedWord(startMs, startMs + durMs, text)`；支持 LRC 时间轴回落（适配 `crypt=1, qrc=0` 及译文） | 无 Android XML 框架依赖，可在纯 JVM 单测执行 | QRC 语法见 `E3-RESEARCH` §3.4(2) 与 `QMusicWatch`（Apache-2.0） |
+| **8. QRC XML / LRC 映射** | 严格单向线性 $O(n)$ 扫描：属性提取、`&...;` 实体查找限定 12 字符候选窗口、逐字标记 `word(startMs,durMs)` 单向前向扫描（无回溯、无失败子串复制）、LRC 标签查找限定 32 字符窗口；拒绝 `<!DOCTYPE` / `<!ENTITY`（防 XXE）及实体偷渡控制字符；解析为 `:domain` 的 `LyricLine` / `TimedWord(startMs, startMs + durMs, text)`；单行含未标记后缀时保留完整行文本并仅将该行降级为行级时间轴（维持 `words` 非空时拼接恒等于 `text`，不捏造时间戳） | 无 Android XML 框架依赖，可在纯 JVM 单测执行 | QRC 语法见 `E3-RESEARCH` §3.4(2) 与 `QMusicWatch`（Apache-2.0） |
 
 ---
 
@@ -59,7 +59,7 @@
 | `EMPTY_INPUT` | 输入为空串或全空白 | `SchemaChanged` | 拒绝，不产出空歌词 |
 | `INPUT_TOO_LARGE` | Hex 长度超出上限（默认 4M chars） | `SchemaChanged` | 分配字节数组前即拒绝 |
 | `INVALID_HEX` | 含非 hex 字符、奇数长度或非 16 字符（8B 块）倍数 | `SchemaChanged` | 拒绝 |
-| `ZLIB_CORRUPT` | 密文篡改/截断、非 zlib 数据、deflate 损坏、Adler-32 校验失败或要求预设字典 | `SchemaChanged` | 拒绝 |
+| `ZLIB_CORRUPT` | 有效 zlib 流范围内的密文篡改/截断、非 zlib 数据、deflate 损坏、Adler-32 校验失败或要求预设字典（流后块填充及追加尾随整块在 `Inflater.finished()` 后忽略） | `SchemaChanged` | 拒绝 |
 | `OUTPUT_TOO_LARGE` | 解压字节超 `2 MiB`（zip-bomb）或解码字符超 `2,000,000 chars` | `SchemaChanged` | 立即中止并拒绝 |
 | `INVALID_UTF8` | 解压字节非合法 UTF-8（严格模式） | `SchemaChanged` | 拒绝，不静默替换 `U+FFFD` |
 | `UNREADABLE_TEXT` | 解压结果为空、全空白、含 `U+FFFD` 或含非 `\t`/`\n`/`\r` ASCII 控制字符 | `SchemaChanged` | 拒绝 |
