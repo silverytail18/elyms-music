@@ -1,40 +1,32 @@
-# Android / Gradle
-.gradle/
-build/
-out/
-captures/
+# ==============================================================================
+# Elyms Music — .gitignore (per SYNTHESIS-DRAFT §13)
+# ==============================================================================
+
+# Local SDK / NDK paths (sdk.dir, ndk.dir, etc.)
 local.properties
-*.apk
-*.aab
-*.keystore
+*.local.properties
+
+# Signing files — never commit keystores or signing configs
 *.jks
+*.keystore
+*.p12
 keystore.properties
+signing/
 
-# Kotlin / Java
-*.class
-
-# Rust (decryption layer / FFI)
-target/
-Cargo.lock.orig
-
-# IDE / OS
-.idea/
-*.iml
-.vscode/
-.DS_Store
-
-# Secrets — never commit credentials or account material
+# Secrets — never commit credentials, tokens, or account material
+.env*
 *.env
-.env.*
 !.env.example
 *cookie*
 *musickey*
 *credential*
 *secret*
 *.pem
+# Note: *.key may clash with ordinary source/resource files ending in .key;
+# add an explicit negation (!path/to/file.key) if a legitimate non-secret .key file is ever needed.
 *.key
 
-# Audio / decrypted media — never commit music files
+# Audio / decrypted media — never commit music or decrypted media files
 *.mp3
 *.flac
 *.mflac
@@ -43,8 +35,41 @@ Cargo.lock.orig
 *.aac
 *.mp4
 
-# Local generation metadata
+# Real-device / test records (SYNTHESIS-DRAFT §13: never commit K80 raw logs, captures, or unredacted device records)
+captures/
+device-records/
+test-records/
+
+# Build cache, Android/Gradle, Kotlin/Java, and native build outputs
+.gradle/
+build/
+out/
+.cxx/
+.externalNativeBuild/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+# Native build outputs (prebuilt .so packaging for :rust-bridge will be decided separately later)
+obj/
+*.o
+*.a
+*.so
+
+# Rust (decryption layer / FFI)
+target/
+Cargo.lock.orig
+
+# Local generation metadata (keep theme-assets/elyms-chibi/selected/ originals tracked)
 theme-assets/**/media-generation-*.json
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
 
 # Logs / temp
 *.log
