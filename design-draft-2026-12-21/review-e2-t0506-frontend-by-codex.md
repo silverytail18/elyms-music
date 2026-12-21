@@ -51,3 +51,14 @@
    **复验条件。** 自动分配需避开已使用的尝试 ID，包括从脚本或快照引入的 ID。`login/QrLoginCommandDispatcherTest.kt:168–262` 已覆盖常规路径，但重启和刷新用的旧 ID 分别为 `old-1`、`act-1`，陈旧取消只传了无关 ID。补测上述碰撞下的取消重启和匹配刷新，断言新旧 ID 不同，重放旧 Cancel 后新尝试的 ID 和状态均不变。
 
 **范围与非阻断建议。** 两笔提交仅改 `:ui` 的 5 个实现文件和 3 个测试文件，未动 `:domain` 冻结契约、`:data`、依赖配置、锁文件或校验元数据，无清单外新增依赖。安全文案已采纳（`catalog/CatalogUiController.kt:259–263`，测试第 106–148 行）。扫码页与假端口已共用默认时钟（`login/QrLoginScreen.kt:40–47,91`、`login/FakeQrLoginPort.kt:28`）。刷新入口已采纳未接入时隐藏的建议（`catalog/CatalogShellScreen.kt:51,85–87,303–307,405–417`），实际重载与刷新状态仍待组装。
+
+## 最终复验
+
+**第 6 项通过，原 ID 碰撞阻断解除。** 本轮仅静态复核 `712e791`，该提交只改动 `:ui` 的 `login/FakeQrLoginPort.kt` 与 `login/QrLoginCommandDispatcherTest.kt`。以下测试行号均指后者。
+
+- **自动分配避开历史 ID。** `FakeQrLoginPort.kt:34–44,53–70,136–145,185–205,213–226` 在同一端口实例内登记初始快照、setSnapshot、入队序列和场景脚本中的 ID。自动编号逐个尝试，只有成功加入已用集合才返回，取消和刷新都保留该集合。
+- **取消后重启。** `fakePortCancelAndRestartAvoidsScriptedAttemptIdCollision`（280–308 行）用 Success 脚本指定 `fake-attempt-1`，Start 后推进至待扫，取消再 Start。断言新 ID 非空且与旧 ID 不同，重放旧 Cancel 后及再次 advance 后均保持新 ID 和 ChallengeReady。
+- **匹配刷新。** `fakePortRefreshAvoidsScriptedAndSnapshotAttemptIdCollisions`（311–352 行）断言刷新活动尝试时同时跳过脚本的 `fake-attempt-1` 和初始快照的 `fake-attempt-2`，重放陈旧命令并推进后，新 ID 和待扫状态不变。另覆盖从过期快照刷新后重放旧 Cancel 和 Refresh。
+- **既有语义保留。** `FakeQrLoginPort.kt:136–208` 的命令判断和队列清理逻辑未变。`fakePortCancelTerminatesOldScriptAndRestartAssignsNewAttemptId`（168–193 行）检查旧队列不复活，`fakePortTerminalStatesDoNotRevertAndStaleCancelIsIgnored`（196–226 行）检查终态保护和陈旧取消，`fakePortAlignsStartAndRefreshSemanticsWithQrLoginMachine`（229–263 行）检查活动中及过期时忽略 Start、匹配 Refresh 替换尝试。
+
+本机未运行 Gradle。单测及 assembleDebug 由协调者核对 Actions verify 对应的提交后补入证据包。
