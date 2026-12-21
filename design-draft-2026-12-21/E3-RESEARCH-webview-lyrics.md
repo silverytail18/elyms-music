@@ -1,12 +1,12 @@
 # E3 专项研究：WebView OAuth 兼容 / `wtloginmqq://` 外跳 / 歌词 `crypt=1`
 
 - **文档性质**：研究与修订提案（不修改任何既有代码与已冻结契约；待 Codex 复核与协调者终审后按建议阶段另行落地）。
-- **任务来源**：S1 签收证据包（`design-draft-2026-12-21/S1-EVIDENCE-DRAFT.md`）§6 未验项第 2 条，经银拾授权联网与只读参考仓检索求解。
+- **任务来源**：S1 签收证据包（`design-draft-2026-12-21/S1-EVIDENCE-DRAFT.md`）§6 未验项第 2 条，经银拾授权联网与只读参考仓检索求解；本版依据 R3 复核意见（`design-draft-2026-12-21/review-e3-research-by-codex.md`）完成修订。
 - **日期**：2026-12-21
 - **主责 / 复核**：agy（主责） / Codex（复核）
-- **基线提交**：`impl/e3-source` (`46acced`)
+- **基线说明**：本分支研究起点为 `impl/e3-source`（`46acced`）；涉及清单权限等仓内现状时，已同步核对 `impl/e3-source` 当前集成态（`210f924`，含 T07/T09 落地提交 `2bc9841`）。
 - **证据口径**：
-  - 每条关键结论均标注来源链接与参考仓许可证，并显式区分 **「来源明示」**（参考仓源码、官方文档或匿名实测直接证实的事实）与 **「推断」**（基于上述事实的工程推论，需真机验证闭环）。
+  - 每条关键结论均标注来源链接与参考仓许可证，并显式区分 **「来源明示」**（参考仓源码、官方文档直接证实的事实）、**「单样本观察」**（脱敏匿名公开探测在特定样本与请求条件下的结果，不直接推广为通用协议保证）与 **「推断 / 风险判断」**（基于上述事实的工程推论，需真机或后续联调验证闭环）。
   - 仅读参考仓，未复制大段源码；未发真实登录/扫码请求；歌词线上核验仅使用匿名公开请求，且仅保留脱敏后的字段类型/长度/结构特征，不含任何歌曲歌词原文或带票 URL。
 
 ---
@@ -15,15 +15,15 @@
 
 | 简称 | 来源链接（含核对提交） | 许可证 | 本研究用途 |
 |---|---|---|---|
-| `YAQMC-Android` | https://github.com/YAQMC/YAQMC-Android/tree/af15a696f03008e5fc0d116006df1ef5547cbaf8 | GPL-3.0 | 只读核对 `OAuthActivity.kt`、`OAuthUrlPolicyTest.kt`、`AndroidManifest.xml` 的 WebView 与外跳做法 |
-| `YAQMC` | https://github.com/YAQMC/YAQMC/tree/8264c3e5cf528a14e8862755cfd1e6aadf20612b | GPL-3.0 | 只读核对 `oauth.rs`（域名/外跳白名单）与 `qmapi/lyric.rs`（歌词解码/测试向量） |
+| `YAQMC-Android` | https://github.com/YAQMC/YAQMC-Android/tree/af15a696f03008e5fc0d116006df1ef5547cbaf8 | GPL-3.0 | 只读核对 `OAuthActivity.kt`、`OAuthUrlPolicyTest.kt`、`AndroidManifest.xml` 的 WebView、外跳与清理做法 |
+| `YAQMC` | https://github.com/YAQMC/YAQMC/tree/8264c3e5cf528a14e8862755cfd1e6aadf20612b | GPL-3.0 | 只读核对 `oauth.rs`（域名/外跳白名单与移动入口测试）与 `qmapi/lyric.rs`（歌词调用封装与拒显测试） |
 | `QQMusicApi` | https://github.com/L-1124/QQMusicApi/tree/06692aa1e68e0b5c3fadab75b04fab2b42a84314 | GPL-3.0 | 只读核对 `modules/lyric.py`、`models/lyric.py`、`algorithms/__init__.py`、`algorithms/tripledes.py` 算法事实 |
 | `QMusicWatch` | https://github.com/huanghao897/QMusicWatch/tree/e9886064c440aac44e92003f633d6017b0dd91eb | Apache-2.0 | 只读核对 `QqQrcDecoder.kt`、`LyricPayload.kt`、`LrcParser.kt`、`QqQrcDecoderTest.kt`、`THIRD_PARTY.md` |
-| `yakult` | https://github.com/yakult-green-tea/qq-music-api/tree/6262cf0288a6e6934d5ca3f557cf4125090fc3b3 | MIT | 只读核对 `playLyricTranslation.ts` 中 `GetPlayLyricInfo` `crypt=0` 实测注记 |
-| `wangqr/QQMusicDES` | https://github.com/wangqr/QQMusicDES | MIT | QRC 历史定制 DES S-Box / PC-2 规范上游（见 `QMusicWatch/THIRD_PARTY.md`） |
-| `WXRIW/QQMusicDecoder` | https://github.com/WXRIW/QQMusicDecoder | 见上游 | `QQMusicApi/tripledes.py` 注明的上游算法出处 |
-| Android WebView 官方文档 | https://developer.android.com/develop/ui/views/layout/webapps/managing-webview 及 https://developer.android.com/reference/android/webkit/WebSettings | Apache-2.0 / CC BY 2.5 | `javaScriptEnabled`、`domStorageEnabled`、`setAcceptThirdPartyCookies`、`WebStorage`、`FLAG_SECURE` 官方行为 |
-| Android 11+ 包可见性文档 | https://developer.android.com/training/package-visibility | CC BY 2.5 | `<queries>` 声明与 `setPackage()` / `resolveActivity()` 行为 |
+| `yakult` | https://github.com/yakult-green-tea/qq-music-api/tree/6262cf0288a6e6934d5ca3f557cf4125090fc3b3 | MIT | 只读核对 `playLyricTranslation.ts` 中 `GetPlayLyricInfo` `crypt=0` 注记与实际请求参数 |
+| `wangqr/QQMusicDES` | https://github.com/wangqr/QQMusicDES | MIT | `QMusicWatch/THIRD_PARTY.md` 注明的 QRC 定制 DES 上游归属（不计作独立复核来源） |
+| `WXRIW/QQMusicDecoder` | https://github.com/WXRIW/QQMusicDecoder | 见上游 | `QQMusicApi/tripledes.py` 注明的上游算法归属（不计作独立复核来源） |
+| Android WebView / WebViewClient / CookieManager / WebStorage 官方文档 | https://developer.android.com/develop/ui/views/layout/webapps/managing-webview 、https://developer.android.com/reference/android/webkit/WebSettings 、https://developer.android.com/reference/android/webkit/WebViewClient 、https://developer.android.com/reference/android/webkit/CookieManager 、https://developer.android.com/reference/android/webkit/WebStorage | Apache-2.0 / CC BY 2.5 | `javaScriptEnabled`、`domStorageEnabled`、回调触发边界、异步清理语义与安全配置官方行为 |
+| Android 11+ 包可见性与网络权限文档 | https://developer.android.com/training/package-visibility/use-cases 、https://developer.android.com/develop/connectivity/network-ops/connecting | CC BY 2.5 | 直接 `startActivity` 与 `<queries>` 声明、`INTERNET` 权限要求 |
 
 ---
 
@@ -34,10 +34,10 @@
 当前 T04 实现（`data/src/main/kotlin/my/elyms/music/data/account/Navigation.kt`、`LoginWebView.kt`、`app/src/main/kotlin/my/elyms/music/LoginActivity.kt`）采取了极端收紧的离线占位策略：
 
 1. `WebViewRestrictionSpec`（`Navigation.kt:6-14`）在 `init` 中硬断言 `require(!javascript)`，并强制 `javaScriptEnabled = false`、`domStorageEnabled = false`（`LoginWebView.kt:21,24`）。
-2. `LoginClient.shouldOverrideUrlLoading`（`LoginWebView.kt:36-41`）仅放行 `isForMainFrame && method == "GET"` 且精确命中 `pages` 6 个固定路径的导航，其他导航全部触发 `intercept` 回调并阻断。
-3. `LoginClient.shouldInterceptRequest`（`LoginWebView.kt:44-47`）同样只放行 `method == "GET"` 且精确命中 `pages` 6 个路径的请求，其余请求一律返回空 `text/plain` 响应——这意味着所有 CSS/JS/图片/字体/验证码子资源，以及 OAuth 授权确认或账密登录的 `POST` 请求都会被拦截为空。
-4. `pages`（`Navigation.kt:16-20`）仅收录 6 个路径，缺少移动端 ptlogin 实际跳转域（如 `ui.ptlogin2.qq.com`、`connect.qq.com`、`open.mobile.qq.com`、`qm.qq.com`）。
-5. `LoginActivity.onDestroy`（`LoginActivity.kt:22-28`）只做了 `stopLoading -> removeView -> destroy`，尚未清理登录过程中产生的 `CookieManager` Cookie、`WebStorage`（DOM Storage）及缓存。
+2. `LoginClient.shouldOverrideUrlLoading`（`LoginWebView.kt:36-41`）对非主帧或非 `GET` 请求直接返回 `true`（不调用 `intercept`）；仅对主帧 `GET` 请求检查 `allowedPage(target)`（6 个固定路径），未命中时调用 `intercept(view.url, target)` 并返回 `true`。
+3. `LoginClient.shouldInterceptRequest`（`LoginWebView.kt:44-47`）仅放行 `method == "GET"` 且精确命中 `pages` 6 个路径的请求，其余请求一律返回空 `text/plain` 响应——这意味着所有 CSS/JS/图片/字体/验证码子资源，以及 OAuth 授权确认或账密登录的 `POST` 请求都会被拦截为空。
+4. `pages`（`Navigation.kt:16-20`）仅收录 6 个路径，未覆盖移动端 ptlogin 常见跳转域（如 `ui.ptlogin2.qq.com`、`connect.qq.com`、`open.mobile.qq.com`、`qm.qq.com`）。
+5. `LoginActivity.onDestroy`（`LoginActivity.kt:22-28`）只做了 `stopLoading -> removeView -> destroy`，尚未清理登录过程中产生的 `CookieManager` Cookie、`WebStorage`（DOM Storage）及缓存；且 `LoginActivity.kt:14-20` 当前仅构造无起始 URL、无会话与联网网关、回调为空的 `newLoginPlaceholder`（见 §4 实登闭环前置清单）。
 
 ### 1.2 证据与来源
 
@@ -46,79 +46,129 @@
   - `javaScriptEnabled = true`
   - `domStorageEnabled = true`
   - 同时保持 `allowFileAccess = false`、`allowContentAccess = false`、`javaScriptCanOpenWindowsAutomatically = false`、`setSupportMultipleWindows(false)`、`mixedContentMode = MIXED_CONTENT_NEVER_ALLOW`、`safeBrowsingEnabled = true`、`cacheMode = LOAD_NO_CACHE`。
-- **【来源明示】** Android 官方文档明确 `WebSettings.javaScriptEnabled` 与 `domStorageEnabled` 默认均为 `false`；公开社区资料一致表明腾讯 `graph.qq.com` / `ptlogin2.qq.com` 授权页依赖前端 JS 渲染登录表单、执行口令加密、加载滑块/图形风控验证并驱动回调重定向，关 JS 会直接白屏或报不支持，关 DOM Storage 会导致登录中间状态丢失或循环跳转。
+- **【来源明示】** Android [`WebSettings`](https://developer.android.com/reference/android/webkit/WebSettings) 官方文档明示 `javaScriptEnabled` 与 `domStorageEnabled` 默认均为 `false`。
+- **【推断 / 风险判断】** 结合 `YAQMC-Android` 的显式开启配置及腾讯 `graph.qq.com` / `ptlogin2.qq.com` 前端表单与风控验证机制，全关 JS 与 DOM Storage 存在高概率导致真实登录页无法正常渲染、无法完成表单提交/风控验证或出现状态丢失循环的风险；具体页面表现待 K80 真机接入真实入口后实测确认（不在此提前断言必然白屏或特定报错）。
 
-#### (2) Cookie 与第三方 Cookie
-- **【来源明示】** `YAQMC-Android` [`OAuthActivity.kt:120-123`](https://github.com/YAQMC/YAQMC-Android/blob/af15a696f03008e5fc0d116006df1ef5547cbaf8/apps/android/nativeApp/src/main/java/org/yaqmc/android/OAuthActivity.kt#L120-L123) 配置：
+#### (2) Cookie、第三方 Cookie 与清理 API 语义
+- **【来源明示】** `YAQMC-Android` [`OAuthActivity.kt:120-123,177-182,456-457`](https://github.com/YAQMC/YAQMC-Android/blob/af15a696f03008e5fc0d116006df1ef5547cbaf8/apps/android/nativeApp/src/main/java/org/yaqmc/android/OAuthActivity.kt#L120-L123) 配置：
   - `CookieManager.getInstance().setAcceptCookie(true)`（一方 Cookie 开）；
   - `CookieManager.getInstance().setAcceptThirdPartyCookies(browser, false)`（第三方 Cookie 保持关闭）；
-  - 且在 `loadUrl` 前与 `cleanWebView()` 时均调用 `removeAllCookies` + `flush()`。
+  - 启动 `loadUrl` 前等待 `removeAllCookies` 回调完成（不另调 `flush()`），仅在清理收尾（`cleanWebView()`）时在 `removeAllCookies` 基础上另调 `flush()`。
+- **【来源明示】** Android [`CookieManager`](https://developer.android.com/reference/android/webkit/CookieManager) 与 [`WebStorage`](https://developer.android.com/reference/android/webkit/WebStorage) 官方文档：
+  - `CookieManager.removeAllCookies(callback)` 为**异步执行**；
+  - `WebStorage.getInstance().deleteAllData()` **没有**按尝试隔离的完成回调；
+  - 二者在同进程内均属于 WebView 共享存储。
 - **【推断】** 为何 `setAcceptThirdPartyCookies(browser, false)` 在移动端 QQ OAuth 中通常可行：
-  1. 手机端优先加载移动端授权入口 `https://graph.qq.com/oauth2.0/authorize?display=mobile`（见 `YAQMC` [`oauth.rs:286-294`](https://github.com/YAQMC/YAQMC/blob/8264c3e5cf528a14e8862755cfd1e6aadf20612b/crates/yaqmc-provider-qqmusic/src/qqmusic/oauth.rs#L286-L294)），主帧直接跳转到 `ui.ptlogin2.qq.com` / `xui.ptlogin2.qq.com` 等同站域名；
-  2. `graph.qq.com`、`xui.ptlogin2.qq.com`、`ssl.ptlogin2.qq.com`、`y.qq.com` 均属于同一 eTLD+1（`qq.com`），在 Chromium WebView 站点模型下属于 **same-site（同站）**，即使嵌套 iframe 也不被视为第三方 Cookie；
-  3. 潜在例外：若风控触发独立域名的滑块验证码（如 `captcha.gtimg.com` / `turing.captcha.qcloud.com`）且其 iframe 依赖自身 Cookie，关闭第三方 Cookie 可能导致验证码反复失败——此项列为 K80 真机验证项，**首版提案默认保持 `false`**，仅在真机实证验证码依赖跨站 Cookie 时再评估开启。
+  1. 手机端优先加载移动端授权入口 `https://graph.qq.com/oauth2.0/authorize?display=mobile`（见 `YAQMC` [`oauth.rs:280-287`](https://github.com/YAQMC/YAQMC/blob/8264c3e5cf528a14e8862755cfd1e6aadf20612b/crates/yaqmc-provider-qqmusic/src/qqmusic/oauth.rs#L280-L287) 移动入口测试）；
+  2. `graph.qq.com`、`xui.ptlogin2.qq.com`、`ssl.ptlogin2.qq.com`、`y.qq.com` 同属 `qq.com` 站点（eTLD+1），在 Chromium WebView 下属同站（same-site）；
+  3. 潜在例外：若风控触发独立域名的滑块验证码（如 `captcha.gtimg.com` / `turing.captcha.qcloud.com`）且其 iframe 依赖跨站 Cookie，关闭第三方 Cookie 可能导致验证码反复失败——此项列为 K80 真机验证项，**首版提案默认保持 `false`**，仅在真机实证受阻后再专项复议。
 
-#### (3) 主帧导航域名全集、POST 提交与子资源
-- **【来源明示】** `YAQMC`（GPL-3.0）[`oauth.rs:80-99`](https://github.com/YAQMC/YAQMC/blob/8264c3e5cf528a14e8862755cfd1e6aadf20612b/crates/yaqmc-provider-qqmusic/src/qqmusic/oauth.rs#L80-L99) 给出了经过真机维护的 QQ OAuth 主帧导航白名单（9 个精确 HTTPS 源 + 回调前缀）：
-  - `https://graph.qq.com/**`
-  - `https://connect.qq.com/**`
-  - `https://openmobile.qq.com/**`
-  - `https://open.mobile.qq.com/**`
-  - `https://qm.qq.com/**`
-  - `https://xui.ptlogin2.qq.com/**`
-  - `https://ssl.ptlogin2.qq.com/**`
-  - `https://ssl.ptlogin2.graph.qq.com/**`
-  - `https://ui.ptlogin2.qq.com/**`
-  - 回调路径前缀：`https://y.qq.com/portal/wx_redirect.html**`
-- **【来源明示】** `YAQMC-Android` [`OAuthActivity.kt:131-174`](https://github.com/YAQMC/YAQMC-Android/blob/af15a696f03008e5fc0d116006df1ef5547cbaf8/apps/android/nativeApp/src/main/java/org/yaqmc/android/OAuthActivity.kt#L131-L174)：
-  - **不限制 HTTP Method 为仅 `GET`**（`shouldOverrideUrlLoading` 仅对 `uri` 与 `isForMainFrame` 校验，允许授权表单 `POST` 提交与异步 XHR/Fetch）；
-  - **不覆写 `shouldInterceptRequest` 阻断子资源**，而是用 `mixedContentMode = MIXED_CONTENT_NEVER_ALLOW` 阻断明文 HTTP 子资源，并在 `shouldOverrideUrlLoading` 对非主帧导航阻断一切非 `https`（外跳规则匹配后除外），在 `onPageStarted` 再次复核主帧 URL 归属白名单。
-- **【推断】** 腾讯 OAuth/ptlogin 页的静态子资源与验证码脚本分布在 `*.qq.com`、`*.gtimg.cn`、`*.gtimg.com`、`*.qpic.cn`、`*.qcloud.com` 等多组 CDN 域且随版本动态变动。若在 `shouldInterceptRequest` 维护静态子资源域名白名单，上线后一旦腾讯切换 CDN 或验证码域名就会直接阻断登录；更稳健的最小放行面是：**主帧导航严格限制在 9 域精确 HTTPS 白名单 + 回调前缀；子资源仅放行 `https://` 且不放行 `http:`/`file:`/`content:`/`data:` 等非 HTTPS 外部请求（主帧仍受 `allowedPage` 与 `callbackCode` 严格门控）**。
+#### (3) 主帧导航域名全集、POST 提交、子资源与 WebViewClient 边界
+- **【来源明示】** `YAQMC`（GPL-3.0）[`oauth.rs:78-99`](https://github.com/YAQMC/YAQMC/blob/8264c3e5cf528a14e8862755cfd1e6aadf20612b/crates/yaqmc-provider-qqmusic/src/qqmusic/oauth.rs#L78-L99) 收录了 9 个 QQ OAuth 精确 HTTPS 主机及回调规则：
+  - `https://graph.qq.com`
+  - `https://connect.qq.com`
+  - `https://openmobile.qq.com`
+  - `https://open.mobile.qq.com`
+  - `https://qm.qq.com`
+  - `https://xui.ptlogin2.qq.com`
+  - `https://ssl.ptlogin2.qq.com`
+  - `https://ssl.ptlogin2.graph.qq.com`
+  - `https://ui.ptlogin2.qq.com`
+- **【来源明示】** `YAQMC-Android` [`OAuthActivity.kt:131-174,554-591`](https://github.com/YAQMC/YAQMC-Android/blob/af15a696f03008e5fc0d116006df1ef5547cbaf8/apps/android/nativeApp/src/main/java/org/yaqmc/android/OAuthActivity.kt#L554-L591)：
+  - 从 Intent 接收规则，对回调 URL 比对**完整路径**而非宽泛前缀；
+  - 未覆写 `shouldInterceptRequest`，无子资源域名表，也未在 `shouldOverrideUrlLoading` 做 GET/POST 方法白名单（下文关于 `shouldInterceptRequest` 分支与方法限制的规则均属**本项目提案**）。
+- **【来源明示】** Android [`WebViewClient`](https://developer.android.com/reference/android/webkit/WebViewClient) 官方文档关于拦截边界的硬约束：
+  1. `shouldOverrideUrlLoading` **不接收 `POST` 请求**，也**不接收应用主动调用 `WebView.loadUrl()` 发起的导航**；
+  2. `shouldInterceptRequest` **仅接收网络请求的首跳**（HTTP 3xx 重定向的后续跳不会再次回调），且不覆盖 `blob:`、`javascript:` 等非网络子资源；
+  3. `onPageStarted` 仅在响应到达准备渲染阶段触发，**不能保证在请求数据发送前拦截**。
 
 ### 1.3 结论与受控开启方案（T04 规格修订提案）
 
-**核心结论**：当前 T04「全关 JS / DOM Storage + 仅放行 GET 6 路径」与真实腾讯 OAuth 页面**不兼容**。建议按「最小放行面」修订 T04 规格，**受控开启 JS 与 DOM Storage、放宽主帧到 9 域 HTTPS 白名单并允许 POST、放行 HTTPS 子资源，同时继续死锁 JS 桥与本地访问，并补齐登录后/退出时的全量浏览器状态清理**。
+**核心结论（风险判断 + 提案）**：当前 T04「全关 JS / DOM Storage + 仅放行 GET 6 路径」在真实腾讯 OAuth 页面上存在高概率无法渲染或无法提交表单的风险。建议按「最小放行面」修订 T04 规格：**受控开启 JS 与 DOM Storage、放宽主帧到 9 域精确 HTTPS 白名单、按 WebView API 边界分层落实方法限制与回调信任边界、继续死锁 JS 桥与本地访问，并补齐串行化的浏览器状态清理策略**。
 
-#### (1) 受控放行面与继续死锁面清单
+#### (1) 方法限制与导航/请求拦截执行点（本项目提案）
+
+因 Android `WebViewClient` API 存在上述硬边界，**禁止将无法由 API 保证的限制表述为硬保证**。提案将拦截拆分为四个明确执行点，并显式标出剩余风险：
+
+1. **执行点 A — 初始 `loadUrl` 校验（应用层前置门控）**：
+   - 原因：`loadUrl()` 不触发 `shouldOverrideUrlLoading`。
+   - 规则：仅允许在 `LoginMachine.state == AwaitingCallback` 且目标 URL 命中 9 域精确 HTTPS 白名单（`https`、默认端口、无 userinfo、无非法路径、长度 ≤ 8 KiB）时调用 `loadUrl()`；通过校验后将其登记为首个 `lastValidatedMainFrameUrl`。
+2. **执行点 B — `shouldOverrideUrlLoading`（主帧 GET 导航、回调消费与子帧隔离）**：
+   - 原因：接收用户/脚本触发的 `GET` 导航与自定义 scheme；**不接收 `POST`**。
+   - 规则（严格顺序）：
+     1. **回调候选识别（严禁前缀放行）**：凡 `host == "y.qq.com"` 且 `rawPath == "/portal/wx_redirect.html"` 的请求，全部视为回调候选。**仅当 `request.isForMainFrame == true` 且完整通过本仓 `Navigation.kt:36-49` 的精确路径 + 唯一参数集（`login_type=1`、`surl=https://y.qq.com/`、`state`、`code`）+ `state` 校验时**，使用 `lastValidatedMainFrameUrl` 作为 `source` 交由 `LoginMachine.callback` 消费并阻断加载；**任何校验失败、重复参数或来自子帧的回调候选一律直接拦下（返回 `true`），严禁放行进入普通页面**。
+     2. **受控外跳识别**：仅匹配单条 `wtloginmqq://ptlogin/qlogin` 规则（允许 `isForMainFrame == false`，完整校验与用户确认见 §2.3）。
+     3. **禁止子帧走通用 HTTPS 放行**：除上一步受控外跳外，对 `request.isForMainFrame == false` 的导航**一律不走通用 HTTPS 放行**（阻断非预期子帧顶层/导航逃逸；若 K80 真机实证腾讯 OAuth 存在必须通过子帧导航的特定场景，再按精确域单独评估，默认严格拦截）。
+     4. **主帧白名单放行**：对 `request.isForMainFrame == true` 且 `method == "GET"`，仅放行命中 9 域精确 HTTPS 白名单的 URL，放行前更新 `lastValidatedMainFrameUrl`；其余一律阻断。
+3. **执行点 C — `shouldInterceptRequest`（主帧与子资源分叉 + 方法限制，本项目提案）**：
+   - 原因：弥补 `shouldOverrideUrlLoading` 不接收 `POST` 的缺口（仅限首跳）。
+   - 分支规则：
+     - **主帧分支（`request.isForMainFrame == true`）**：仅放行 `method in setOf("GET", "POST")` 且 URL 命中 **9 域精确 HTTPS 白名单** 的请求；若命中回调路径或非白名单域或非 `GET`/`POST` 方法，直接返回空 `WebResourceResponse`（**阻止首跳请求发往网络**）。
+     - **子资源分支（`request.isForMainFrame == false`）**：仅放行 `scheme == "https"`、无 userinfo、URL 长度 ≤ 8 KiB 且 `method in setOf("GET", "POST", "HEAD", "OPTIONS")` 的子资源请求（保障 CDN 样式、脚本与验证码拉取，避免脆弱的 CDN 域名硬编码）；拦截一切 `http:`、`file:`、`content:` 等非 `https` 外部资源（返空响应）。注：`blob:`、`javascript:`、`data:` 等非网络资源不必然经过 `shouldInterceptRequest`，需依赖 `MIXED_CONTENT_NEVER_ALLOW`、禁文件/内容访问与零 JS 桥共同缓解。
+4. **执行点 D — `onPageStarted` 兜底与重定向剩余风险（降为「风险判断 + 验收用例」）**：
+   - **剩余风险**：`shouldInterceptRequest` 只看首跳，若白名单域名返回 `307`/`308`（保留方法）等跨域重定向指向非白名单域，Android WebView API **无法在数据发送前做网络层阻断**。
+   - **兜底行为与来源语义**：`onPageStarted(view, url, ...)` 触发时，`url` 与 `view.url` 往往已是目标 URL，**绝不能把目标 URL 当作 `source` 传给 `LoginMachine.callback`**。`onPageStarted` 仅做白名单复核：若 `url` 不在 9 域精确 HTTPS 白名单内，立即调用 `view.stopLoading()` **停止展示**（不渲染、不消费回调）；若在白名单内，则更新 `lastValidatedMainFrameUrl = url`。
+   - **必须纳入验收的两类用例（区分「阻止发送」与「停止展示」）**：
+     - **用例 1（非白名单主帧 POST）**：白名单页向非白名单 HTTPS 目标发起主帧表单 `POST` → 由执行点 C 主帧分支拦截，验证目标为 **「阻止发送」**（本地/mock 端未收到请求，且页面不跳转）。
+     - **用例 2（跨域保留方法重定向）**：白名单页发起请求并收到 `307`/`308` 重定向至非白名单 HTTPS 目标 → 明确不承诺阻止发送，验证目标为 **「停止展示」**（执行点 D 复核失配后立即 `stopLoading()`，页面不渲染目标内容，状态机不消费任何回调）。
+
+#### (2) 受控放行面、继续死锁面与清理语义清单
 
 | 类别 | 配置/规则项 | 建议值 | 理由 | 残留风险与缓解 |
 |---|---|---|---|---|
-| **受控放行** | `javaScriptEnabled` | `true` | ptlogin/OAuth 页面渲染、加密提交与跳转硬依赖 JS | XSS 风险 → 零 `addJavascriptInterface`、主帧 9 域 HTTPS 白名单、无持久状态、120s 硬超时 |
-| **受控放行** | `domStorageEnabled` | `true` | 移动端 OAuth/ptlogin 依赖 `localStorage`/`sessionStorage` | 本地残留风险 → 打开前与关闭/完成后统一调用 `WebStorage.getInstance().deleteAllData()` |
-| **受控放行** | `CookieManager.setAcceptCookie` | `true` | ptlogin `pt_login_sig` / `check_sig` 依赖一方 Cookie | 会话泄漏风险 → 打开前与关闭/完成后 `removeAllCookies` + `flush()`，且绝不持久化复用 |
-| **受控放行** | 主帧 HTTP 方法 | 允许 `GET` + `POST`（仅限白名单域） | OAuth 授权确认表单与登录提交使用 `POST` | 仅限 9 域 HTTPS 白名单，非白名单一律阻断 |
-| **受控放行** | 主帧导航域名白名单 | 9 个精确 HTTPS 源（端口仅 443、无 userinfo）+ 回调前缀 | 覆盖 PC/移动端 ptlogin2、OAuth 授权与 `check_sig` 全链路 | 精确 host 匹配（拒绝后缀欺骗如 `graph.qq.com.evil.test`），`onPageStarted` 二次复核 |
-| **受控放行** | 子资源加载（`shouldInterceptRequest`） | 放行合法 `https://` 子资源（`GET`/`POST`）；拦截所有非 `https`（`http:`/`file:`/`content:` 等） | 保障 CDN 样式、脚本、验证码正常加载，避免脆弱的 CDN 域名硬编码 | 配合 `MIXED_CONTENT_NEVER_ALLOW`；不返回任何本地文件或应用数据 |
-| **受控放行** | `useWideViewPort` | `true` | 移动端登录页 viewport 适配 | 仅布局属性，无安全面扩大 |
-| **继续死锁** | `javascriptBridge`（`addJavascriptInterface`） | 严禁注册 + 移除 `searchBoxJavaBridge_` / `accessibility` / `accessibilityTraversal` | 杜绝任何 JS → 原生代码执行面 | 即使页面被 XSS 也无法触达应用层或凭据库 |
+| **受控放行** | `javaScriptEnabled` | `true` | 适配 ptlogin/OAuth 页面渲染、表单提交与跳转 | 禁 JS 桥不能消除页面内脚本读取 DOM 或向允许域外发数据的风险 → 通过主帧 9 域白名单、无持久会话、120s 硬超时与仅单次登录使用缓解 |
+| **受控放行** | `domStorageEnabled` | `true` | 适配移动端 OAuth/ptlogin 前端中间状态 | 共享存储残留风险 → 见下方串行清理策略（不承诺零残留） |
+| **受控放行** | `CookieManager.setAcceptCookie` | `true` | 适配 ptlogin 一方 Cookie 流程 | 共享存储残留风险 → 启动前等 `removeAllCookies` 回调、结束时 `removeAllCookies` + `flush()`，绝不持久化复用 |
+| **受控放行** | 主帧导航与方法 | 9 域精确 HTTPS 源（拒绝显式 `:443`、无 userinfo、≤ 8 KiB）；`GET`/`POST` | 覆盖移动端/PC ptlogin2、OAuth 授权与 `check_sig` | 精确 host 匹配；跨域保留方法重定向仅能「停止展示」（见执行点 D） |
+| **受控放行** | 子资源加载（`shouldInterceptRequest`） | 放行合法 `https://` 子资源（`GET`/`POST`/`HEAD`/`OPTIONS`）；拦截非 `https` | 避免脆弱的 CDN 域名硬编码 | `blob:`/`javascript:` 不经此回调，配合 `MIXED_CONTENT_NEVER_ALLOW` 与零本地访问缓解 |
+| **受控放行** | `useWideViewPort` | `true` | 移动端登录页 viewport 适配 | 仅布局属性 |
+| **继续死锁** | `javascriptBridge`（`addJavascriptInterface`） | 严禁注册 + 移除 `searchBoxJavaBridge_` / `accessibility` / `accessibilityTraversal` | 杜绝 JS → 原生代码执行面 | 仅阻断原生桥，不消除页面内脚本本身风险 |
 | **继续死锁** | `allowFileAccess` / `allowContentAccess` | `false` / `false` | 禁止读取本地文件与 ContentProvider | 防止本地数据外泄 |
-| **继续死锁** | `mixedContentMode` | `MIXED_CONTENT_NEVER_ALLOW` | 杜绝 HTTPS 页降级加载明文 HTTP 资源 | 防止中间人注入脚本 |
+| **继续死锁** | `mixedContentMode` + TLS 错误处理 | `MIXED_CONTENT_NEVER_ALLOW` + `onReceivedSslError` 强制 `cancel()` | 杜绝降级加载明文 HTTP 与忽略证书错误 | 防止中间人注入 |
 | **继续死锁** | `javaScriptCanOpenWindowsAutomatically` / `setSupportMultipleWindows` | `false` / `false` | 禁止弹窗与多窗口逃逸 | 防止跳出受限容器 |
 | **继续死锁** | `setAcceptThirdPartyCookies` | `false`（默认保持关闭） | 最小权限原则，同站 `*.qq.com` 无需三方 Cookie | K80 实测验证码若受阻再专项复议 |
 | **继续死锁** | `setGeolocationEnabled` / `setWebContentsDebuggingEnabled` | `false` / `false`（Release 恒关） | 禁止定位暴露与 WebView 远程调试 | 防止凭据页面被 DevTools 读取 |
-| **继续死锁** | `safeBrowsingEnabled` / `cacheMode` / `DownloadListener` | `true` / `LOAD_NO_CACHE` / 下载即 `stopLoading()` | 阻断钓鱼页、不落盘 HTTP 缓存、禁文件下载 | 降低落地痕迹与钓鱼风险 |
-| **继续死锁** | `WindowManager.LayoutParams.FLAG_SECURE` + `excludeFromRecents="true"` | 强制开启 | 防止截屏/录屏与最近任务缩略图泄漏账号密码 | 已在 `LoginActivity` 开启 `FLAG_SECURE`，建议清单补 `excludeFromRecents="true"` |
-| **清理机制** | 登录前 + 登录完成/取消/`onDestroy` 清理 | `stopLoading` → `clearHistory` → `clearCache(true)` → `clearFormData` → `removeView` → `destroy` + `CookieManager.removeAllCookies` + `flush()` + `WebStorage.getInstance().deleteAllData()` | 确保单次登录零跨会话残留（Cookie 与 DOM Storage 同清） | 须在 `removeAllCookies` 回调后再 `loadUrl`，防止旧态污染新登录 |
+| **继续死锁** | `safeBrowsingEnabled` / `cacheMode` / `DownloadListener` | `true` / `LOAD_NO_CACHE` / 下载即 `stopLoading()` | 阻断钓鱼页、减少 HTTP 缓存落盘、禁文件下载 | 降低风险（不承诺系统层绝对零落盘） |
+| **继续死锁** | `FLAG_SECURE` + `excludeFromRecents="true"` | 强制开启 | 防止截屏/录屏与最近任务缩略图泄漏 | 已在 `LoginActivity` 开启 `FLAG_SECURE`，清单补 `excludeFromRecents="true"` |
 
-#### (2) T04 规格修订提案（对照现代码逐条 Diff）
+#### (3) 清理语义与并发边界（不承诺零残留）
+
+鉴于 `CookieManager.removeAllCookies` 异步执行且 `WebStorage.deleteAllData()` 无按尝试隔离的完成回调，提案**不承诺绝对零落盘或零残留**，而采用以下工程化串行清理与失效守卫：
+
+1. **共享存储使用范围**：`CookieManager` 与 `WebStorage` 属同进程 WebView 全局共享存储；当前应用仅 `LoginActivity` 使用 WebView，无其他 WebView 模块共享。
+2. **清理与下次启动的串行顺序**：
+   - **启动前**：按 `YAQMC-Android`（`OAuthActivity.kt:177-182`）模式，先调用 `WebStorage.getInstance().deleteAllData()` 与 `CookieManager.getInstance().removeAllCookies { ... }`，**等待 `removeAllCookies` 回调返回且校验页面未销毁、当前 `attemptId` 仍有效后**，再执行初始 URL 校验与 `loadUrl()`（启动前不额外阻塞 `flush()`）。
+   - **结束 / 取消 / `onDestroy` 时**：立即使当前 `attemptId` 绑定的回调句柄失效，依次执行 `stopLoading()` → `clearHistory()` → `clearCache(true)` → `clearFormData()` → `removeView()` → `destroy()`，并调用 `CookieManager.removeAllCookies(null)` + `CookieManager.flush()`（参见 `OAuthActivity.kt:456-457`）+ `WebStorage.getInstance().deleteAllData()`。
+   - 若紧接着发起下一次登录，新登录的启动前 `removeAllCookies` 回调与上一次清理在主线程/序列化门控下串行，但因 `WebStorage.deleteAllData()` 无完成回调，仍记为「尽力串行清理」而非强隔离保证。
+3. **销毁后迟到回调失效**：所有异步回调（`removeAllCookies` 回调、WebView 导航回调、外跳确认回调、后台兑换线程）均绑定不可变 `attemptId` 与 Activity 存活标记；一旦页面销毁或尝试已结束，迟到回调立即丢弃，不得再触发 `loadUrl`、`startActivity` 或状态机转移。
+4. **进程重启前置清理**：即便上次进程被系统强杀导致 `onDestroy` 未执行，由于每次进入 `LoginActivity` 启动登录前均强制执行「启动前清理」流程，可在冷启动后首次加载前先行清理历史共享状态。
+5. **与 T03（`AccountVault` / `LoginMachine`）的严格隔离**：浏览器清理**绝不触碰 `AccountVault` 中已提交的凭据，也不得自行推进 `generation`**；退出登录、切号或转 T05 扫码后，旧请求或迟到兑换回调受 `LoginMachine.callback` 的兑换前代次检查与 `AccountVault.login` 的提交守卫拦截，不得提交凭据或清掉新会话（无需修改 T03 存储格式）。
+
+#### (4) T04 规格修订提案（对照现代码逐条 Diff）
 
 | 位置 | 现冻结规格（E2） | 建议修订（提案） |
 |---|---|---|
-| `Navigation.kt:6-14` `WebViewRestrictionSpec` | `javascript: Boolean = false` 且 `init` 强制 `require(!javascript)`；未显式建 `domStorage`、`thirdPartyCookies` 字段 | 允许 `javascript: Boolean = true`、`domStorage: Boolean = true`；继续 `init` 强制 `require(!fileAccess && !contentAccess && !mixedContent && !debugging && !javascriptBridge && !thirdPartyCookies)`（将死锁面写死在构造不变量中） |
-| `Navigation.kt:16-20` `pages` | 仅 6 个精确 `host + rawPath` | 扩展为精确 HTTPS 源白名单（9 域：`graph.qq.com`、`connect.qq.com`、`openmobile.qq.com`、`open.mobile.qq.com`、`qm.qq.com`、`xui.ptlogin2.qq.com`、`ssl.ptlogin2.qq.com`、`ssl.ptlogin2.graph.qq.com`、`ui.ptlogin2.qq.com`，强制 `https`、默认 443 端口、无 userinfo、URL 字节上限 8 KiB） |
-| `Navigation.kt:42` `callbackCode` | 使用 `URLDecoder.decode` 解析查询串，会将真实 `code` 中可能出现的字面 `+` 误解为空格；且要求无 `fragment` | 改用严格百分比解码（不把 `+` 转空格，或仅在 `surl`/`state` 外对 `code` 保留 `+`），并确认是否容忍回调 URL 带可选 `#fragment`（参见 `YAQMC-Android` `oauth-url-policy.tsv:16`） |
-| `LoginWebView.kt:14-32` `applyRestrictions` | `javaScriptEnabled = false`、`domStorageEnabled = false`、未设 `safeBrowsingEnabled`、`setAcceptCookie(true)`、`DownloadListener` | 启用 `javaScriptEnabled = spec.javascript`、`domStorageEnabled = spec.domStorage`、`safeBrowsingEnabled = true`、`useWideViewPort = true`、`CookieManager.setAcceptCookie(true)`、`setDownloadListener { stopLoading() }` |
-| `LoginWebView.kt:36-41` `shouldOverrideUrlLoading` | `if (!request.isForMainFrame \|\| request.method != "GET") return true` | ① 先判断回跳 `callbackCode`（仅主帧）；② 再判断受控外跳规则（允许子帧，见研究 2）；③ 非主帧仅放行 `https`；④ 主帧允许 `GET`/`POST` 且必须命中 9 域白名单，否则阻断 |
-| `LoginWebView.kt:44-47` `shouldInterceptRequest` | 仅放行 `GET && allowedPage(url)`，其余全返空 | 放行合法 `https://` 子资源请求（`request.url.scheme == "https"` 且无 userinfo），阻断一切非 `https` 外部资源；同时在 `onPageStarted` 复核主帧 URL 必须在白名单或回调前缀内 |
-| `LoginActivity.kt:22-28` + `AndroidManifest.xml` | 仅 `stopLoading/removeView/destroy`；未清理 Cookie/WebStorage；清单未设 `excludeFromRecents` | 启动前异步 `removeAllCookies` 后再 `loadUrl`；结束/销毁时全量清 Cookie + `WebStorage.deleteAllData()` + `clearCache(true)` + `clearHistory()` + `clearFormData()`；清单对 `LoginActivity` 补 `android:excludeFromRecents="true"` 与 `android:launchMode="singleTop"` |
+| `Navigation.kt:6-14` `WebViewRestrictionSpec` | `javascript: Boolean = false` 且 `init` 强制 `require(!javascript)`；未建 `domStorage`、`thirdPartyCookies` 字段 | 允许 `javascript: Boolean = true`、`domStorage: Boolean = true`；继续 `init` 强制 `require(!fileAccess && !contentAccess && !mixedContent && !debugging && !javascriptBridge && !thirdPartyCookies)` |
+| `Navigation.kt:16-20` `pages` | 仅 6 个精确 `host + rawPath` | 扩展为 9 域精确 HTTPS 主机白名单（`graph.qq.com`、`connect.qq.com`、`openmobile.qq.com`、`open.mobile.qq.com`、`qm.qq.com`、`xui.ptlogin2.qq.com`、`ssl.ptlogin2.qq.com`、`ssl.ptlogin2.graph.qq.com`、`ui.ptlogin2.qq.com`），保留 `https`、拒绝显式 `:443`、无 userinfo、拒绝路径穿越与非法编码、URL 上限 8 KiB（同步在 `LoginMachineTest.kt:44-53` 确认显式 `:443` 与异常路径负例回归保留） |
+| `Navigation.kt:36-49` `callbackCode` | 精确路径 + 唯一参数集 + `state` 校验；用 `URLDecoder.decode` 解析查询串（会把裸 `+` 转为空格）；拒绝 `#fragment` | **保留精确路径、唯一参数集、非重键与 `state` 校验（禁止前缀放行）**；建议防御性改用严格百分比解码避免把 `code` 中可能的裸 `+` 误转为空格（注：`YAQMC-Android` `oauth-url-policy.tsv:16` 仅证参考端接受 `#fragment`，未证明线上必现裸 `+`；是否容忍可选 `#fragment` 待 K80 脱敏布尔值核验后再定，默认继续拒绝） |
+| `LoginWebView.kt:14-32` `applyRestrictions` | `javaScriptEnabled = false`、`domStorageEnabled = false`、未设 `safeBrowsingEnabled`、`setAcceptCookie(true)`、`DownloadListener` | 启用 `javaScriptEnabled = spec.javascript`、`domStorageEnabled = spec.domStorage`、`safeBrowsingEnabled = true`、`useWideViewPort = true`、`CookieManager.setAcceptCookie(true)`、`setDownloadListener { stopLoading() }`，补 `onReceivedSslError` 强制 `cancel()` |
+| `LoginWebView.kt:36-47` `LoginClient` | `shouldOverrideUrlLoading` 仅主帧 GET 放行 6 路径；`shouldInterceptRequest` 仅放行 GET 6 路径 | 按 §1.3(1) 执行点 A/B/C/D 重构：维护 `lastValidatedMainFrameUrl`；严禁回调前缀放行与子帧通用 HTTPS 放行；`shouldInterceptRequest` 分主帧/子资源与方法限制；`onPageStarted` 仅作停止展示兜底（不以目标充当来源） |
+| `LoginActivity.kt:22-28` + `AndroidManifest.xml` | 仅 `stopLoading/removeView/destroy`；未清理 Cookie/WebStorage；清单未设 `excludeFromRecents` | 按 §1.3(3) 补启动前/销毁时串行清理与迟到回调失效守卫；清单对 `LoginActivity` 补 `android:excludeFromRecents="true"` 与 `android:launchMode="singleTop"` |
 
-### 1.4 待真机验证项（REDMI K80）
+### 1.4 待真机验证项与脱敏采证规则（REDMI K80）
 
-1. **移动端入口渲染**：加载 `https://graph.qq.com/oauth2.0/authorize?display=mobile&...`（含真实 `client_id=100497308` 与 `redirect_uri=https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/`），确认首屏渲染正常、无白屏、无控制台致命错误。
-2. **实际跳转域名观测**：记录从首屏到最终 `wx_redirect.html` 的全部主帧 URL 与子资源域名，核对是否超出提案的 9 域白名单（特别留意是否出现新的 `ptlogin2` 或风控验证子域）。
-3. **第三方 Cookie 与验证码**：在 `setAcceptThirdPartyCookies(view, false)` 下完整走通一次账密登录与风控滑块验证；若滑块因跨站 Cookie 失败，记录触发域名作为定向放宽依据。
-4. **回跳 `code` 与 `source` 核验**：核对最终回跳 `wx_redirect.html` 时 `view.url`（即 `source`）是否在 9 域白名单内，以及真实 `code` 是否含 `+` 号或 URL 带 `#fragment`。
-5. **登录后残留检查**：登录成功或中途取消关闭 `LoginActivity` 后，再次打开 `LoginActivity`，确认不自动带出上次 QQ 登录态（Cookie 与 DOM Storage 均已清净）。
+**字段级脱敏记录规则（适用于本节、§2.4 及所有真机错误/诊断日志）**：
+- **仅允许记录**：已知域名（host）、路径类别（如 `authorize` / `xlogin` / `check_sig` / `wx_redirect` / `qlogin` / `other`）、HTTP 方法、帧类型（`mainFrame` / `subFrame`）、手势标志（`hasGesture`）、规则匹配结果（白名单命中 / 回调校验结果 / 外跳匹配 / 拦截原因）。
+- **特殊特征仅记布尔值**：回调 `code` 是否含裸 `+` 号、回调 URL 是否带 `#fragment`，**只记录 `true`/`false`**。
+- **严禁记录或保存**：任何完整 URL、查询串（query string）、外跳参数、Cookie 值、或带票/含账号信息的截图与录屏；所有错误日志遵循同等脱敏规则。
+
+验证项：
+1. **移动端入口渲染**：在完成 §4 实登前置接线后，加载移动端授权入口，按脱敏规则记录首屏加载结果与是否出现白屏/控制台致命错误。
+2. **实际跳转域名观测**：按脱敏规则仅记录每跳的已知域名、路径类别、方法与匹配结果，核对是否超出 9 域白名单。
+3. **第三方 Cookie 与验证码**：在 `setAcceptThirdPartyCookies(view, false)` 下走通一次账密登录与风控滑块验证；若受阻，仅记录受阻域名与失败类别作为复议依据。
+4. **回跳特征与来源核验**：核对最终回跳 `wx_redirect.html` 时 `lastValidatedMainFrameUrl` 是否在 9 域白名单内，并仅以布尔值记录 `code` 是否含裸 `+` 与 URL 是否带 `#fragment`。
+5. **方法限制验收用例**：通过本地测试桩验证 §1.3(1) 两类用例——「非白名单主帧 POST（验证阻止发送）」与「跨域 `307`/`308` 保留方法重定向（验证停止展示）」。
+6. **清理与重入验证**：登录成功或中途取消关闭 `LoginActivity` 后再次进入，确认未自动带出上次登录态；同时验证 T03 联测项（清理不破坏已提交凭据、不推进代次、旧请求不干扰新会话）。
 
 ---
 
@@ -126,55 +176,59 @@
 
 ### 2.1 问题现状
 
-当前 T04（`LoginWebView.kt:36-41`、`Navigation.kt:16-33`）仅允许 `https://` 主帧导航，未定义任何自定义 scheme 外跳规则。在手机端加载 QQ 移动授权页并点击「QQ 一键登录」时，WebView 无法拉起已安装的 QQ 客户端，导致页面报错（`ERR_UNKNOWN_URL_SCHEME`）或按钮点击无反应，用户被迫回退手输账密或转扫码。
+当前 T04（`LoginWebView.kt:36-41`、`Navigation.kt:16-33`）仅允许 `https://` 主帧导航，未定义任何自定义 scheme 外跳规则。在手机端加载 QQ 移动授权页并点击「QQ 一键登录」时，**存在**外跳被拦截而无法拉起已安装 QQ 客户端的风险（可能表现为页面无响应或浏览器报错如 `ERR_UNKNOWN_URL_SCHEME`，具体现象待真机接入后确认，当前离线占位态尚无实机报错记录）。
 
 ### 2.2 证据与来源
 
 #### (1) 触发时机与 URL 形态
-- **【来源明示】** `YAQMC` [`oauth.rs:101-110`](https://github.com/YAQMC/YAQMC/blob/8264c3e5cf528a14e8862755cfd1e6aadf20612b/crates/yaqmc-provider-qqmusic/src/qqmusic/oauth.rs#L101-L110) 与 `YAQMC-Android` [`OAuthActivity.kt:206-218`](https://github.com/YAQMC/YAQMC-Android/blob/af15a696f03008e5fc0d116006df1ef5547cbaf8/apps/android/nativeApp/src/main/java/org/yaqmc/android/OAuthActivity.kt#L206-L218) 明示：
-  - **URL 形态**：精确匹配 `scheme = "wtloginmqq"`、`host = "ptlogin"`、`path = "/qlogin"`（形如 `wtloginmqq://ptlogin/qlogin?p=...`），不含 `userinfo`、`port`、`fragment`。
-  - **触发载体（关键细节）**：`OAuthActivity.kt:206-208` 明确注释——**当前腾讯移动端 QQ 登录是通过隐藏 `<iframe>` 发出 `wtloginmqq://ptlogin/qlogin` 的**（即 `shouldOverrideUrlLoading` 收到的 `request.isForMainFrame == false`）。如果在匹配外跳规则之前先以 `!request.isForMainFrame` 拦截，就会把一键登录外跳静默吞掉。
-  - **目标包名**：`com.tencent.mobileqq`（手机 QQ）与 `com.tencent.tim`（TIM）。
+- **【来源明示】** `YAQMC` [`oauth.rs:101-110`](https://github.com/YAQMC/YAQMC/blob/8264c3e5cf528a14e8862755cfd1e6aadf20612b/crates/yaqmc-provider-qqmusic/src/qqmusic/oauth.rs#L101-L110) 与 `YAQMC-Android` [`OAuthActivity.kt:204-240,531-545`](https://github.com/YAQMC/YAQMC-Android/blob/af15a696f03008e5fc0d116006df1ef5547cbaf8/apps/android/nativeApp/src/main/java/org/yaqmc/android/OAuthActivity.kt#L204-L240) 及 `OAuthUrlPolicyTest.kt` 明示：
+  - **URL 形态**：仅单条外跳规则，精确匹配 `scheme = "wtloginmqq"`、`host = "ptlogin"`、`path = "/qlogin"`（不含 `userinfo`、`port`、`fragment`）。
+  - **触发载体（关键细节）**：`OAuthActivity.kt:204-206` 明确注释——腾讯移动端 QQ 登录通过隐藏 `<iframe>` 发出 `wtloginmqq://ptlogin/qlogin`（即 `shouldOverrideUrlLoading` 收到的 `request.isForMainFrame == false`）。若在匹配外跳规则前先以 `!request.isForMainFrame` 阻断，一键登录外跳会被静默拦下。
+  - **目标包名**：按序尝试 `com.tencent.mobileqq`（手机 QQ）与 `com.tencent.tim`（TIM）。
 
-#### (2) 主流实现与回跳路径
-- **【来源明示】** `YAQMC-Android` [`OAuthActivity.kt:227-243`](https://github.com/YAQMC/YAQMC-Android/blob/af15a696f03008e5fc0d116006df1ef5547cbaf8/apps/android/nativeApp/src/main/java/org/yaqmc/android/OAuthActivity.kt#L227-L243) 的拉起方式：
-  - 遍历白名单包名 `["com.tencent.mobileqq", "com.tencent.tim"]`；
-  - 构造 `Intent(Intent.ACTION_VIEW, uri)`，附加 `Intent.CATEGORY_BROWSABLE` 并**显式 `setPackage(packageName)`**；
-  - 直接 `startActivity(external)`，捕获 `ActivityNotFoundException` 与 `SecurityException` 后尝试下一个包名；全部失败则弹出轻量提示（不取消当前 WebView 登录态）。
-- **【来源明示】** `YAQMC-Android` [`AndroidManifest.xml:15-17`](https://github.com/YAQMC/YAQMC-Android/blob/af15a696f03008e5fc0d116006df1ef5547cbaf8/apps/android/nativeApp/src/main/AndroidManifest.xml#L15-L17) 中 `OAuthActivity` 保持 `android:exported="false"`，且未注册任何 `tencent*` 或第三方登录自定义 scheme 回调。
-- **【推断】** 回跳路径机制：用户通过 `wtloginmqq://ptlogin/qlogin` 切入手机 QQ 并点击「确认登录」后，手机 QQ 完成服务端授权确认并关闭自身授权页（`finish()`），Android 任务栈自动回到调用方 `LoginActivity`；此时 `LoginActivity` 中的 WebView 页面（ptlogin2 前端 JS）感知页面切回或继续轮询 `ptlogin2` 状态，拿到票据后由 WebView 主帧自行跳转至 `https://y.qq.com/portal/wx_redirect.html?login_type=1&...&code=...`，最终仍由既有的 `LoginMachine.callback` 收口。**此路径无需把 `LoginActivity` 暴露为 `exported="true"`，也不会引入额外的外部 Intent 注入面。**（需在 K80 上实测确认手机 QQ 授权后能自动返回 `LoginActivity` 而非停留在 QQ 或唤起系统浏览器。）
-- **【来源明示】** Android 11+（API 30+）包可见性文档：直接 `startActivity(intent)` 调起已设 `setPackage` 且对方 `exported=true` 的 Activity 不强制要求 `<queries>`；但若前置调用 `intent.resolveActivity(pm)` 检查安装状态，则必须在 `AndroidManifest.xml` 中精准声明 `<queries><package android:name="com.tencent.mobileqq"/><package android:name="com.tencent.tim"/></queries>`，严禁使用 `QUERY_ALL_PACKAGES`。
+#### (2) 主流实现、回跳路径与包可见性
+- **【来源明示】** `YAQMC-Android` [`OAuthActivity.kt:227-240`](https://github.com/YAQMC/YAQMC-Android/blob/af15a696f03008e5fc0d116006df1ef5547cbaf8/apps/android/nativeApp/src/main/java/org/yaqmc/android/OAuthActivity.kt#L227-L240) 的拉起方式：
+  - 按序遍历 `["com.tencent.mobileqq", "com.tencent.tim"]`；
+  - 构造 `Intent(Intent.ACTION_VIEW, uri)`，附加 `Intent.CATEGORY_BROWSABLE` 并显式 `setPackage(packageName)`；
+  - 直接 `startActivity(external)`，捕获 `ActivityNotFoundException` 与 `SecurityException` 后尝试下一个包名；全部失败则弹出轻量提示并保持当前 WebView 登录态。
+- **【来源明示】** `YAQMC-Android` [`AndroidManifest.xml:15-17`](https://github.com/YAQMC/YAQMC-Android/blob/af15a696f03008e5fc0d116006df1ef5547cbaf8/apps/android/nativeApp/src/main/AndroidManifest.xml#L15-L17) 中 `OAuthActivity` 保持 `android:exported="false"`，未注册外部自定义 scheme 回调。（注：参考仓中 `OAuthBrowserSession.kt` 属可选浏览器 Cookie 交接机制，不能用以推证 QQ 客户端必然自动回跳。）
+- **【推断】** 回跳路径机制：用户通过 `wtloginmqq://ptlogin/qlogin` 切入手机 QQ 并点击确认后，手机 QQ 完成服务端确认并关闭自身授权页，Android 任务栈回到调用方 `LoginActivity`；随后 WebView 内 ptlogin2 前端继续轮询并由主帧跳转至 `https://y.qq.com/portal/wx_redirect.html`，仍由既有 `LoginMachine.callback` 收口，无需将 `LoginActivity` 设为 `exported="true"`。此切回行为属工程推断，须在 K80 上实测确认。
+- **【来源明示】** Android 11+（API 30+）[包可见性用例文档](https://developer.android.com/training/package-visibility/use-cases)：直接 `startActivity(intent)` 调起对方已导出组件**不需要** `<queries>`；仅当前置调用 `resolveActivity()` 等查询 API 时才需要包可见性声明。在本项目中，若未来确需前置检测安装状态，采用精准 `<queries>`（仅列 `com.tencent.mobileqq` 与 `com.tencent.tim`，不用 `QUERY_ALL_PACKAGES`）属于**本项目最小权限选择**，而非平台唯一方案。
 
-#### (3) 安全考量
-1. **任意 App 注册同 scheme 劫持（高危）**：
-   - 若使用隐式 `Intent(ACTION_VIEW, uri)` 而不调用 `setPackage(...)`，设备上任何恶意 App 均可声明 `<data android:scheme="wtloginmqq"/>` 参与弹窗竞争甚至默认接管，窃取 `qlogin` 查询参数。
-   - **防护**：必须强制 `setPackage` 仅限 `com.tencent.mobileqq` / `com.tencent.tim`（Android 系统层面禁止同包名双装，可阻断普通第三方抢注）；显式拒绝 `intent://` scheme，防止 `S.browser_fallback_url` 或组件重定向攻击。
-2. **静默拉起与用户知情**：
-   - 由于 `wtloginmqq://` 由隐藏 iframe 触发，页面 JS 理论上可在无用户手势时自动发起外跳。
-   - **防护**：仅在 `LoginMachine` 处于 `AwaitingCallback` 且当前 WebView 主帧 URL 命中 9 域白名单时允许匹配外跳规则；建议对首次外跳弹出应用内确认框（「即将打开 QQ / TIM 完成快捷登录」，含「继续 / 留在网页」两钮），兼顾防静默跳转与用户体验（是否在真机实测中过于打断可按实测再微调）。
+#### (3) 安全考量与信任边界
+1. **任意 App 抢注同 scheme 与包名签名的信任边界**：
+   - 隐式 `Intent(ACTION_VIEW, uri)` 不设 `setPackage` 会导致任意声明 `wtloginmqq` 的第三方 App 参与竞争或接管，窃取 `qlogin` 参数；显式拒绝 `intent://` scheme 可防组件重定向。
+   - **重要边界**：`Intent.setPackage("com.tencent.mobileqq" / "com.tencent.tim")` 只能排除异名应用，**不能证明设备上该包名对应的安装包签名属于腾讯官方**（如 Root/侧载/改包场景）。
+   - **信任前提与校验策略**：首版提案的信任前提为**测试机/自用机仅从官方渠道安装 QQ/TIM、无同包名改包**；若后续需消除该前提，可在 `startActivity` 前增加 `PackageManager` 签名证书 SHA-256 指纹白名单校验（登记为可选加固策略，需维护官方签名指纹）。
+2. **隐藏 iframe 发起帧身份不可证明与每次确认策略**：
+   - `WebResourceRequest` 不暴露子帧的发起源（origin），**任意加载在页面中的 HTTPS 子帧理论上都可能发出 `wtloginmqq://` 请求，顶层 `view.url` 在白名单内无法证明发起帧身份**。
+   - 因此，全篇统一为 **「每次外跳均需用户确认」**（不再区分首次/后续）：
+     - **防重复弹窗**：同一时刻只允许存在一个外跳确认弹窗（以状态标志/弹窗引用去重，弹窗打开期间忽略重复外跳触发）；
+     - **确认时原子复查**：用户点击「继续」准备调用 `startActivity` 前，必须复查四项条件——① 当前顶层页面（`lastValidatedMainFrameUrl`）仍在 9 域白名单内、② 当前 `attemptId` 未变更且页面未销毁、③ 未超 `deadline`（120s 期限）、④ `AccountVault` 代次（`generation`）未变化；任一不符即取消拉起。
 3. **伪造回跳防护**：
-   - `LoginActivity` 维持 `android:exported="false"`，拒绝外部 App 伪造回跳 Intent；
-   - 授权码兑换仍严格走 `LoginMachine.callback` 的既有 5 重校验：`attemptId` 一次消费、`AwaitingCallback` 状态、`120 秒`硬超时、`allowedPage(source)` 白名单源校验、`state` 随机 nonce 一致性。
-   - **注意超时边界（推断）**：用户切去 QQ 确认 + 切回可能耗时 10–30 秒，现有 120 秒硬超时足够，无需拉长；若超时后才切回，由既有超时状态机安全拒收。
+   - `LoginActivity` 维持 `android:exported="false"`；
+   - 回跳仍完全收口于 `LoginMachine.callback` 的 5 重校验（`attemptId` 一次消费、`AwaitingCallback`、`120s` 超时、`allowedPage(source)`、`state` 一致性）及 `AccountVault` 代次守卫。
 
 ### 2.3 结论与外跳处理规则提案
 
 | 维度 | 提案规则 |
 |---|---|
 | **允许的外跳白名单（全集）** | 仅 1 条规则：`scheme = "wtloginmqq"`、`host = "ptlogin"`、`path = "/qlogin"`；拒绝 `userinfo`、非空 `port`、`fragment`；URL 总长上限 `8 KiB`、禁止控制字符；显式禁止 `http`/`https`/`intent` 进入外跳规则集 |
-| **目标包名白名单** | 仅 `["com.tencent.mobileqq", "com.tencent.tim"]`（按序尝试，强制 `Intent.setPackage` + `CATEGORY_BROWSABLE`） |
-| **生效前提（仅登录流程内）** | ① `LoginMachine.state == AwaitingCallback`；② 当前 WebView 主帧 `view.url` 命中 9 域 HTTPS 白名单；③ 在 `shouldOverrideUrlLoading` 中允许子帧（`isForMainFrame == false`）命中外跳规则，但子帧不得借此放宽 HTTPS 导航白名单 |
-| **用户确认策略** | 触发外跳前弹出轻量确认对话框（标明将打开 QQ/TIM，提供「继续」与「取消留在网页」）；防止页面隐藏 iframe 静默拉起外部 App |
-| **回跳校验点** | 不新增 exported Activity 或自定义回跳 scheme；授权后回归原 WebView，继续由主帧 `https://y.qq.com/portal/wx_redirect.html` 触发 `LoginMachine.callback` 全套校验（`attemptId` / `state` / `source` / 120s 超时 / 一次消费） |
-| **失败兜底（未装 QQ/TIM）** | 捕获 `ActivityNotFoundException` / `SecurityException`，**不取消当前登录会话**，弹出提示「未检测到 QQ 或 TIM，可直接在当前页面使用账密登录，或返回改用 QQ 音乐 App 扫码登录」 |
-| **清单声明** | 若不前置 `resolveActivity` 可零 `<queries>`；若需提前展示「未安装 QQ」状态，则在 `app/src/main/AndroidManifest.xml` 仅加精准 `<queries>` 包名声明（`com.tencent.mobileqq`、`com.tencent.tim`） |
+| **目标包名白名单与信任前提** | 仅 `["com.tencent.mobileqq", "com.tencent.tim"]`（按序尝试，强制 `Intent.setPackage` + `CATEGORY_BROWSABLE`）；信任前提为官方渠道安装包，可选加固为 `PackageManager` 签名指纹校验 |
+| **生效前提（仅登录流程内）** | ① `LoginMachine.state == AwaitingCallback`；② `lastValidatedMainFrameUrl` 命中 9 域 HTTPS 白名单；③ 允许 `shouldOverrideUrlLoading` 中子帧命中外跳规则，但**禁止子帧借此走通用 HTTPS 放行** |
+| **用户确认策略（统一口径）** | **每次**外跳均弹出轻量确认对话框（含「继续 / 留在网页」）；单弹窗去重防连弹；点击「继续」时复查 **当前页面、尝试 ID、期限、代次** 四项后才执行 `startActivity` |
+| **回跳校验点** | 不新增 exported Activity 或自定义回跳 scheme；回归原 WebView 后由主帧精确路径 `https://y.qq.com/portal/wx_redirect.html` 触发 `LoginMachine.callback` 全套校验 |
+| **失败兜底** | 捕获 `ActivityNotFoundException` 与 `SecurityException`（含未安装或系统策略拒绝），**不取消当前登录会话**，弹出提示「无法打开 QQ 或 TIM，可直接在当前页面使用账密登录，或返回改用 QQ 音乐 App 扫码登录」 |
+| **清单声明** | 直接 `startActivity` 可零 `<queries>`；若后续需前置检查安装状态，本项目选择在 `app/src/main/AndroidManifest.xml` 仅加精准 `<queries>` 包名声明（`com.tencent.mobileqq`、`com.tencent.tim`） |
 
-### 2.4 待真机验证项（REDMI K80）
+### 2.4 待真机验证项（REDMI K80，遵循 §1.4 脱敏规则）
 
-1. **隐藏 iframe 触发实测**：在 K80（已装手机 QQ）进入移动端 OAuth 页点击「一键登录」，确认 `shouldOverrideUrlLoading` 收到的 `wtloginmqq://ptlogin/qlogin?...` 的 `isForMainFrame` 与 `hasGesture()` 实际取值。
-2. **切回路径实测**：在手机 QQ 内点击「允许/确认登录」后，验证是否自动返回 Elyms Music 的 `LoginActivity` 并由 WebView 主帧继续跳转到 `wx_redirect.html`（而非拉起 MIUI/HyperOS 默认浏览器导致断链）。
-3. **HyperOS 后台弹出/跨应用跳转策略**：验证小米澎湃 OS 对 `startActivity(setPackage("com.tencent.mobileqq"))` 是否有系统级二次拦截或后台返回限制。
-4. **未装 QQ 兜底验证**：在无 QQ/TIM 或模拟抛 `ActivityNotFoundException` 时，验证页面保持可用、无崩溃、可无缝继续网页账密登录或转 T05 扫码。
+> 严格执行 §1.4 脱敏规则：不记录完整外跳 URL、查询串、参数 `p=` 或带票截图，仅记录域名/路径类别、帧类型、`hasGesture`、匹配结果与异常类型。
+
+1. **隐藏 iframe 触发实测**：在 K80（已装手机 QQ）点击「一键登录」，仅记录匹配结果为 `qlogin`、`isForMainFrame` 与 `hasGesture()` 布尔值，以及防重复弹窗行为。
+2. **切回路径实测**：在手机 QQ 确认后，验证是否自动返回 `LoginActivity` 并由 WebView 主帧继续跳转到 `wx_redirect.html`（而非唤起系统浏览器断链）。
+3. **HyperOS 跨应用跳转策略**：验证澎湃 OS 对 `startActivity(setPackage("com.tencent.mobileqq"))` 是否触发 `SecurityException` 或后台返回限制。
+4. **失败兜底验证**：在无 QQ/TIM 或模拟抛 `ActivityNotFoundException`/`SecurityException` 时，验证页面保持可用、提示文案准确、可继续网页账密登录或转 T05 扫码。
 
 ---
 
@@ -182,93 +236,143 @@
 
 ### 3.1 问题现状
 
-当前 T02 DTO（`data/src/main/kotlin/my/elyms/music/data/protocol/Wire.kt:88-99`）的 `Lyrics` 请求体**未包含 `crypt` 字段**（仅含 `songId`/`songMid`/`qrc`/`trans`/`roma`/`type`/`lrc_t`/`qrc_t`/`trans_t`/`roma_t`/`needSingingAnnotations`），`LyricPayload` 仅声明了 `lyric`/`trans`/`roma` 字符串字段，尚未定义解码链，也未在 T02 阶段明确 `crypt=1` 时各字段的真实线上形态。
+当前 T02 DTO（`data/src/main/kotlin/my/elyms/music/data/protocol/Wire.kt:88-99`）的 `Lyrics` 请求体**未包含 `crypt` 字段**（仅含 `songId`/`songMid`/`qrc`/`trans`/`roma`/`type`/`lrc_t`/`qrc_t`/`trans_t`/`roma_t`/`needSingingAnnotations`），`LyricPayload` 仅声明了 `lyric`/`trans`/`roma` 字符串字段，尚未定义解码链。
 
 ### 3.2 证据与来源
 
-#### (1) 响应结构与 `crypt` / `qrc` 2×2 实测矩阵
-- **【来源明示（参考仓）】**
-  - `QQMusicApi`（GPL-3.0）[`modules/lyric.py:43-55`](https://github.com/L-1124/QQMusicApi/blob/06692aa1e68e0b5c3fadab75b04fab2b42a84314/qqmusic_api/modules/lyric.py#L43-L55) 固定传 `"crypt": 1`；[`models/lyric.py:45-53`](https://github.com/L-1124/QQMusicApi/blob/06692aa1e68e0b5c3fadab75b04fab2b42a84314/qqmusic_api/models/lyric.py#L45-L53) 对 `lyric`、`trans`、`roma`、`singingAnnotationsLyric` 四个字段统一执行 `qrc_decrypt`。
-  - `yakult`（MIT）[`playLyricTranslation.ts:7-9`](https://github.com/yakult-green-tea/qq-music-api/blob/6262cf0288a6e6934d5ca3f557cf4125090fc3b3/src/services/music/playLyricTranslation.ts#L7-L9) 注记：`GetPlayLyricInfo` 带 `crypt: 0` 时 `trans` 是可读 Base64 LRC，而 `lyric` 仍是密文。
-- **【来源明示（2026-12-21 匿名公开实测，已脱敏）】**
-  以匿名请求 `POST https://u.y.qq.com/cgi-bin/musicu.fcg`（`comm: {ct: 19, cv: 2111}`，无任何凭据/Cookie）探测 `QQMusicApi/tests/test_lyric.py` 中的公开 `songId`（`100`、`4835784`、`496097762`），仅记录字段类型、字节/字符长度与解密后结构标志，实测结果如下：
+#### (1) 参考仓源码事实
+- **【来源明示】** `QQMusicApi`（GPL-3.0）[`modules/lyric.py:43-55`](https://github.com/L-1124/QQMusicApi/blob/06692aa1e68e0b5c3fadab75b04fab2b42a84314/qqmusic_api/modules/lyric.py#L43-L55) 请求体固定传 `"crypt": 1`；[`models/lyric.py:45-53`](https://github.com/L-1124/QQMusicApi/blob/06692aa1e68e0b5c3fadab75b04fab2b42a84314/qqmusic_api/models/lyric.py#L45-L53) 对 `lyric`、`trans`、`roma`、`singingAnnotationsLyric` 四个非空字符串字段统一执行 `qrc_decrypt`。
+- **【来源明示】** `yakult`（MIT）[`playLyricTranslation.ts:7-9`](https://github.com/yakult-green-tea/qq-music-api/blob/6262cf0288a6e6934d5ca3f557cf4125090fc3b3/src/services/music/playLyricTranslation.ts#L7-L9) 注释记录了 `GetPlayLyricInfo` 在 `crypt: 0` 下 `trans` 为 Base64 LRC 的现象；但需注意同文件 `31-50` 行实际请求参数为 `songMID`、`type=0`、`qrc=0`，其主字段描述与下文 `songId` + `qrc=1` 样本存在出入，因此仅作旁证参考，不作为通用协议保证。
 
-| 请求参数 (`crypt`, `qrc`) | 响应 `data.crypt` | 响应 `data.qrc` | `data.lyric` 形态 | `data.trans` 形态 | `data.roma` 形态 |
+#### (2) 2026-12-21 匿名公开探测：逐样本观察（已脱敏）
+- **【单样本观察】** 本次匿名公开探测条件（全部非敏感参数）：
+  - **网关与方法**：`POST https://u.y.qq.com/cgi-bin/musicu.fcg`，无任何凭据/Cookie；
+  - **`comm`**：`{"ct": 19, "cv": 2111}`；
+  - **`req_0`**：`module = "music.musichallSong.PlayLyricInfo"`，`method = "GetPlayLyricInfo"`；
+  - **公共 `param`**：`trans = 1`、`roma = 1`、`type = 1`、`lrc_t = 0`、`qrc_t = 0`、`trans_t = 0`、`roma_t = 0`；
+  - **变化参数**：显式传入 `crypt`（`1` 或 `0`，**未测省略 `crypt` 字段的对照**）与 `qrc`（`1` 或 `0`）；样本取自 `QQMusicApi/tests/test_lyric.py` 中的公开 `songId`（本次纳入下表记录 2 首：`496097762` 与 `100`；两组 `qrc` 开关使用了不同歌曲，亦未列入第三首 `4835784` 的交叉对照）。
+
+| 样本与显式请求参数 | 响应 `data.crypt`（实返） | 响应 `data.qrc`（实返） | `data.lyric`（实返形态） | `data.trans`（实返形态） | `data.roma`（实返形态） |
 |---|---|---|---|---|---|
-| `crypt=1, qrc=1`（`songId=496097762`） | `1`（int） | `1`（int） | Hex 密文（6944 chars）→ 解密后 **QRC-XML**（6322 chars） | Hex 密文（1888 chars）→ 解密后 **LRC**（1352 chars） | Hex 密文（4096 chars）→ 解密后 **QRC-XML**（4031 chars） |
-| `crypt=1, qrc=0`（`songId=100`） | `1`（int） | `0`（int） | Hex 密文（2304 chars）→ 解密后 **LRC**（2377 chars） | 空串（无翻译） | 空串（无罗马音） |
-| `crypt=0, qrc=1`（`songId=496097762`） | `0`（int） | `1`（int） | **仍为 Hex 密文**（6944 chars）→ 解密后 **QRC-XML** | **Base64**（3120 chars）→ UTF-8 **LRC**（1352 chars） | **仍为 Hex 密文**（4096 chars）→ 解密后 **QRC-XML** |
-| `crypt=0, qrc=0`（`songId=100`） | `0`（int） | `0`（int） | **Base64**（4176 chars）→ UTF-8 **LRC**（2377 chars） | 空串 | 空串 |
+| `songId=496097762`, `crypt=1`, `qrc=1` | `1`（int） | `1`（int） | Hex 密文（6944 chars）→ 解密后 **QRC-XML**（6322 chars） | Hex 密文（1888 chars）→ 解密后 **LRC**（1352 chars） | Hex 密文（4096 chars）→ 解密后 **QRC-XML**（4031 chars） |
+| `songId=100`, `crypt=1`, `qrc=0` | `1`（int） | `0`（int） | Hex 密文（2304 chars）→ 解密后 **LRC**（2377 chars） | 空字符串 `""`（键存在、值为空串） | 空字符串 `""`（键存在、值为空串） |
+| `songId=496097762`, `crypt=0`, `qrc=1` | `0`（int） | `1`（int） | Hex 密文（6944 chars）→ 解密后 **QRC-XML** | **Base64**（3120 chars）→ UTF-8 **LRC**（1352 chars） | Hex 密文（4096 chars）→ 解密后 **QRC-XML** |
+| `songId=100`, `crypt=0`, `qrc=0` | `0`（int） | `0`（int） | **Base64**（4176 chars）→ UTF-8 **LRC**（2377 chars） | 空字符串 `""`（键存在、值为空串） | 空字符串 `""`（键存在、值为空串） |
 
-- **关键发现**：
-  1. 响应中的 `qrc` 与 `crypt` 字段是 **整数标志位（`0`/`1`）**，**不是**密文字符串；逐字与逐行正文均落在 `lyric` 字段。
-  2. 即使不传 `crypt=1`（默认 `crypt=0`），只要请求 `qrc=1` 获取逐字歌词，服务端返回的 `lyric` 与 `roma` **依然是 Hex 密文**；显式传 `crypt=1` 可使 `lyric`/`trans`/`roma` 三字段编码形态统一为 Hex 密文。
-  3. 解密后的正文并非全是 QRC-XML：`trans` 译文以及无逐字资源的 `lyric` 解密后为标准 LRC 文本。
+- **收窄后的观察结论与边界**：
+  1. **【单样本观察】** 上述 4 组响应中，`data.crypt` 与 `data.qrc` 均为整数标志（`0`/`1`），正文位于 `data.lyric`、`data.trans`、`data.roma`；请求 `trans=1`/`roma=1` 不保证有内容返回（`songId=100` 实返空字符串 `""`，而非键缺失）。
+  2. **【单样本观察】** 在 `songId=496097762` 上，即使显式传 `crypt=0`（且 `qrc=1`），`lyric` 与 `roma` 仍为 Hex 密文而 `trans` 为 Base64；显式传 `crypt=1` 时该样本三字段均为 Hex 密文。
+  3. **【不得越界推断】** 以上仅证明这 2 首样本在显式 `crypt=0/1` 下的响应表现——**不得据此断言省略 `crypt` 时的服务端默认行为、任意曲目的固定返回形态、或 `trans` 永远非 QRC-XML**。因此在 T16-B 工程实现中，**必须按字段独立探测编码形态并独立降级**（而非依赖响应标志硬假设）。
 
-#### (2) 解密链准确步骤与算法事实
-- **【来源明示】** 经 `QQMusicApi`（GPL-3.0，[`algorithms/__init__.py`](https://github.com/L-1124/QQMusicApi/blob/06692aa1e68e0b5c3fadab75b04fab2b42a84314/qqmusic_api/algorithms/__init__.py) 与 [`algorithms/tripledes.py`](https://github.com/L-1124/QQMusicApi/blob/06692aa1e68e0b5c3fadab75b04fab2b42a84314/qqmusic_api/algorithms/tripledes.py)）、`QMusicWatch`（Apache-2.0，[`QqQrcDecoder.kt`](https://github.com/huanghao897/QMusicWatch/blob/e9886064c440aac44e92003f633d6017b0dd91eb/app/src/main/java/com/ronan/qmusicwatch/lyrics/QqQrcDecoder.kt) 适配 MIT 许可的 `wangqr/QQMusicDES`）与 `YAQMC`（GPL-3.0，[`qmapi/lyric.rs`](https://github.com/YAQMC/YAQMC/blob/8264c3e5cf528a14e8862755cfd1e6aadf20612b/crates/yaqmc-provider-qqmusic/src/qmapi/lyric.rs)）三方源码互证，加上上述匿名线上样本验证成功，完整解码链参数如下：
+#### (3) 解密链准确步骤与算法事实
+- **【来源明示】** 经 **`QQMusicApi`**（GPL-3.0，[`algorithms/__init__.py`](https://github.com/L-1124/QQMusicApi/blob/06692aa1e68e0b5c3fadab75b04fab2b42a84314/qqmusic_api/algorithms/__init__.py) 与 [`algorithms/tripledes.py`](https://github.com/L-1124/QQMusicApi/blob/06692aa1e68e0b5c3fadab75b04fab2b42a84314/qqmusic_api/algorithms/tripledes.py)）与 **`QMusicWatch`**（Apache-2.0，[`QqQrcDecoder.kt`](https://github.com/huanghao897/QMusicWatch/blob/e9886064c440aac44e92003f633d6017b0dd91eb/app/src/main/java/com/ronan/qmusicwatch/lyrics/QqQrcDecoder.kt)，其 `THIRD_PARTY.md` 注明适配 MIT 许可的 `wangqr/QQMusicDES`）**两份独立底层源码实现互证**（注：`YAQMC` [`qmapi/lyric.rs:31-33`](https://github.com/YAQMC/YAQMC/blob/8264c3e5cf528a14e8862755cfd1e6aadf20612b/crates/yaqmc-provider-qqmusic/src/qmapi/lyric.rs#L31-L33) 委托外部依赖处理解密，不计作第三份独立底层实现，仅参考其调用封装与不可读正文拒显测试），并结合本次脱敏样本解码验证，解码链参数与证据等级如下：
 
-| 步骤 | 算法 / 规范 | 准确参数与关键差异 |
-|---|---|---|
-| **1. Hex 解码** | 十六进制字符串 → `ByteArray` | 去首尾空白；校验非空、长度为 **16 的倍数**（对应 8 字节 DES 块）、字符全属 `[0-9a-fA-F]` |
-| **2. QQ 定制 Triple-DES** | **非标准 3DES（ECB 模式）** | **不可直接调用 JDK/JCE `DESede/ECB/NoPadding`**！存在三处历史定制差异：① S-Box 表中 S2[23]=`15`（标准为 `5`）、S4[53]=`10`（标准为 `0`）；② PC-2 压缩置换后 24 位（D 半部）索引偏移比标准 DES 错位 1 位（0-based 减 `27` / 1-based 减 `28`）；③ 64 位输入与密钥按 32 位小端字打包取位 |
-| **2a. 密钥与级联方向** | 24 字节静态公开密钥（社区公开逆向常数），**DED 解密序** | `K1 = "!@#)(*$%"`（8B）、`K2 = "123ZXC!@"`（8B）、`K3 = "!@#)(NHL"`（8B）；对每个 8 字节块独立依次执行：**`DES_Decrypt(K3)` → `DES_Encrypt(K2)` → `DES_Decrypt(K1)`** |
-| **2b. 块填充** | 零填充（无需 PKCS#7 去填充） | 服务端在 zlib 压缩后零填充至 8 字节边界；zlib 流自带结束标记，尾随 0 字节由 `Inflater` 自动忽略 |
-| **3. Zlib 解压** | 标准 RFC 1950 zlib `inflate` → UTF-8 | 必须采用**有界流式解压**（如 `QMusicWatch` 设置上限 `2_000_000` 字符）防 zlib zip-bomb OOM；解码为 UTF-8 并移除可选 BOM（`\uFEFF`） |
-| **4. 回退与守卫** | Base64 回退 + 可读性校验 | 当字段非 Hex（如 `crypt=0` 下的 `trans`/纯 LRC）时，按严格 Base64 → 严格 UTF-8（`CodingErrorAction.REPORT`）解码；拒绝含非空白控制字符的不可读二进制，禁止向 UI 透出密文乱码（参见 `QMusicWatch/LyricPayload.kt` 与 `YAQMC/qmapi/lyric.rs:124-131`） |
+| 步骤 | 算法 / 规范 | 准确参数与关键差异 | 证据等级 |
+|---|---|---|---|
+| **1. Hex 解码** | 十六进制字符串 → `ByteArray` | 去首尾空白；校验输入长度上限、非空、长度为 **16 的倍数**（8 字节 DES 块）、字符全属 `[0-9a-fA-F]` | 来源明示（`QMusicWatch` / `QQMusicApi`）+ 本项目输入限长提案 |
+| **2. QQ 定制 Triple-DES** | **非标准 3DES（ECB 模式）** | **不可直接调用 JDK/JCE `DESede/ECB/NoPadding`**。三处定制差异：① S2[23]=`15`（标准为 `5`）、S4[53]=`10`（标准为 `0`）；② PC-2 后 24 位（D 半部）索引偏移比标准 DES 错位 1 位；③ 64 位输入与密钥按 32 位小端字打包取位 | 来源明示（`QQMusicApi`、`QMusicWatch` 两份独立实现互证） |
+| **2a. 密钥与级联方向** | 24 字节静态公开密钥，**DED 解密序** | `K1 = "!@#)(*$%"`（8B）、`K2 = "123ZXC!@"`（8B）、`K3 = "!@#)(NHL"`（8B）；对每个 8 字节块独立依次执行 **`DES_Decrypt(K3)` → `DES_Encrypt(K2)` → `DES_Decrypt(K1)`** | 来源明示（两份独立实现互证 + 脱敏公开样本解码成功） |
+| **2b. 块填充与终止** | 无 PKCS#7 去填充，依赖 zlib 流终止 | 解密后直接送入 zlib `inflate`，由 zlib 流结束标记终止读取（不在此断言服务端具体的尾部填充实现） | 来源明示（参考实现做法）+ 推断（尾字节由 zlib 流忽略） |
+| **3. Zlib 解压** | 标准 RFC 1950 zlib `inflate` → UTF-8 | 必须采用**有界流式解压**（如 `QMusicWatch` 设输出上限 `2_000_000` 字符）防 zlib zip-bomb OOM；解码为 UTF-8 并移除可选 BOM（`\uFEFF`） | 来源明示（`QMusicWatch` 上限做法）+ 本项目安全要求 |
+| **4. 回退与守卫** | Base64 回退 + 可读性校验 + 独立降级 | 当某字段非合法 Hex 时，按严格 Base64 → 严格 UTF-8（`CodingErrorAction.REPORT`）解码；拒绝含非空白控制字符的不可读二进制，**按 `lyric`/`trans`/`roma` 字段独立降级**，禁止向 UI 透出密文乱码 | 来源明示（`QMusicWatch/LyricPayload.kt`、`YAQMC/qmapi/lyric.rs` 拒显测试）+ 本项目独立降级提案 |
 
 ### 3.3 解码在分层中的归属论证（供协调者终审）
 
-- **明确结论**：QRC 歌词解码归属 **`:data` 模块（T16-B 后端「歌词数据获取与解码」，Codex 主责 / agy 复核）**，采用纯 Kotlin 实现（无原生 FFI 依赖），**与 `DECISION.md` 的「解密层不自研」不冲突**。
+- **明确结论**：QRC 歌词解码归属 **`:data` 模块（T16-B 后端「歌词数据获取与解码」，Codex 主责 / agy 复核）**；纯 Kotlin 实现作为**待批选型提案**（无原生 FFI 依赖），**与 `DECISION.md` 的「音频解密不自研」不冲突**。
 - **依据**：
-  1. **`DECISION.md` 原文界定范围明确**：`DECISION.md` 的「解密层是首版必备件 / 解密不自研」针对的是「常听曲目按加密下发（F0M0/AIM0 密文）设计……FFI 引入 qm-api-rs / YAQMC Core 的解密部分（该实现已通过外部样本的解密与随机拖动验证）」，即高复杂度、多算法变体（QMCv1/v2、RC4/Map、Footer 解析）且与音频随机 seek/字节偏移强耦合的**音频流媒体解密层**（原估算 1.5–6 人周）。
-  2. **`DIVISION-AMENDED.md` 分层已定**：`DIVISION-AMENDED.md` 明确将「目录与歌词数据的获取与解码」划归后端 `:data`，且 T16-B 的工作范围明文包含「歌词读取与来源核验、**解码**、逐字/逐行时间轴数据模型、缺词数据降级标记」。
-  3. **工程复杂度与边界隔离**：QRC 歌词解码是单一、自 2019 年至今未变的固定 24 字节密钥 + 定制 3DES + zlib 流程（纯 Kotlin 约 150 行、零第三方加密库依赖、零 native/ABI 打包负担）；将其留在 `:data` 可保持 `:rust-bridge` 的「3 函数纯音频解密 JNI 契约」纯粹，不让音频 FFI 模块承担文本协议职责。
-  4. **许可证合规**：算法规范可参照 MIT 许可的 `wangqr/QQMusicDES`（并在仓库保留规范/致谢说明，或参考 Apache-2.0 的 `QMusicWatch` 思路独立编写），严禁从 GPL-3.0 的 `QQMusicApi`/`YAQMC` 复制源码。
+  1. **`DECISION.md` 原文语境明确**：`DECISION.md` 的「解密层是首版必备件 / 解密不自研」针对的是 F0M0/AIM0 加密音频流与随机拖动（seek）所需的 QMC 音频解密层（走既有 `:rust-bridge` FFI，继续坚持不自研）。
+  2. **`DIVISION-AMENDED.md:43` 分层已定**：明确将「目录与歌词数据的获取与解码」划归后端 `:data`，T16-B 范围明文包含歌词解码、时间轴数据模型与缺词降级标记。
+  3. **边界隔离**：将歌词文本解码留在 `:data` 可保持 `:rust-bridge` 的「3 函数纯音频解密 JNI 契约」纯粹，不让音频 FFI 模块承担文本协议职责。
+  4. **许可证合规**：算法规范可参照 MIT 许可的 `wangqr/QQMusicDES`（保留归属/致谢说明）或参考 Apache-2.0 的 `QMusicWatch` 思路独立编写，严禁从 GPL-3.0 的 `QQMusicApi`/`YAQMC` 复制源码。
 
 ### 3.4 测试向量方案与正确性判定标准
 
 #### (1) 测试向量分级策略（零版权歌词入库）
 1. **离线单测向量（可入库、无版权风险）**：
    - **DES 核心单块 KAT**：输入 8 字节块 `28EAF5BDF9C72A33`、密钥 `21402329284E484C`（即 `!@#)(NHL`），执行单次 QQ-DES 解密应精确等于 `B35AD16943327F27`（来源明示：`QMusicWatch/QqQrcDecoderTest.kt:11`），专用于锁定定制 S-Box 与 PC-2 偏移。
-   - **合成端到端向量**：使用不含真实歌曲歌词的合成文本（例如参考 `YAQMC/qmapi/lyric.rs:66-79` 的公开合成测试串，或在单测内提供 `encodeForTest(syntheticQrcXml)` 加密回环），覆盖 QRC-XML、纯 LRC、Base64 回落、非法 hex、篡改密文、超上限 zlib 炸弹、不可读二进制拒收。
+   - **合成端到端向量**：使用不含真实歌曲歌词的合成文本（如参考 `QMusicWatch` / `YAQMC` 合成夹具思路，或在单测内提供测试用加密回环），覆盖 QRC-XML、纯 LRC、Base64 回落、非法 hex、超长输入、篡改密文、超上限 zlib 炸弹、XML 外部实体拒收、不可读二进制拒收与单字段独立降级。
 2. **线上复现样本（仅本地/联调脚本运行，不入库）**：
-   - 匿名 POST `https://u.y.qq.com/cgi-bin/musicu.fcg` 调用 `music.musichallSong.PlayLyricInfo/GetPlayLyricInfo`，参数 `songId=496097762`（同时覆盖 QRC `lyric`、LRC `trans`、QRC `roma`）或 `songId=100`（纯 `lyric`），设 `crypt=1, qrc=1, trans=1, roma=1`。
+   - 匿名 POST `https://u.y.qq.com/cgi-bin/musicu.fcg` 调用 `music.musichallSong.PlayLyricInfo/GetPlayLyricInfo`：
+     - 对应上表已测组合：`songId=496097762` 传 `crypt=1, qrc=1, trans=1, roma=1`（及 `crypt=0, qrc=1` 对照）；`songId=100` 传 `crypt=1, qrc=0, trans=1, roma=1`（及 `crypt=0, qrc=0` 对照）；
+     - 若需补测省略 `crypt` 或 `songId=100` 下 `qrc=1` 的表现，记为「待补充联调组合」，不与上表已测项混同。
    - **脱敏要求**：日志与验收报告只记录 `songID`、密文长度、`is_hex_16x`、解压后长度及结构命中布尔值，绝不提交完整歌词原文或完整密文。
 
 #### (2) 解码正确性判定标准（QRC XML 结构特征）
 1. **文本合法性**：UTF-8 严格解码无替代字符（`U+FFFD`），正文不含除 `\r`/`\n`/`\t` 外的 ASCII 控制字符（`< 0x20`）。
 2. **QRC-XML 特征**（逐字主歌词/罗马音）：
    - 包含 XML 根元素 `<QrcInfos>` 与 `<LyricInfo>` / `<Lyric_1 ... LyricContent="..."/>`；
-   - 提取 `LyricContent` 属性并反转义 XML 实体（`&#13;&#10;`、`&#10;`、`&#13;`、`&quot;`、`&apos;`、`&#39;`、`&lt;`、`&gt;`、`&amp;`）后，歌词行匹配 `^\[(\d+),(\d+)\](.*)$`（行起始毫秒、行时长毫秒）；
-   - 行尾正文匹配至少一个逐字标记 `(.*?)\((\d+),(\d+)\)`（字词文本、字词绝对起始毫秒、字词持续毫秒）。
-3. **LRC 特征**（无逐字回落或 `trans` 译文）：至少包含一个合法时间标签 `\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]`。
-4. **失败降级**：未满足上述结构特征时，判定为「缺词/不可解析」并交由 T16-B 缺词降级标记处理，绝不把原始密文或 Base64 透传给 `:ui`。
+   - 提取 `LyricContent` 属性并反转义 XML 实体（`&#13;&#10;`、`&#10;`、`&#13;`、`&quot;`、`&apos;`、`&#39;`、`&lt;`、`&gt;`、`&amp;`）后，歌词行匹配 `^\[(\d+),(\d+)\](.*)$`；
+   - 行尾正文匹配至少一个逐字标记 `(.*?)\((\d+),(\d+)\)`。
+3. **LRC 特征**（无逐字回落或译文）：至少包含一个合法时间标签 `\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]`。
+4. **失败降级**：未满足上述结构特征时，该字段判定为「缺词/不可解析」并触发字段级降级，绝不把原始密文或 Base64 透传给 `:ui`。
 
 ### 3.5 后续 Kotlin 实现要点清单（供 T16-B 参考，不含实现代码）
 
-1. **DTO 修订**：在 `Wire.kt` 的 `Lyrics` 请求模型补齐 `val crypt: Int = 1`；在 `LyricPayload` 视需要增加可选 `val crypt: Int? = null`、`val qrc: Int? = null`（均为整数标志，保持 `ignoreUnknownKeys = true`）。
+1. **DTO 修订与序列化验证**：在 `Wire.kt` 的 `Lyrics` 请求模型补齐 `val crypt: Int = 1`；在 `LyricPayload` 视需要增加可选 `val crypt: Int? = null`、`val qrc: Int? = null`。注意 `Wire.kt:11` 已启用 `encodeDefaults = true`，须在 `WireTest.kt:34-44` 补充验证：① 实际序列化请求体含 `crypt: 1`；② 可选响应字段 `crypt`/`qrc` 解析正确；③ 旧样本（不含 `crypt`/`qrc` 键）反序列化兼容。
 2. **解码器位置**：放在 `:data` 内部（`internal object QrcDecoder`），不暴露至 `:domain` 或 `:ui`。
-3. **QQ 定制 3DES 核**：独立实现定制 S-Box（含 S2[23]=15、S4[53]=10）、定制 PC-2 偏移、32 位小端打包及 DED 级联，切勿替换为 JCE `DESede`。
-4. **流式有界解压**：使用 `java.util.zip.InflaterInputStream` 配合固定缓冲与字符/字节硬上限（建议 2 MB / 2,000,000 chars），超时/超限立即中止并抛受控异常。
-5. **双通道容错**：先按严格 Hex（长度 16 的倍数）走 3DES+zlib；否则按严格 Base64 + `CodingErrorAction.REPORT` UTF-8 走明文路径；两路皆非合法 QRC/LRC 则返回空/降级。
-6. **解析与对齐**：先提取 `LyricContent` 并反转义 XML 实体，优先按 QRC 逐字解析，失败再回落 LRC 逐行解析；`trans`/`roma` 独立解码后按时间戳对齐（保留 `QMusicWatch` 的 ±350 ms 容差或精确匹配策略，由 T16-B 设计敲定）。
-7. **安全与日志**：密文与歌词全文均不打入日志；单测仅使用单块 KAT + 合成 XML，不入库真实歌曲歌词。
+3. **QQ 定制 3DES 核**：独立实现定制 S-Box、定制 PC-2 偏移、32 位小端打包及 DED 级联，切勿替换为 JCE `DESede`。
+4. **输入与解压双上限**：在解码前先限制输入字符串长度（防超大 Hex/Base64 内存峰值），再使用 `InflaterInputStream` 配合有界输出上限（如 2,000,000 chars / 2 MB），超限立即中止并降级。
+5. **XML 安全解析**：解析 QRC-XML 时严禁启用 XML 外部实体（XXE）与外部 DTD 加载（如使用 `XmlPullParser` 禁用外部实体或仅采用受控属性提取并规避回溯灾难）。
+6. **按字段独立探测与独立降级**：对 `lyric`、`trans`、`roma` 分别执行「严格 Hex → 3DES+zlib」与「严格 Base64 → 严格 UTF-8」双通道探测；单字段解码失败仅降级该字段，不影响其余有效字段展示。
+7. **时间轴对齐边界**：主歌词优先 QRC 逐字解析、失败回落 LRC 逐行；翻译近邻对齐可参考 `QMusicWatch` 的 ±350 ms 容差，但**不得将翻译近邻容差外推为罗马音对齐契约**（罗马音对齐策略由 T16-B 设计单独敲定）。
+8. **安全与日志**：密文与歌词全文均不打入日志；单测仅使用单块 KAT + 合成向量，不入库真实歌曲歌词。
 
 ### 3.6 待真机/联调验证项
 
-1. **登录态与会员曲目歌词**：在 K80 实登后，抽测 2–3 首绿钻/加密会员曲目（如 E3 测试集样本）调用 `GetPlayLyricInfo(crypt=1, qrc=1, trans=1, roma=1)`，确认会员曲目歌词无额外加密层或差异字段。
-2. **多语种与特殊曲目边界**：抽测纯音乐（无歌词）、含日文/韩文罗马音与中文译文的曲目，核验 `trans`（LRC）与 `roma`（QRC-XML）的时间轴对齐表现。
-3. **无逐字降级**：抽测无 QRC 逐字数据的老歌，验证 `crypt=1, qrc=1` 下平滑回落到 LRC 逐行解码。
+1. **登录态与会员曲目歌词**：在 K80 实登后抽测 2–3 首会员曲目调用 `GetPlayLyricInfo(crypt=1, qrc=1, trans=1, roma=1)`，核验是否存在额外加密层或差异字段。
+2. **多语种与特殊曲目边界**：抽测纯音乐（无歌词）、含日/韩罗马音与中文译文的曲目，核验字段独立降级与时间轴对齐。
+3. **省略 `crypt` 对照与无逐字降级**：补充同曲 `crypt` 省略 vs 显式 `0`/`1` 的联调观察，并抽测无逐字老歌的 LRC 回落。
 
 ---
 
-## 四、影响清单（若上述提案获采纳）
+## 四、实登闭环前置清单（页面规则修订 ≠ 实登闭环）
+
+> **明确边界**：§1 与 §2 的 WebView 规则修订仅解决页面兼容性、外跳与拦截边界，**不等于实登闭环**。当前 `LoginActivity.kt:14-20` 构造的 `newLoginPlaceholder` 没有起始 URL、没有状态机绑定与联网网关，回调为空实现。以下四项为实登闭环的必选前置，可分期落地，但全部完成前不得声称实登已闭环：
+
+| 前置项 | 当前状态（已核对 `impl/e3-source` 最新提交 `210f924`） | 落地要求与责任归属 |
+|---|---|---|
+| **1. 合并清单 `INTERNET` 权限核验** | 研究起点 `46acced` 下各源清单均未声明 `INTERNET`；当前集成态 `impl/e3-source`（自 `2bc9841` 起）已在 `data/src/main/AndroidManifest.xml:2` 声明 `<uses-permission android:name="android.permission.INTERNET" />`，且 `app/build.gradle.kts` 依赖 `:data`（`app/src/main/AndroidManifest.xml` 本身未直接声明） | 在 CI 构建中核验 `:app` 最终**合并清单（merged manifest）**确已包含 `android.permission.INTERNET`（及按需精准 `<queries>`），避免后续依赖重构或变体配置遗漏 |
+| **2. 真实入口与状态机绑定** | `LoginActivity` 当前仅调用 `newLoginPlaceholder(this)`，未加载起始 URL，未接入 `LoginMachine` 与 `boundClient` | 由 `:app` + `:data` 接线：启动时先串行清理再经执行点 A 校验后 `loadUrl` 移动端授权入口；接入 `LoginMachine.begin()`、`boundClient(...)` 与 `lastValidatedMainFrameUrl`，并在页面销毁时释放/失效所有迟到回调 |
+| **3. 授权码兑换与候选验证（`AuthGateway`）** | T04 已有 `LoginMachine` 状态机与 `CandidateVerifier` 骨架，尚无真实联网 `AuthGateway` 实现 | 由 `:data` 实现 `QQConnectLogin.LoginServer/QQLogin` 兑换与身份探针 `CandidateProbe`，接入真实网络层并保持兑换前代次检查与 `AccountVault.login` 提交守卫 |
+| **4. 取消及转 T05 扫码的接线责任** | T05 扫码后端端口已就绪，但 `LoginActivity` 尚无取消按钮/返回键/外跳失败转扫码的 UI 与路由联动 | 由 `:app` / `:ui` 明确接线：用户取消、返回键、超时或点击「改用 QQ 音乐 App 扫码登录」时，先调用 `LoginMachine.cancel(attemptId)` 并失效 WebView 回调，再路由至 T05 扫码流程，防止双通道并发提交 |
+
+---
+
+## 五、影响清单（若上述提案获采纳）
 
 | 受影响契约 / 文档 / 模块 | 影响内容 | 性质 | 建议落地阶段 |
 |---|---|---|---|
-| **T04 规格**（`Navigation.kt`、`LoginWebView.kt`、`LoginActivity.kt`、`app/AndroidManifest.xml`） | ① `WebViewRestrictionSpec` 允许 `javascript=true`、`domStorage=true`，同时将 `thirdPartyCookies=false` 与既有死锁项写入构造不变量；② 主帧导航白名单扩为 9 域精确 HTTPS 源并允许 `POST`；③ `shouldInterceptRequest` 改为放行合法 HTTPS 子资源、阻断非 HTTPS；④ 补 `onPageStarted` 二次白名单核验、Cookie + `WebStorage` 清理、`excludeFromRecents`；⑤ `callbackCode` 修正 `+` 号解码；⑥ 接入 `wtloginmqq://ptlogin/qlogin` 子帧外跳（`setPackage` 锁定 QQ/TIM + 用户确认 + 未装兜底） | 修订已冻结 T04 规格（需 Codex 复核 + 协调者批准） | **E2 真机联调前置 / E3 同步补丁**（S2 K80 实登前必须落地，否则真机 OAuth 必阻塞） |
-| **T02 协议 DTO**（`Wire.kt`、`docs/protocol-field-map.md`） | `Lyrics` 请求体新增 `crypt: Int = 1`；`LyricPayload` 可选补整数标志 `crypt`/`qrc`；`protocol-field-map.md` 补充 `crypt=1` 密文形态与 2×2 矩阵结论 | 增量修订 T02 DTO（向后兼容） | **T16-B（E5 末）** 或随 E3 协议小修一并登记 |
-| **T16-B 范围**（`DIVISION-AMENDED.md`） | 明确 QRC 定制 3DES + 有界 zlib 解码归属 `:data` 纯 Kotlin 实现，不进入 `:rust-bridge` 音频 FFI，不触碰 `DECISION.md`「音频解密不自研」红线；验收含 KAT + 合成向量 + zip-bomb 防护单测 | 澄清实现归属（不改分工归属） | **T16-B（E5 末验收、E6 接入）** |
-| **`:domain` 契约**（`Ports.kt`、`QrLoginPort.kt`） | **无影响**（WebView 收口与 QRC 解码均完全封装在 `:data` 内部，不泄漏任何协议/加密细节至 `:domain`） | 零变更 | — |
-| **`:rust-bridge`（T08）** | **无影响**（保持 3 函数纯音频解密 JNI 契约，不耦合歌词解码） | 零变更 | — |
+| **T04 规格**（`Navigation.kt`、`LoginWebView.kt`、`LoginActivity.kt`、`LoginMachineTest.kt`、`app/AndroidManifest.xml`） | ① `WebViewRestrictionSpec` 允许 `javascript=true`、`domStorage=true`，保留其余死锁不变量；② 主帧白名单扩为 9 域精确 HTTPS 源（同步在 `LoginMachineTest.kt:44-53` 确认显式 `:443` 与异常路径负例回归保留）；③ 按执行点 A/B/C/D 重构拦截与方法限制，禁止回调前缀放行与子帧通用 HTTPS 放行，维护 `lastValidatedMainFrameUrl`，补非白名单主帧 POST 与跨域保留方法重定向两类验收用例；④ `callbackCode` 保留精确路径与唯一参数校验并防御性修 `+` 解码；⑤ 接入 `wtloginmqq://ptlogin/qlogin` 外跳（每次确认 + 单弹窗去重 + 确认时复查页面/尝试 ID/期限/代次 + 失败兜底）；⑥ 补启动前/销毁时串行清理、`onReceivedSslError` 取消与 `excludeFromRecents` | 修订已冻结 T04 规格（需 Codex 复核 + 协调者批准） | **E2 真机联调前置 / E3 同步补丁**（与 §4 实登前置项分期推进） |
+| **T03 联测与竞态约束**（`AccountVault`、`LoginMachine`、`LoginMachineTest`） | 补列浏览器清理与 T03 联测项：验证浏览器清理**不得删除已提交凭据、不得自行推进代次**；验证退出、切号、转 T05 扫码后旧 WebView 请求或迟到兑换回调**不得提交凭据或清掉新会话**；保留 `LoginMachine.callback` 兑换前代次检查与 `AccountVault.login` 提交守卫，**不修改 T03 凭据存储格式** | 增量联测与竞态守卫确认（不改存储格式） | **随 T04 修订与 §4 接线同步联测** |
+| **§4 实登闭环前置接线**（`:app` / `:data` / `:ui`） | 合并清单 `INTERNET` 权限核验、替换 `newLoginPlaceholder` 绑定真实入口与状态机、实现真实 `AuthGateway` 兑换与候选验证、补取消及转 T05 扫码路由接线 | 实登闭环前置工程（独立于页面规则修订） | **实登联调前分期落地** |
+| **T02 协议 DTO 与单测**（`Wire.kt`、`WireTest.kt`、`docs/protocol-field-map.md`） | `Lyrics` 新增 `crypt: Int = 1`；`LyricPayload` 可选补 `crypt`/`qrc`；在 `WireTest.kt:34-44` 验证 `encodeDefaults = true` 下的实际请求、可选响应字段与旧样本兼容；`protocol-field-map.md` 按修正后的证据等级登记（逐样本观察，不写成通用协议保证） | 增量修订 T02 DTO（向后兼容） | **T16-B（E5 末）** 或随 E3 协议小修一并登记 |
+| **T16-B 范围**（`DIVISION-AMENDED.md`） | 明确歌词解码归属 `:data`（纯 Kotlin 属待批选型），不进入 `:rust-bridge` 音频 FFI，不触碰 `DECISION.md`「音频解密不自研」红线；验收含 KAT + 合成向量 + 输入/解压双上限 + 禁 XML 外部实体 + 按字段独立降级 | 澄清实现归属与安全验收（不改分工归属） | **T16-B（E5 末验收、E6 接入）** |
+| **`:domain` 契约**（`Ports.kt`、`QrLoginPort.kt`） | **无必改证据**（WebView 收口与歌词解码封装在 `:data` 内部；确认框与转扫码入口由 `:app`/`:ui` 配合） | 零变更 | — |
+| **`:rust-bridge`（T08）** | **无影响**（保持 3 函数纯音频解密 JNI 契约，QMC 音频继续走既有 Rust 桥、不自研） | 零变更 | — |
+
+---
+
+## 六、R3 返工对照
+
+### 6.1 六项阻断关闭对照
+
+| R3 阻断编号 | 阻断摘要 | 修订位置 | 关闭方式 |
+|---|---|---|---|
+| **阻断 1** | 主帧 POST 限制缺少执行点 | §1.2(3)、§1.3(1)、§1.3(2)、§1.3(4)、§1.4、§5 | 单列初始 `loadUrl` 校验、主帧/子资源在 `shouldInterceptRequest` 的分支与方法限制、以及重定向后续跳剩余风险；明确 `shouldOverrideUrlLoading` 不接收 POST/loadUrl、`onPageStarted` 仅能停止展示；新增非白名单主帧 POST（阻止发送）与跨域保留方法重定向（停止展示）两类验收用例 |
+| **阻断 2** | 回调与外跳的信任边界不完整 | §1.3(1)、§1.3(4)、§2.2(3)、§2.3 | 保留 `Navigation.kt:36-49` 精确路径+唯一参数+`state` 校验，严禁前缀放行与子帧通用 HTTPS 放行；新增 `lastValidatedMainFrameUrl` 避免把 `onPageStarted` 目标当来源；明确子帧外跳发起者不可证明，统一为「每次确认」+ 单弹窗去重 + 确认时复查页面/尝试 ID/期限/代次；写明 `setPackage` 不能证明签名及对应信任前提/可选签名校验策略 |
+| **阻断 3** | 真机采证可能记录凭据 | §1.4、§2.4 | 改为字段级脱敏记录规则（仅记已知域名、路径类别、方法、帧类型、手势、匹配结果；裸 `+` 与 `#fragment` 仅记布尔值；严禁保存完整 URL、查询串、外跳参数、Cookie、带票截图；错误日志同规则） |
+| **阻断 4** | 清理与 T03 竞态未纳入影响清单 | §1.2(2)、§1.3(3)、§1.4、§5 | 写明 `CookieManager` 异步删除与 `WebStorage` 无按尝试隔离回调，撤回零残留/零落盘承诺；补共享存储范围、启动前/销毁时串行顺序、迟到回调失效与进程重启前置清理；影响清单补列 T03 联测与竞态不变量（不删已提交凭据、不推代次、旧请求不干扰新会话，保留现有守卫不改存储格式） |
+| **阻断 5** | 实登前置缺项 | 基线说明、§1.1、§2.1、§4、§5 | 新增 §4「实登闭环前置清单」，单列合并清单 `INTERNET` 权限核验（已按当前集成态 `210f924` 复核 `:data` 清单现状）、真实入口与状态机绑定、授权码兑换与候选验证、取消及转 T05 接线责任；明确「页面规则修订 ≠ 实登闭环」；删改现状必然白屏/已出现 `ERR_UNKNOWN_URL_SCHEME` 的表述并降为风险判断 |
+| **阻断 6** | 匿名样本被扩展成协议保证 | §3.2、§3.3、§3.4、§3.5、§5 | 补齐完整非敏感请求条件，区分显式 `0`/省略、请求标志/实返、空串/缺失；矩阵收窄为逐样本观察，删除默认值/固定形态/服务端填充/自 2019 未变断言；对齐 `songId=100` 请求口径；如实说明 `yakult` 主字段与参数出入；将 `YAQMC` `qmapi/lyric.rs` 改述为委托依赖处理（仅两份独立底层实现互证）；按修正证据等级重写字段表与实现要点 |
+
+### 6.2 非阻断建议逐条回应
+
+| 建议项 | 处理结论 | 修订位置 / 说明 |
+|---|---|---|
+| L37 非主帧或非 GET 直接返回、未调用 `intercept` | **采纳** | 已在 §1.1 第 2 条精确改述 `LoginWebView.kt:36-41` 行为 |
+| L57 移动入口测试行号（`oauth.rs:280-287`）、L136 注释行号（`OAuthActivity.kt:204-206`） | **采纳** | 已分别在 §1.2(2) 与 §2.2(1) 修正行号 |
+| L109 夹具仅证参考端接受 `#fragment`，未证线上出现裸 `+` | **采纳** | 已在 §1.3(4) `callbackCode` 项明确证据等级与防御性修订口径 |
+| `LoginMachineTest.kt:44-53` 对显式 `:443` 与异常路径的回归决策 | **采纳** | 已在 §1.3(4) 与 §5 影响清单登记保留负例回归策略 |
+| `Wire.kt:11` 默认值序列化及 `WireTest.kt:34-44` 验证项 | **采纳** | 已在 §3.5 第 1 条与 §5 影响清单登记验证要求 |
+| T16-B 按字段独立降级、输入与解压双上限、禁 XML 外部实体 | **采纳** | 已在 §3.2(3)、§3.4(1)、§3.5 第 4–6 条与 §5 影响清单完整登记 |
+| 其余核对细节（禁桥不消除页内脚本风险、`onReceivedSslError` 取消、失败提示改「无法打开」、包可见性表述降强、纯 Kotlin 标待批选型、`QMusicWatch` ±350 ms 不外推为罗马音契约） | **采纳** | 已分别在 §1.3(2)、§2.2(2)、§2.3、§3.3、§3.5 第 7 条逐一修正 |
