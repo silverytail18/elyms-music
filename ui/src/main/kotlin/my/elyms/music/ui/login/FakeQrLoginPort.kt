@@ -22,6 +22,7 @@ enum class FakeQrLoginScenario {
  * - Terminal states never revert on Cancel; Committed never reverts on Refresh.
  * - Duplicate Start while an attempt is active, or Start while Expired, is ignored.
  * - Refresh matching the current non-Committed attempt terminates any active attempt and starts a new one.
+ * - Auto-allocated attempt IDs never collide with any previously used ID in this port instance.
  */
 class FakeQrLoginPort(
     initialSnapshot: QrLoginSnapshot = QrLoginSnapshot(QrLoginState.Idle),
@@ -30,6 +31,7 @@ class FakeQrLoginPort(
     private val payloadProvider: () -> String? = { FAKE_QR_PNG_BASE64 },
 ) : QrLoginPort {
 
+    private val usedAttemptIds = mutableSetOf<String>()
     private var currentSnapshot: QrLoginSnapshot = initialSnapshot
     private var activeAttemptId: String? =
         initialSnapshot.attemptId.takeIf { isActiveState(initialSnapshot.state) }
@@ -38,6 +40,10 @@ class FakeQrLoginPort(
     private val recordedCommands = mutableListOf<QrLoginCommand>()
     private var attemptCounter: Int = 0
 
+    init {
+        recordUsedAttemptId(initialSnapshot.attemptId)
+    }
+
     override val snapshot: QrLoginSnapshot
         get() = currentSnapshot
 
@@ -45,12 +51,14 @@ class FakeQrLoginPort(
         get() = recordedCommands.toList()
 
     fun setSnapshot(snapshot: QrLoginSnapshot) {
+        recordUsedAttemptId(snapshot.attemptId)
         currentSnapshot = snapshot
         activeScript.clear()
         activeAttemptId = snapshot.attemptId.takeIf { isActiveState(snapshot.state) }
     }
 
     fun enqueueSequence(snapshots: List<QrLoginSnapshot>) {
+        snapshots.forEach { recordUsedAttemptId(it.attemptId) }
         pendingScript.clear()
         pendingScript.addAll(snapshots)
     }
@@ -59,6 +67,7 @@ class FakeQrLoginPort(
         scenario: FakeQrLoginScenario,
         attemptId: String = nextAttemptId(),
     ) {
+        recordUsedAttemptId(attemptId)
         val expiresAt = clockElapsedMs() + ttlMs
         val payload = payloadProvider()
         val sequence = when (scenario) {
@@ -129,6 +138,7 @@ class FakeQrLoginPort(
             return currentSnapshot
         }
         val next = activeScript.removeFirst()
+        recordUsedAttemptId(next.attemptId)
         currentSnapshot = next
         if (!isActiveState(next.state)) {
             activeAttemptId = null
@@ -178,6 +188,7 @@ class FakeQrLoginPort(
             activeScript.addAll(pendingScript)
             pendingScript.clear()
             val first = activeScript.removeFirst()
+            recordUsedAttemptId(first.attemptId)
             currentSnapshot = first
             if (isActiveState(first.state)) {
                 activeAttemptId = first.attemptId
@@ -200,8 +211,18 @@ class FakeQrLoginPort(
     private fun isActiveState(state: QrLoginState): Boolean = state in ACTIVE_STATES
 
     private fun nextAttemptId(): String {
-        attemptCounter += 1
-        return "fake-attempt-$attemptCounter"
+        var candidate: String
+        do {
+            attemptCounter += 1
+            candidate = "fake-attempt-$attemptCounter"
+        } while (!usedAttemptIds.add(candidate))
+        return candidate
+    }
+
+    private fun recordUsedAttemptId(attemptId: String?) {
+        if (!attemptId.isNullOrBlank()) {
+            usedAttemptIds.add(attemptId)
+        }
     }
 
     companion object {
