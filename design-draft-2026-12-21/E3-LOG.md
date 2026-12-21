@@ -17,3 +17,5 @@
 - 2026-12-21 21:55 CST 复核派发：R1=task_8891b780f0e2/ctx_14b10cfda40a（agy 审 T07/T09，基线含 A 的两提交）；R2 首派基线取错（韩国机 impl/e3-source 为旧 ref、不含 T08 提交）已停，改以 silverytail18/e3-codex-bridge2 为基线重派 R2b=task_e35040206d47/ctx_56ec67f06006。韩国机克隆无法直推 GitHub（HTTPS 无凭据）且大 bundle 上传被中继截断，后续集成继续走小步 bundle/本地拣入。
 - 2026-12-21 22:03 CST worker C 研究完成并提交 a2b2b01（拣入为 c4be3cb）：三结论——① T04 现规格与真实 OAuth 页不兼容，提案受控开启 JS/DOM、主帧放宽 9 域 HTTPS+POST、子资源放行、JS 桥继续死锁并补登录后状态清理；② wtloginmqq 外跳规则提案成文；③ 歌词 crypt=1 经匿名实测 2×2 矩阵核清，解码归 :data（T16-B）纯 Kotlin、与「解密层不自研」不冲突（终审在曳尔沐）。影响清单触及 T04 规格、T02 DTO（crypt 字段增量）、T16-B 范围。
 - 2026-12-21 22:04 CST R3 已派发：task_79d660a6c25d/ctx_be13ab1d363c（Codex 复核研究文档，基线 silverytail18/e3-agy-research）。
+- 2026-12-21 22:12 CST 复核结果：R1（agy 审 T07/T09）通过、0 阻断（275f322→集成 8cbb61c）；R2b（agy 审 T08）通过、0 阻断（c00eedb→集成 71e75d9）；R3（Codex 审研究文档）**退回、6 项阻断**（4e779d4→集成 75e77c4）：POST 限制缺执行点、回调/外跳信任边界不完整、真机采证可能记录凭据、清理与 T03 竞态未入影响清单、实登前置缺项、匿名样本被扩展成协议保证。
+- 2026-12-21 22:13 CST 返工已派发：C2=task_a478ba96febd/ctx_56a8747831ac（agy 按 R3 六项逐项修订研究文档，基线 silverytail18/e3-agy-research），完成后由 Codex 原复核人复验。
