@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[workspace]
+resolver = "3"
+
+[package]
+name = "elyms-bridge"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = { version = "0.21.1", default-features = false }
+qqmusic-api = { git = "https://github.com/YAQMC/qm-api-rs.git", rev = "9ee79d074bd17cc7c4b4057027a11b975f66ae9d", default-features = false }
+zeroize = "1"
+
+[target.'cfg(not(target_os = "android"))'.dev-dependencies]
+jni = { version = "0.21.1", features = ["invocation"] }
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"
