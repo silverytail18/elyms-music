@@ -23,3 +23,6 @@
 - 2026-12-21 22:24 CST R3 原 worker 已确认集成（其 push 尝试被协调者取消，改走 bundle 口径）；R3b 复验结论：**退回**——第 3（采证脱敏）、5（实登前置）项关闭；第 1（停止展示仍写成平台保证）、2（子帧放行与确认时页面可能过期）、4（清理缺完成门控）、6（yakult 对照行写反）项未关闭（3def220→集成 1d16926）。
 - 2026-12-21 22:25 CST 第二轮返工已派发：C3=task_6e6a0d462f7c/ctx_acdb14346558（agy 只修 R3b 剩余四项+一条非阻断，基线 silverytail18/e3-agy-research2），完成后 Codex 复验 R3c。
 - 2026-12-21 22:33 CST C3 第二轮返工完成：f7a80c2（拣入为 99fa87d，只改研究文档 +70/−41）。R3c 复验已派发：task_fee8c6081258/ctx_0cc98798787e（Codex，基线 silverytail18/e3-agy-research3，只核 R3b 四项剩余阻断+防回归抽查）。
+- 2026-12-21 22:35 CST R3c 复验**通过**：R3b 四项剩余阻断全部关闭（6822bec→集成 77ab24b，review-e3-research-rereview2-by-codex.md）。研究文档复核链全关：R3 退回 6 项 → C2 返工 → R3b 退回 4 项（3、5 关闭）→ C3 返工 → R3c 通过。
+- 2026-12-21 22:41 CST S2 证据包草稿已写：design-draft-2026-12-21/S2-EVIDENCE-DRAFT.md（真源冒烟记录、已验 vs 未验清单、契约影响清单、签收条件五项；正式签收待银拾 K80）。
+- 2026-12-21 22:52 CST 最终 Actions 回读（gh）：workflow_dispatch run 50819809393（tip 77ab24b）verify/candidate/sign 全部 success、publish 按规则 skipped；push run 50819791254 verify success。此前 run 50810420770（verify/candidate/sign 全 success）与 bootstrap-locks run 50809717753（okhttp 4.12.0 锁再生）亦已回读。E3 收尾完成：main 未动（c679c22）、未打 tag、未发 Release、未碰 E4。
