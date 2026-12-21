@@ -50,32 +50,15 @@ jobs:
             echo "Rust version $ver is below required 1.88" >&2
             exit 1
           fi
-      - name: Verify lockfile and locate libjvm.so
+      - name: Verify lockfile and run clippy + host JNI tests
         run: |
-          set -Eeuo pipefail
-          trap 'rc=$?; echo "[host-diag] failed at line ${LINENO} with exit code ${rc}" >&2' ERR
-          echo "[host-diag] pwd=$(pwd)"
-          echo "[host-diag] JAVA_HOME=${JAVA_HOME:-<unset>}"
-          ls -ld "${JAVA_HOME:-}" 2>&1 || true
-          ls -la "${JAVA_HOME:-}/lib" 2>&1 || true
-          rc=0
-          find "${JAVA_HOME:-}" -name 'libjvm.so' 2>&1 || rc=$?
-          echo "[host-diag] find rc=${rc}"
-          rc=0
-          find -L "${JAVA_HOME:-}" -name 'libjvm.so' 2>&1 || rc=$?
-          echo "[host-diag] find -L rc=${rc}"
-          echo "[host-diag] tracked .so: [$(git ls-files '*.so')]"
-          set -x
+          set -euo pipefail
           git ls-files --error-unmatch -- rust-bridge/native/elyms-bridge/Cargo.lock >/dev/null
           test -s rust-bridge/native/elyms-bridge/Cargo.lock
           test -z "$(git ls-files '*.so')"
-          JVM_LIB="$(find "$JAVA_HOME" -name 'libjvm.so' | head -n 1)"
+          JVM_LIB="$(find -L "$JAVA_HOME" -name 'libjvm.so' | head -n 1)"
           test -n "$JVM_LIB"
-          echo "LD_LIBRARY_PATH=$(dirname "$JVM_LIB"):${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Run clippy and host JNI tests
-        run: |
-          set -euo pipefail
-          echo "[host-diag] LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-<unset>}"
+          export LD_LIBRARY_PATH="$(dirname "$JVM_LIB"):${LD_LIBRARY_PATH:-}"
           cd rust-bridge/native/elyms-bridge
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked -- --nocapture

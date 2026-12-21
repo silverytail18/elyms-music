@@ -23,10 +23,10 @@
 
 ### 2.1 Host 单元测试与 Clippy（胶水 crate）
 
-`rust-bridge/native/elyms-bridge/src/tests.rs` 使用 `jni` crate 的 `invocation` 特性启动进程内 JVM（开启 `-Xcheck:jni`）直接调用导出 JNI 函数，Linux 下须将 `libjvm.so` 所在目录加入 `LD_LIBRARY_PATH`：
+`rust-bridge/native/elyms-bridge/src/tests.rs` 使用 `jni` crate 的 `invocation` 特性启动进程内 JVM（开启 `-Xcheck:jni`）直接调用导出 JNI 函数，Linux 下须将 `libjvm.so` 所在目录加入 `LD_LIBRARY_PATH`（使用 `find -L` 以兼容 GitHub Actions `hostedtoolcache` 等含符号链接的 `JAVA_HOME` 目录）：
 
 ```bash
-JVM_LIB="$(find "$JAVA_HOME" -name 'libjvm.so' | head -n 1)"
+JVM_LIB="$(find -L "$JAVA_HOME" -name 'libjvm.so' | head -n 1)"
 export LD_LIBRARY_PATH="$(dirname "$JVM_LIB"):${LD_LIBRARY_PATH:-}"
 
 cd rust-bridge/native/elyms-bridge
