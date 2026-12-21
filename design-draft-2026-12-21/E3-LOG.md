@@ -8,3 +8,4 @@
 - 2026-12-21 21:01 CST 分支 impl/e3-source 已从 impl/e2-backend tip 671fa2a 切出并推送 origin。
 - 2026-12-21 21:05 CST Orca run 已建：run_75358249ae64；协调者终端 coordinator-e3（term_ae39f42d…）。参考仓位于韩国机 /opt/orca-trial/qqmusic-discuss/refs/（YAQMC、YAQMC-Android、QQMusicApi、qq-music-api-yakult、QMusicWatch、mygo-music-qqmusic）。
 - 2026-12-21 21:06 CST 联网预研（协调者）：歌词 crypt=1 已有公开结论——GetPlayLyricInfo 带 crypt=1 返回 hex 密文，解码链为 hex→Triple-DES（静态密钥）→zlib→QRC XML（据 luren-dc/QQMusicApi 文档与 DeepWiki 汇总）；WebView 侧公开共识为 ptlogin/OAuth 页必须开 javaScriptEnabled 与 domStorageEnabled。将作为研究任务 C 的待核线索，不作结论直接采用。
+- 2026-12-21 21:10 CST 三个 worker 已派发（Orca run_75358249ae64）：A=task_fbe9916cdb24/ctx_7031b728d1c5（Codex gpt-6.3-astra medium，T07+T09，工作区 e3-codex-source）；B=task_2d6f3cbe6366/ctx_65447b678b4f（Codex，T08 补审+接口+决策稿，工作区 e3-codex-bridge）；C=task_b75ca644f474/ctx_02c05d4f7b13（agy gemini-4-neon-medium，三难题研究，工作区 e3-agy-research）。简报在韩国机 /opt/orca-trial/brief-e3-*.md。
