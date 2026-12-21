@@ -24,4 +24,5 @@ android {
 dependencies {
     implementation(project(":domain"))
     implementation(project(":source-api"))
+    testImplementation(libs.junit)
 }
