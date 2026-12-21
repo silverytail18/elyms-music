@@ -1,0 +1,217 @@
+package my.elyms.music.ui.login
+
+import android.os.SystemClock
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import my.elyms.music.domain.QrLoginPort
+import my.elyms.music.domain.QrLoginSnapshot
+
+@Composable
+fun QrLoginScreen(
+    port: QrLoginPort,
+    modifier: Modifier = Modifier,
+    clockElapsedMs: () -> Long = { SystemClock.elapsedRealtime() },
+    pollIntervalMs: Long = 1_000L,
+    imageDecoder: (String?) -> ImageBitmap? = ::decodeQrImageBitmap,
+) {
+    val dispatcher = remember(port) { QrLoginCommandDispatcher(port) }
+    var snapshot: QrLoginSnapshot by remember(port) { mutableStateOf(port.snapshot) }
+    var nowElapsedMs by remember { mutableLongStateOf(clockElapsedMs()) }
+
+    LaunchedEffect(port, pollIntervalMs) {
+        val interval = pollIntervalMs.coerceAtLeast(100L)
+        while (true) {
+            snapshot = port.snapshot
+            nowElapsedMs = clockElapsedMs()
+            delay(interval)
+        }
+    }
+
+    val uiState = mapQrLoginUiState(snapshot = snapshot, nowElapsedMs = nowElapsedMs)
+    // Decode QR bitmap strictly in-memory; never use rememberSaveable or persist payload.
+    val qrBitmap = remember(uiState.showQr, snapshot.attemptId, snapshot.payload) {
+        if (uiState.showQr) imageDecoder(snapshot.payload) else null
+    }
+
+    QrLoginContent(
+        uiState = uiState,
+        qrBitmap = qrBitmap,
+        onPrimaryAction = {
+            when (uiState.primaryAction) {
+                QrLoginPrimaryAction.Start -> dispatcher.start(snapshot)
+                QrLoginPrimaryAction.Refresh -> dispatcher.refresh(snapshot)
+                QrLoginPrimaryAction.None -> false
+            }
+            snapshot = port.snapshot
+            nowElapsedMs = clockElapsedMs()
+        },
+        onCancel = {
+            dispatcher.cancel(snapshot)
+            snapshot = port.snapshot
+            nowElapsedMs = clockElapsedMs()
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun QrLoginContent(
+    uiState: QrLoginUiState,
+    qrBitmap: ImageBitmap?,
+    onPrimaryAction: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = uiState.headline,
+                style = MaterialTheme.typography.headlineSmall,
+                textAlign = TextAlign.Center,
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = uiState.detail,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+
+            if (uiState.showQr) {
+                Spacer(modifier = Modifier.height(24.dp))
+                QrCodeDisplayBox(qrBitmap = qrBitmap)
+                uiState.countdownLabel?.let { label ->
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+
+            if (uiState.isLoading) {
+                Spacer(modifier = Modifier.height(24.dp))
+                CircularProgressIndicator()
+            }
+
+            if (uiState.autoRetryStopped) {
+                Spacer(modifier = Modifier.height(20.dp))
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                    ),
+                ) {
+                    Text(
+                        text = "自动重试已停止，当前会话不会继续轮询。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+
+            uiState.primaryActionLabel?.let { label ->
+                if (uiState.primaryAction != QrLoginPrimaryAction.None) {
+                    Spacer(modifier = Modifier.height(24.dp))
+                    Button(
+                        onClick = onPrimaryAction,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(text = label)
+                    }
+                }
+            }
+
+            if (uiState.canCancel) {
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(text = "取消登录")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QrCodeDisplayBox(
+    qrBitmap: ImageBitmap?,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.size(220.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (qrBitmap != null) {
+                Image(
+                    bitmap = qrBitmap,
+                    contentDescription = "QQ 音乐登录二维码",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                )
+            } else {
+                Text(
+                    text = "二维码暂不可用\n请稍候或重新获取",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
