@@ -1,8 +1,35 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 package my.elyms.music.rustbridge
 
 /** 仅桥内持有的能力对象。禁止序列化、记录或向 UI、domain 传递。 */
-internal class MaterialHandle
-internal class SessionHandle
+internal class MaterialHandle private constructor(
+    private var bytes: ByteArray?,
+) {
+    private val lock = Any()
+
+    /** 空句柄占位，供契约测试使用；真实材料请通过 [fromBytes] 构造并在用毕调用 [clear]。 */
+    constructor() : this(null)
+
+    internal fun copyBytesOrNull(): ByteArray? = synchronized(lock) {
+        bytes?.copyOf()
+    }
+
+    internal fun clear() = synchronized(lock) {
+        bytes?.fill(0)
+        bytes = null
+    }
+
+    override fun toString(): String = "MaterialHandle"
+
+    companion object {
+        /** 复制调用方字节；调用方仍负责清零源数组并在用毕调用 [clear]。 */
+        fun fromBytes(material: ByteArray): MaterialHandle = MaterialHandle(material.copyOf())
+    }
+}
+
+internal class SessionHandle {
+    override fun toString(): String = "SessionHandle"
+}
 
 internal enum class BridgeError {
     UNAVAILABLE, INVALID_INPUT, INVALID_SESSION, PROCESSING_FAILED,
@@ -35,27 +62,4 @@ internal interface SessionBridge {
      * 空、外来或重复销毁均为空操作。调用方须在 finally 中执行。
      */
     fun destroySession(session: SessionHandle?)
-}
-
-/**
- * JNI 声明占位。只在显式探测时尝试加载，库存在也不代表 ABI 或许可已验收。
- * 本轮不暴露可调用的原生入口，不自动切换到测试实现。
- */
-internal object JniPlaceholder {
-    enum class Availability { UNAVAILABLE, LOADED_BUT_DISABLED }
-
-    val availability: Availability by lazy {
-        try {
-            System.loadLibrary("elyms_bridge")
-            Availability.LOADED_BUT_DISABLED
-        } catch (_: UnsatisfiedLinkError) {
-            Availability.UNAVAILABLE
-        } catch (_: SecurityException) {
-            Availability.UNAVAILABLE
-        }
-    }
-
-    private external fun createSession(material: MaterialHandle): SessionHandle
-    private external fun decryptInPlace(session: SessionHandle, offset: Long, block: ByteArray)
-    private external fun destroySession(session: SessionHandle)
 }
