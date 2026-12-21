@@ -1,0 +1,44 @@
+# M0 初次生成依赖锁与验证元数据。由协调者复核生成的产物并提交回仓库。
+# 日常 verify 直接使用已提交的文件，不依赖本工作流。
+name: Bootstrap dependency locks
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Generate dependency locks and verification metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --write-locks --write-verification-metadata sha256 assembleDebug testDebugUnitTest
+          test -s gradle/verification-metadata.xml
+          for module in app domain ui playback source-api source data rust-bridge; do
+            test -s "$module/gradle.lockfile"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dependency-locks
+          path: |
+            gradle.lockfile
+            **/gradle.lockfile
+            gradle/verification-metadata.xml
+          if-no-files-found: error
+          retention-days: 14
