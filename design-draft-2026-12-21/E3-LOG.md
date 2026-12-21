@@ -19,3 +19,4 @@
 - 2026-12-21 22:04 CST R3 已派发：task_79d660a6c25d/ctx_be13ab1d363c（Codex 复核研究文档，基线 silverytail18/e3-agy-research）。
 - 2026-12-21 22:12 CST 复核结果：R1（agy 审 T07/T09）通过、0 阻断（275f322→集成 8cbb61c）；R2b（agy 审 T08）通过、0 阻断（c00eedb→集成 71e75d9）；R3（Codex 审研究文档）**退回、6 项阻断**（4e779d4→集成 75e77c4）：POST 限制缺执行点、回调/外跳信任边界不完整、真机采证可能记录凭据、清理与 T03 竞态未入影响清单、实登前置缺项、匿名样本被扩展成协议保证。
 - 2026-12-21 22:13 CST 返工已派发：C2=task_a478ba96febd/ctx_56a8747831ac（agy 按 R3 六项逐项修订研究文档，基线 silverytail18/e3-agy-research），完成后由 Codex 原复核人复验。
+- 2026-12-21 22:20 CST agy 返工完成：1e24723（拣入为 23ebdfa，只改研究文档 +261/−157，含「R3 返工对照」可追溯；其自查已 grep 清除 R3 点名的过度断言措辞；INTERNET 一项按当前状态修正为「:data 清单已声明、经 manifest merge 生效」）。R3b 复验已派发：task_5ff19115b304/ctx_362204380011（Codex 原复核人，基线 silverytail18/e3-agy-research2）。
