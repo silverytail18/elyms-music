@@ -24,3 +24,14 @@ android {
 dependencies {
     implementation(project(":source-api"))
 }
+
+// 复用已锁定的 JVM 测试类路径。check 失败时 JavaExec 以非零状态退出。
+val bridgeChecks = tasks.register<JavaExec>("bridgeChecks") {
+    val unit = tasks.named<Test>("testDebugUnitTest").get()
+    classpath(unit.testClassesDirs, unit.classpath)
+    mainClass.set("my.elyms.music.rustbridge.fake.BridgeChecksKt")
+}
+
+tasks.withType<Test>().configureEach {
+    if (name == "testDebugUnitTest") dependsOn(bridgeChecks)
+}
