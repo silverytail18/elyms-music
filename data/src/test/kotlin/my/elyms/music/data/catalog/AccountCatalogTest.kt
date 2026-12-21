@@ -57,6 +57,19 @@ class AccountCatalogTest {
         }
     }
 
+    @Test fun exactMaxCreatorMatchesAndOverflowIsSchemaChanged() = runTest {
+        val max = Long.MAX_VALUE.toString()
+        gateway.active = gateway.active.copy(uin = max)
+        fun response(token: String) = page(emptyList(), 0, 0)
+            .replace(""""musicid":7""", """"musicid":$token""")
+        gateway.responseAt = { response(max) }
+        assertTrue(catalog.liked(account).items.isEmpty())
+        for (bad in listOf("9223372036854775808", "\"9223372036854775808\"")) {
+            gateway.responseAt = { response(bad) }
+            expect(ResultKind.SchemaChanged) { catalog.liked(account) }
+        }
+    }
+
     @Test fun mapsSnapshotsAndPreservesOrderAndDuplicates() = runTest {
         val lists = catalog.playlists(account)
         assertEquals(Playlist(1, "x", 3), lists.items.single())

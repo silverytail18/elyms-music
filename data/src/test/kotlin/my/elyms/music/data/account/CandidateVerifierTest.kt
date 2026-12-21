@@ -18,6 +18,14 @@ internal fun fakeIdentity(
 class CandidateVerifierTest {
     private val candidate = Candidate("7", byteArrayOf(4))
 
+    @Test fun requiresExactPositiveDecimalAccount() {
+        val max = Long.MAX_VALUE
+        for ((raw, id) in listOf("$max" to max, "0$max" to max, "-1" to -1L, "0" to 0L)) {
+            val verifier = CandidateVerifier { fakeIdentity(raw, id, privateOwner = raw) }
+            assertEquals(raw == "$max", verifier.verify(Candidate(raw, byteArrayOf(4))))
+        }
+    }
+
     @Test fun acceptsOwnedEmptyLibraryAndBorrowsCandidate() {
         val verifier = CandidateVerifier {
             assertSame(candidate, it)
