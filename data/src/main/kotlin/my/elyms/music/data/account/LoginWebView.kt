@@ -122,6 +122,15 @@ internal sealed interface PageStartedDecision {
     data class PendingAllowed(val url: String) : PageStartedDecision
     data object BlankContainment : PageStartedDecision
     data object MismatchBestEffortStop : PageStartedDecision
+    data object AlreadyContainedStopOnly : PageStartedDecision
+}
+
+internal sealed interface PageFinishedDecision {
+    data class Confirmed(val page: ConfirmedMainFramePage) : PageFinishedDecision
+    data object BlankContainment : PageFinishedDecision
+    data object StaleOrFailedUnconfirmed : PageFinishedDecision
+    data object MismatchContainment : PageFinishedDecision
+    data object AlreadyContained : PageFinishedDecision
 }
 
 /**
@@ -149,6 +158,7 @@ internal class LoginNavigationController(
     private var pendingMainFrameTarget: String? = null
     private var confirmedMainFramePage: ConfirmedMainFramePage? = null
     private var pendingLoadFailed: Boolean = false
+    private var containmentTriggered: Boolean = false
     private var nextPageToken: Long = 0L
     private var pendingExternalJump: ExternalJumpDecision.PendingConfirmation? = null
 
@@ -160,6 +170,9 @@ internal class LoginNavigationController(
 
     @Synchronized
     fun activeExternalJump(): ExternalJumpDecision.PendingConfirmation? = pendingExternalJump
+
+    @Synchronized
+    fun isContainmentTriggered(): Boolean = containmentTriggered
 
     /**
      * Invalidates any previously confirmed page origin and dismisses any in-flight external jump
@@ -193,6 +206,7 @@ internal class LoginNavigationController(
             pendingExternalJump = null
             pendingMainFrameTarget = targetUrl
             pendingLoadFailed = false
+            containmentTriggered = false
         }
         if (shouldDismiss) onDismissExternalJumpPrompt()
         return InitialLoadDecision.Allow(targetUrl)
@@ -202,6 +216,7 @@ internal class LoginNavigationController(
      * Execution Point B — `shouldOverrideUrlLoading` decision (strict order):
      * 1. Callback candidate (`y.qq.com/portal/wx_redirect.html`) — never falls through;
      *    only consumed from main frame with confirmed matching allowlisted origin & valid shape.
+     *    Top-level origin mismatch immediately invalidates confirmed origin and any active prompt.
      * 2. Controlled external jump (`wtloginmqq://ptlogin/qlogin`, allowed from hidden subframe) —
      *    requires `AwaitingCallback` and confirmed matching allowlisted origin; single-dialog dedup.
      * 3. Subframe generic navigation ban — all other `!isForMainFrame` navigations rejected.
@@ -226,15 +241,34 @@ internal class LoginNavigationController(
             if (method != "GET") {
                 return NavigationDecision.Reject(NavigationRejectReason.UNSUPPORTED_METHOD)
             }
-            val confirmed = synchronized(this) { confirmedMainFramePage }
-                ?: return NavigationDecision.Reject(NavigationRejectReason.CALLBACK_UNCONFIRMED_ORIGIN)
-            if (currentViewUrl == null || currentViewUrl != confirmed.url || !allowedPage(confirmed.url)) {
+            val shouldDismiss: Boolean
+            val mismatch: Boolean
+            val confirmedUrl: String?
+            synchronized(this) {
+                val confirmed = confirmedMainFramePage
+                if (confirmed == null) {
+                    return NavigationDecision.Reject(NavigationRejectReason.CALLBACK_UNCONFIRMED_ORIGIN)
+                }
+                if (currentViewUrl == null || currentViewUrl != confirmed.url || !allowedPage(confirmed.url)) {
+                    confirmedMainFramePage = null
+                    shouldDismiss = pendingExternalJump != null
+                    pendingExternalJump = null
+                    mismatch = true
+                    confirmedUrl = null
+                } else {
+                    shouldDismiss = false
+                    mismatch = false
+                    confirmedUrl = confirmed.url
+                }
+            }
+            if (shouldDismiss) onDismissExternalJumpPrompt()
+            if (mismatch) {
                 return NavigationDecision.Reject(NavigationRejectReason.CALLBACK_ORIGIN_MISMATCH)
             }
             if (!hasValidCallbackShape(targetUrl)) {
                 return NavigationDecision.Reject(NavigationRejectReason.CALLBACK_INVALID_SHAPE)
             }
-            return NavigationDecision.ConsumeCallback(source = confirmed.url, target = targetUrl)
+            return NavigationDecision.ConsumeCallback(source = confirmedUrl!!, target = targetUrl)
         }
 
         // 2. Controlled external jump (`wtloginmqq://ptlogin/qlogin`; subframe allowed).
@@ -252,7 +286,7 @@ internal class LoginNavigationController(
         if (method != "GET") {
             return NavigationDecision.Reject(NavigationRejectReason.UNSUPPORTED_METHOD)
         }
-        if (!allowedPage(targetUrl)) {
+        if (synchronized(this) { containmentTriggered } || !allowedPage(targetUrl)) {
             return NavigationDecision.Reject(NavigationRejectReason.DISALLOWED_MAIN_FRAME_URL)
         }
         val shouldDismiss: Boolean
@@ -269,6 +303,9 @@ internal class LoginNavigationController(
 
     /**
      * Direct helper for evaluating `wtloginmqq://ptlogin/qlogin` external-jump requests.
+     * Any mismatch between actual top-level `currentViewUrl` and `confirmedMainFramePage`
+     * immediately invalidates the old confirmed origin, clears any pending confirmation,
+     * and notifies dismissal so stale origin/confirmation cannot be reused later.
      */
     fun evaluateExternalJump(
         targetUrl: String?,
@@ -281,24 +318,34 @@ internal class LoginNavigationController(
         if (loginState != LoginState.AwaitingCallback) {
             return ExternalJumpDecision.Rejected(ExternalJumpRejectReason.NOT_AWAITING_CALLBACK)
         }
+        val shouldDismiss: Boolean
+        val decision: ExternalJumpDecision
         synchronized(this) {
             val confirmed = confirmedMainFramePage
-                ?: return ExternalJumpDecision.Rejected(ExternalJumpRejectReason.UNCONFIRMED_ORIGIN)
-            if (currentViewUrl == null || currentViewUrl != confirmed.url || !allowedPage(confirmed.url)) {
-                return ExternalJumpDecision.Rejected(ExternalJumpRejectReason.ORIGIN_MISMATCH)
+            if (confirmed == null) {
+                shouldDismiss = false
+                decision = ExternalJumpDecision.Rejected(ExternalJumpRejectReason.UNCONFIRMED_ORIGIN)
+            } else if (currentViewUrl == null || currentViewUrl != confirmed.url || !allowedPage(confirmed.url)) {
+                confirmedMainFramePage = null
+                shouldDismiss = pendingExternalJump != null
+                pendingExternalJump = null
+                decision = ExternalJumpDecision.Rejected(ExternalJumpRejectReason.ORIGIN_MISMATCH)
+            } else {
+                shouldDismiss = false
+                val active = pendingExternalJump
+                decision = if (active != null) {
+                    ExternalJumpDecision.InterceptedDuplicate(active.origin)
+                } else {
+                    ExternalJumpDecision.PendingConfirmation(
+                        targetUrl = targetUrl,
+                        origin = confirmed,
+                        packages = EXTERNAL_JUMP_PACKAGES
+                    ).also { pendingExternalJump = it }
+                }
             }
-            val active = pendingExternalJump
-            if (active != null) {
-                return ExternalJumpDecision.InterceptedDuplicate(active.origin)
-            }
-            val request = ExternalJumpDecision.PendingConfirmation(
-                targetUrl = targetUrl,
-                origin = confirmed,
-                packages = EXTERNAL_JUMP_PACKAGES
-            )
-            pendingExternalJump = request
-            return request
         }
+        if (shouldDismiss) onDismissExternalJumpPrompt()
+        return decision
     }
 
     @Synchronized
@@ -310,13 +357,13 @@ internal class LoginNavigationController(
      * Five-point atomic re-check executed when the user taps "Continue" on the external-jump
      * confirmation dialog (E3 research §2.2(3) & §2.3):
      * 1. Current top-level URL and `confirmedMainFramePage` both non-null, allowlisted, and matching
-     *    the prompt's bound origin URL + `pageToken`;
+     *    the prompt's bound origin URL + `pageToken` (any mismatch also immediately invalidates
+     *    `confirmedMainFramePage` so stale origin cannot be reused);
      * 2. `loginState == LoginState.AwaitingCallback`;
      * 3. `attemptId == expectedAttemptId` and `pageAlive == true`;
      * 4. `nowMs < deadlineMs` (within 120s deadline);
      * 5. `currentGeneration == expectedGeneration` (`AccountVault` generation unchanged).
      */
-    @Synchronized
     fun confirmExternalJump(
         request: ExternalJumpDecision.PendingConfirmation,
         currentViewUrl: String?,
@@ -329,42 +376,66 @@ internal class LoginNavigationController(
         currentGeneration: Long,
         expectedGeneration: Long
     ): ExternalJumpCommitDecision {
-        val active = pendingExternalJump
-            ?: return ExternalJumpCommitDecision.Aborted(ExternalJumpCommitAbortReason.NO_PENDING_REQUEST)
-        pendingExternalJump = null
-        if (active != request) {
-            return ExternalJumpCommitDecision.Aborted(ExternalJumpCommitAbortReason.REQUEST_MISMATCH)
+        val shouldDismiss: Boolean
+        val decision: ExternalJumpCommitDecision
+        synchronized(this) {
+            val active = pendingExternalJump
+                ?: return ExternalJumpCommitDecision.Aborted(
+                    ExternalJumpCommitAbortReason.NO_PENDING_REQUEST
+                )
+            if (active != request) {
+                return ExternalJumpCommitDecision.Aborted(
+                    ExternalJumpCommitAbortReason.REQUEST_MISMATCH
+                )
+            }
+            pendingExternalJump = null
+            val confirmed = confirmedMainFramePage
+            if (confirmed == null ||
+                confirmed != request.origin ||
+                currentViewUrl == null ||
+                currentViewUrl != confirmed.url ||
+                !allowedPage(confirmed.url)
+            ) {
+                confirmedMainFramePage = null
+                shouldDismiss = true
+                decision = ExternalJumpCommitDecision.Aborted(
+                    ExternalJumpCommitAbortReason.ORIGIN_UNCONFIRMED_OR_MISMATCH
+                )
+            } else if (loginState != LoginState.AwaitingCallback) {
+                shouldDismiss = false
+                decision = ExternalJumpCommitDecision.Aborted(
+                    ExternalJumpCommitAbortReason.NOT_AWAITING_CALLBACK
+                )
+            } else if (attemptId != expectedAttemptId) {
+                shouldDismiss = false
+                decision = ExternalJumpCommitDecision.Aborted(
+                    ExternalJumpCommitAbortReason.ATTEMPT_MISMATCH
+                )
+            } else if (!pageAlive) {
+                shouldDismiss = false
+                decision = ExternalJumpCommitDecision.Aborted(
+                    ExternalJumpCommitAbortReason.PAGE_DESTROYED
+                )
+            } else if (nowMs >= deadlineMs) {
+                shouldDismiss = false
+                decision = ExternalJumpCommitDecision.Aborted(
+                    ExternalJumpCommitAbortReason.DEADLINE_EXCEEDED
+                )
+            } else if (currentGeneration != expectedGeneration) {
+                shouldDismiss = false
+                decision = ExternalJumpCommitDecision.Aborted(
+                    ExternalJumpCommitAbortReason.GENERATION_CHANGED
+                )
+            } else {
+                shouldDismiss = false
+                decision = ExternalJumpCommitDecision.ReadyToLaunch(
+                    targetUrl = request.targetUrl,
+                    packages = request.packages
+                )
+            }
         }
-        val confirmed = confirmedMainFramePage
-        if (confirmed == null ||
-            confirmed != request.origin ||
-            currentViewUrl == null ||
-            currentViewUrl != confirmed.url ||
-            !allowedPage(confirmed.url)
-        ) {
-            return ExternalJumpCommitDecision.Aborted(
-                ExternalJumpCommitAbortReason.ORIGIN_UNCONFIRMED_OR_MISMATCH
-            )
-        }
-        if (loginState != LoginState.AwaitingCallback) {
-            return ExternalJumpCommitDecision.Aborted(ExternalJumpCommitAbortReason.NOT_AWAITING_CALLBACK)
-        }
-        if (attemptId != expectedAttemptId) {
-            return ExternalJumpCommitDecision.Aborted(ExternalJumpCommitAbortReason.ATTEMPT_MISMATCH)
-        }
-        if (!pageAlive) {
-            return ExternalJumpCommitDecision.Aborted(ExternalJumpCommitAbortReason.PAGE_DESTROYED)
-        }
-        if (nowMs >= deadlineMs) {
-            return ExternalJumpCommitDecision.Aborted(ExternalJumpCommitAbortReason.DEADLINE_EXCEEDED)
-        }
-        if (currentGeneration != expectedGeneration) {
-            return ExternalJumpCommitDecision.Aborted(ExternalJumpCommitAbortReason.GENERATION_CHANGED)
-        }
-        return ExternalJumpCommitDecision.ReadyToLaunch(
-            targetUrl = request.targetUrl,
-            packages = request.packages
-        )
+        if (shouldDismiss) onDismissExternalJumpPrompt()
+        return decision
     }
 
     /**
@@ -405,6 +476,9 @@ internal class LoginNavigationController(
      * Execution Point D — `onPageStarted` origin invalidation & best-effort mismatch stop.
      * Never uses the target `url` as a callback source. Always clears `confirmedMainFramePage`
      * and dismisses any in-flight external-jump prompt when a new main-frame load starts.
+     * Distinguishes our own `about:blank` containment load (no recursion) from unexpected
+     * disallowed URLs (including unexpected non-self `about:blank`), triggering one-shot
+     * containment on the first mismatch.
      */
     fun onPageStarted(url: String?): PageStartedDecision {
         val shouldDismiss: Boolean
@@ -414,19 +488,25 @@ internal class LoginNavigationController(
             shouldDismiss = pendingExternalJump != null
             pendingExternalJump = null
             when {
-                url == BLANK_CONTAINMENT_URL -> {
+                containmentTriggered && url == BLANK_CONTAINMENT_URL -> {
                     pendingMainFrameTarget = null
                     pendingLoadFailed = true
                     decision = PageStartedDecision.BlankContainment
                 }
-                url != null && allowedPage(url) -> {
+                !containmentTriggered && url != null && allowedPage(url) -> {
                     pendingMainFrameTarget = url
                     pendingLoadFailed = false
                     decision = PageStartedDecision.PendingAllowed(url)
                 }
+                containmentTriggered -> {
+                    pendingMainFrameTarget = null
+                    pendingLoadFailed = true
+                    decision = PageStartedDecision.AlreadyContainedStopOnly
+                }
                 else -> {
                     pendingMainFrameTarget = null
                     pendingLoadFailed = true
+                    containmentTriggered = true
                     decision = PageStartedDecision.MismatchBestEffortStop
                 }
             }
@@ -436,51 +516,148 @@ internal class LoginNavigationController(
     }
 
     /**
-     * Establishes `confirmedMainFramePage` with a fresh monotonic `pageToken` only when the
-     * finished URL matches the pending allowlisted target, matches the actual top-level
-     * `view.url`, and no main-frame load error occurred.
+     * Execution Point D completion & missed-`onPageStarted` containment check:
+     * Distinguishes by actual top-level `currentViewUrl`:
+     * - Self `about:blank` containment (`containmentTriggered && url == about:blank` with matching
+     *   or null `currentViewUrl`) -> `BlankContainment` (never recurses).
+     * - Clean allowlisted finish matching pending target (or duplicate finish for already-confirmed
+     *   page) and matching `currentViewUrl` -> `Confirmed(page)`.
+     * - Disallowed actual top-level `currentViewUrl` (or null `currentViewUrl` with disallowed/null
+     *   `url`, e.g. redirect whose final `onPageStarted` was missed) -> invalidates origin and
+     *   returns one-shot `MismatchContainment` (or `AlreadyContained` if already triggered).
+     * - Late/stale notification or allowlisted-page load error (actual top-level is allowlisted,
+     *   or `currentViewUrl` is null while `url` is allowlisted) -> keeps origin unconfirmed without
+     *   wiping an in-flight allowlisted `pendingMainFrameTarget` or triggering blank containment.
      */
-    fun onPageFinished(url: String?, currentViewUrl: String?): ConfirmedMainFramePage? {
+    fun onPageFinished(url: String?, currentViewUrl: String?): PageFinishedDecision {
         val shouldDismiss: Boolean
-        val confirmed: ConfirmedMainFramePage?
+        val decision: PageFinishedDecision
         synchronized(this) {
-            val existing = confirmedMainFramePage
-            val freshConfirm = !pendingLoadFailed &&
-                url != null &&
-                pendingMainFrameTarget == url &&
-                currentViewUrl != null &&
-                currentViewUrl == url &&
-                allowedPage(url)
-            val duplicateConfirm = !pendingLoadFailed &&
-                pendingMainFrameTarget == null &&
-                existing != null &&
-                url != null &&
-                existing.url == url &&
-                currentViewUrl == url &&
-                allowedPage(url)
-            when {
-                freshConfirm -> {
+            val isSelfBlank = containmentTriggered &&
+                url == BLANK_CONTAINMENT_URL &&
+                (currentViewUrl == null || currentViewUrl == BLANK_CONTAINMENT_URL)
+            if (isSelfBlank) {
+                pendingMainFrameTarget = null
+                confirmedMainFramePage = null
+                shouldDismiss = pendingExternalJump != null
+                pendingExternalJump = null
+                decision = PageFinishedDecision.BlankContainment
+            } else {
+                val topLevelDisallowed = when {
+                    currentViewUrl != null -> !allowedPage(currentViewUrl)
+                    url != null -> !allowedPage(url)
+                    else -> true
+                }
+                if (topLevelDisallowed) {
                     pendingMainFrameTarget = null
-                    val page = ConfirmedMainFramePage(url = url!!, pageToken = ++nextPageToken)
-                    confirmedMainFramePage = page
-                    shouldDismiss = false
-                    confirmed = page
-                }
-                duplicateConfirm -> {
-                    shouldDismiss = false
-                    confirmed = existing
-                }
-                else -> {
+                    confirmedMainFramePage = null
+                    pendingLoadFailed = true
+                    shouldDismiss = pendingExternalJump != null
+                    pendingExternalJump = null
+                    if (!containmentTriggered) {
+                        containmentTriggered = true
+                        decision = PageFinishedDecision.MismatchContainment
+                    } else {
+                        decision = PageFinishedDecision.AlreadyContained
+                    }
+                } else if (containmentTriggered) {
                     pendingMainFrameTarget = null
                     confirmedMainFramePage = null
                     shouldDismiss = pendingExternalJump != null
                     pendingExternalJump = null
-                    confirmed = null
+                    decision = PageFinishedDecision.AlreadyContained
+                } else {
+                    val existing = confirmedMainFramePage
+                    val freshConfirm = !pendingLoadFailed &&
+                        url != null &&
+                        pendingMainFrameTarget == url &&
+                        currentViewUrl != null &&
+                        currentViewUrl == url &&
+                        allowedPage(url)
+                    val duplicateConfirm = !pendingLoadFailed &&
+                        pendingMainFrameTarget == null &&
+                        existing != null &&
+                        url != null &&
+                        existing.url == url &&
+                        currentViewUrl == url &&
+                        allowedPage(url)
+                    when {
+                        freshConfirm -> {
+                            pendingMainFrameTarget = null
+                            val page = ConfirmedMainFramePage(url = url!!, pageToken = ++nextPageToken)
+                            confirmedMainFramePage = page
+                            shouldDismiss = false
+                            decision = PageFinishedDecision.Confirmed(page)
+                        }
+                        duplicateConfirm -> {
+                            shouldDismiss = false
+                            decision = PageFinishedDecision.Confirmed(existing!!)
+                        }
+                        else -> {
+                            // Late notification for a superseded page or post-error finish on an
+                            // allowlisted top-level URL: keep origin unconfirmed, do not clobber a
+                            // separate allowlisted pending target, and do not trigger containment.
+                            confirmedMainFramePage = null
+                            if (pendingMainFrameTarget == url || pendingLoadFailed) {
+                                pendingMainFrameTarget = null
+                            }
+                            shouldDismiss = pendingExternalJump != null
+                            pendingExternalJump = null
+                            decision = PageFinishedDecision.StaleOrFailedUnconfirmed
+                        }
+                    }
                 }
             }
         }
         if (shouldDismiss) onDismissExternalJumpPrompt()
-        return confirmed
+        return decision
+    }
+
+    /**
+     * Dispatches [onPageStarted] into best-effort stop and one-shot containment hooks.
+     * Shared directly by [LoginClient.onPageStarted] and JVM unit tests.
+     */
+    fun handlePageStarted(
+        url: String?,
+        stopLoading: () -> Unit,
+        onDisallowedPage: () -> Unit
+    ): PageStartedDecision {
+        val decision = onPageStarted(url)
+        when (decision) {
+            is PageStartedDecision.PendingAllowed -> Unit
+            PageStartedDecision.BlankContainment -> Unit
+            PageStartedDecision.MismatchBestEffortStop -> {
+                stopLoading()
+                onDisallowedPage()
+            }
+            PageStartedDecision.AlreadyContainedStopOnly -> stopLoading()
+        }
+        return decision
+    }
+
+    /**
+     * Dispatches [onPageFinished] into one-shot containment hooks when actual top-level is
+     * disallowed (including paths where final `onPageStarted` was not observed).
+     * Shared directly by [LoginClient.onPageFinished] and JVM unit tests.
+     */
+    fun handlePageFinished(
+        url: String?,
+        currentViewUrl: String?,
+        stopLoading: () -> Unit,
+        onDisallowedPage: () -> Unit
+    ): PageFinishedDecision {
+        val decision = onPageFinished(url = url, currentViewUrl = currentViewUrl)
+        when (decision) {
+            is PageFinishedDecision.Confirmed -> Unit
+            PageFinishedDecision.BlankContainment -> Unit
+            PageFinishedDecision.StaleOrFailedUnconfirmed -> Unit
+            PageFinishedDecision.AlreadyContained -> Unit
+            PageFinishedDecision.MismatchContainment -> {
+                stopLoading()
+                onDisallowedPage()
+            }
+        }
+        return decision
     }
 
     /**
@@ -711,20 +888,23 @@ internal class LoginClient(
     }
 
     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-        when (controller.onPageStarted(url)) {
-            is PageStartedDecision.PendingAllowed -> Unit
-            PageStartedDecision.BlankContainment -> Unit
-            PageStartedDecision.MismatchBestEffortStop -> {
-                // Best-effort stop; non-display is an empirical verification target backed by
-                // failure containment, not a hard platform guarantee.
-                view.stopLoading()
-                onDisallowedPage(view)
-            }
-        }
+        // Best-effort stop + one-shot containment; non-display is an empirical
+        // verification target backed by failure containment, not a hard platform guarantee.
+        controller.handlePageStarted(
+            url = url,
+            stopLoading = { view.stopLoading() },
+            onDisallowedPage = { onDisallowedPage(view) }
+        )
     }
 
     override fun onPageFinished(view: WebView, url: String?) {
-        controller.onPageFinished(url = url, currentViewUrl = view.url)
+        // Missed final onPageStarted or disallowed top-level finished: one-shot mask + cancel.
+        controller.handlePageFinished(
+            url = url,
+            currentViewUrl = view.url,
+            stopLoading = { view.stopLoading() },
+            onDisallowedPage = { onDisallowedPage(view) }
+        )
     }
 
     override fun onReceivedError(
