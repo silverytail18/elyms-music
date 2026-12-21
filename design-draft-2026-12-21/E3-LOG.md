@@ -6,3 +6,5 @@
 - 2026-12-21 20:56 CST 开工：已读 DECISIONS-FINAL、DIVISION-FINAL §3、DIVISION-AMENDED（T07/T08/T09-B/T09-F 按层分工）、S1-EVIDENCE §6 未验项、LICENSE-CHECK（传递依赖未逐项审计，T08 链接前必须补审）。
 - 2026-12-21 21:00 CST 额度门通过：agy 5h 窗剩余 87.9%（重置 22:06 CST，agy usage --json 实读）；Codex 5h 窗已用 15.0%、剩余 85%（被动解析最新会话帧 rollout-2026-12-21T11-28-16，重置 22:43 CST）。双方均 ≥20%，开工。
 - 2026-12-21 21:01 CST 分支 impl/e3-source 已从 impl/e2-backend tip 671fa2a 切出并推送 origin。
+- 2026-12-21 21:05 CST Orca run 已建：run_75358249ae64；协调者终端 coordinator-e3（term_ae39f42d…）。参考仓位于韩国机 /opt/orca-trial/qqmusic-discuss/refs/（YAQMC、YAQMC-Android、QQMusicApi、qq-music-api-yakult、QMusicWatch、mygo-music-qqmusic）。
+- 2026-12-21 21:06 CST 联网预研（协调者）：歌词 crypt=1 已有公开结论——GetPlayLyricInfo 带 crypt=1 返回 hex 密文，解码链为 hex→Triple-DES（静态密钥）→zlib→QRC XML（据 luren-dc/QQMusicApi 文档与 DeepWiki 汇总）；WebView 侧公开共识为 ptlogin/OAuth 页必须开 javaScriptEnabled 与 domStorageEnabled。将作为研究任务 C 的待核线索，不作结论直接采用。
