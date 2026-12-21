@@ -3,6 +3,10 @@
     <application
         android:allowBackup="false"
         android:usesCleartextTraffic="false">
-        <activity android:name=".LoginActivity" android:exported="false" />
+        <activity
+            android:name=".LoginActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop" />
     </application>
 </manifest>
