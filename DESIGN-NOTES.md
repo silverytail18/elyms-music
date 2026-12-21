@@ -24,4 +24,7 @@
 
 ## targetSdk selection record (to be filled by M0-A2)
 
-待 M0-A2 根据依赖要求和 GitHub Actions 可用的 Android SDK 平台，在 35 与 36 中选定 targetSdk，并在此记录选定值、依赖约束、平台可用性及选择理由。
+- **选定值**：`compileSdk = 35`、`targetSdk = 35`（`minSdk = 29`，应用 ID `my.elyms.music`）。
+- **依赖约束**：M0 阶段仅声明 AGP `8.7.3` 与 Kotlin `2.0.21`，无任何依赖库强制要求 API 36。
+- **平台可用性**：GitHub Actions `ubuntu-latest` 镜像已预装 Android SDK 平台 35，且 AGP `8.7.3` 对 `compileSdk` / `targetSdk` 35 提供完整原生支持，无需在 CI 中额外处理预览/新平台兼容。
+- **选择理由**：API 36 的运行时行为变更与平台可用性差异对 M0 空工程验收无额外收益，反而徒增构建与兼容风险；后续阶段（E2–E6）若引入强制要求 API 36 的依赖库或真机适配需求，再行评估升级并复测。
