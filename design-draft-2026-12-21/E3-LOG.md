@@ -14,3 +14,4 @@
 - 2026-12-21 21:38 CST bootstrap-locks run 50809717753 成功（新增 okhttp 4.12.0），产物已复核：app/data/source 锁文件与 verification-metadata 更新，其余模块不变。
 - 2026-12-21 21:47 CST Actions：push run 50810420329 的 verify 成功（candidate/sign/publish 按分支规则跳过）；workflow_dispatch run 50810420770 的 verify 亦成功，candidate 进行中。集成 tip c35f669。
 - 2026-12-21 21:48 CST worker A 实测要点（详见 docs/e3-source.md）：推荐/歌单详情（总数 526）/歌手（1012）/专辑字段与分页已实测；免费整曲 C400 与官方试听 RS02 的 purl 均取得（未访问媒体）；sip 六次均为空数组、回退主机未验可达；四类匿名搜索（Mobile+Desktop 两模块、含 searchid 变体）全部返回空页——非空搜索未验，是本轮最大未验缺口。worker C 仍在研究中（多次 refs 读权限已逐条放行）。
+- 2026-12-21 21:55 CST 复核派发：R1=task_8891b780f0e2/ctx_14b10cfda40a（agy 审 T07/T09，基线含 A 的两提交）；R2 首派基线取错（韩国机 impl/e3-source 为旧 ref、不含 T08 提交）已停，改以 silverytail18/e3-codex-bridge2 为基线重派 R2b=task_e35040206d47/ctx_56ec67f06006。韩国机克隆无法直推 GitHub（HTTPS 无凭据）且大 bundle 上传被中继截断，后续集成继续走小步 bundle/本地拣入。
