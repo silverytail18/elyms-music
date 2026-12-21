@@ -89,7 +89,7 @@ internal object Requests {
     val songId: Long? = null, val songMid: String? = null, val qrc: Int = 0,
     val trans: Int = 0, val roma: Int = 0, val type: Int = 1,
     val lrc_t: Long = 0, val qrc_t: Long = 0, val trans_t: Long = 0, val roma_t: Long = 0,
-    val needSingingAnnotations: Boolean = false
+    val needSingingAnnotations: Boolean = false, val crypt: Int? = null
 ) {
     init { require((songId == null) != (songMid == null)) }
 }

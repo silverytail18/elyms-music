@@ -45,6 +45,16 @@ class WireTest {
         assertEquals(2L, roundTrip(words).qrc_t)
     }
 
+    @Test fun optionalLyricsCryptIsNumericAndRequestOnly() {
+        val original = wire.encodeToString(Requests.lyrics(Lyrics(songId = 1)))
+        assertFalse(original.contains("\"crypt\""))
+        val explicit = Requests.lyrics(Lyrics(songMid = "m", crypt = 1))
+        assertTrue(wire.encodeToString(explicit).contains("\"crypt\":1"))
+        assertEquals(1, roundTrip(explicit).req_0.param.crypt)
+        val words = wire.decodeFromString<LyricPayload>("""{"songID":1,"lyric":"demo","crypt":1}""")
+        assertEquals("demo", words.lyric)
+    }
+
     @Test fun classifications() {
         assertEquals(ResultKind.ObservedUnknown, classify(Operation.SEARCH, Layer.CALL, 2001))
         assertEquals(ResultKind.Unknown, classify(Operation.LOGIN, Layer.DATA, 2001))

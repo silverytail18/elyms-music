@@ -15,7 +15,7 @@
 |music.srfDissInfo.DissInfo / CgiGetDiss（我喜欢）|P，disstid=0、dirid=201、enc_host_uin|T|Q modules/user.py，W|已核|
 |music.srfDissInfo.DissInfo / CgiGetDiss（详情）|P、onlysonglist|T|Q modules/songlist.py，K、W|已核|
 |music.vkey.GetEVkey / CgiGetEVkey 或 music.vkey.GetVkey / UrlGetVkey|uin、guid、ctx、filename[]、songmid[]、songtype[]|expiration、midurlinfo[].songmid/filename/result/purl/vkey/ekey|Q modules/song.py、models/song.py，Y qmapi/vkey.rs，W 旁证 UrlGetVkey|已核，按 filename 关联，F0M0 .mflac、M800 .mp3、C400 .m4a 表示请求档位|
-|music.musichallSong.PlayLyricInfo / GetPlayLyricInfo|songId 或 songMid、type、qrc、trans、roma、lrc_t、qrc_t、trans_t、roma_t、needSingingAnnotations|songID、lyric、trans、roma、lrc_t、qrc_t、trans_t、roma_t|Q modules/lyric.py、models/lyric.py，Y qmapi/lyric.rs，W|已核，qrc=0/1 请求逐行/逐字，均读 lyric，实际格式待内容核验|
+|music.musichallSong.PlayLyricInfo / GetPlayLyricInfo|songId 或 songMid、type、qrc、trans、roma、lrc_t、qrc_t、trans_t、roma_t、needSingingAnnotations、crypt（可选整数，缺省省略，Q modules/lyric.py 显式传 1，2026-12-21 裁决 C-12 修订）|songID、lyric、trans、roma、lrc_t、qrc_t、trans_t、roma_t|Q modules/lyric.py、models/lyric.py，Y qmapi/lyric.rs，W|已核，qrc=0/1 请求逐行/逐字，均读 lyric，实际格式待内容核验|
 
 未核实字段 1 项。取址的 sip 在所选 Q 响应模型中未确认，未纳入 DTO。禁止据 filename 推定实际音质。登录错误码依据 Q modules/login.py，地区与挑战由明确的外部信号传入。按项目 §7 保留播放 104003 和搜索 2001 的未知原因。
 
