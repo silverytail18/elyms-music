@@ -1,0 +1,210 @@
+name: Android
+
+"on":
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  CERT_SHA256: '30:46:A8:64:A7:21:46:6B:5A:51:78:90:F3:7A:D8:F8:B2:85:08:3F:4A:E1:20:4B:55:82:C6:7D:70:56:9E:7B'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      # NDK、Rust 工具链、Cargo.lock 和 APK 原生库校验待 rust-bridge 落地后启用。
+      - name: Require committed locks and strict dependency verification
+        run: |
+          set -euo pipefail
+          for file in gradle/verification-metadata.xml {app,domain,ui,playback,source-api,source,data,rust-bridge}/gradle.lockfile; do
+            git ls-files --error-unmatch -- "$file" >/dev/null
+            test -s "$file"
+          done
+          # Gradle 默认锁模式允许缺失配置。仅在 verify 强制严格模式。
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/strict-locks.gradle" <<'GRADLE'
+          allprojects {
+              dependencyLocking {
+                  lockMode = org.gradle.api.artifacts.dsl.LockMode.STRICT
+              }
+          }
+          GRADLE
+      - name: Test and assemble debug
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleDebug --dependency-verification strict
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  candidate:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.digest.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check release tag and version
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*$/\1/p' app/build.gradle.kts)
+          [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Assemble unsigned release
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          chmod +x gradlew
+          ./gradlew assembleRelease --dependency-verification strict
+      - name: Record unsigned APK digest
+        id: digest
+        run: |
+          cd app/build/outputs/apk/release
+          sha256sum app-release-unsigned.apk > SHA256SUMS.txt
+          printf 'sha256=%s\n' "$(cut -d' ' -f1 SHA256SUMS.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-apk
+          path: |
+            app/build/outputs/apk/release/app-release-unsigned.apk
+            app/build/outputs/apk/release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: candidate
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted)
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.digest.outputs.sha256 }}
+    steps:
+      # 独立运行器，仅下载本次候选产物，不检出仓库。
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-apk
+      - name: Verify candidate digest and align
+        env:
+          EXPECTED: ${{ needs.candidate.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$(cat SHA256SUMS.txt)" == "$EXPECTED  app-release-unsigned.apk" ]]
+          printf '%s  app-release-unsigned.apk\n' "$EXPECTED" | sha256sum --check --strict -
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -f -P 16 4 app-release-unsigned.apk aligned.apk
+      - name: Sign with release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$ANDROID_KEY_ALIAS" == 'elyms-music' ]]
+          [[ -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_PASSWORD" ]]
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.p12"
+          chmod 600 "$RUNNER_TEMP/release.p12"
+          unset ANDROID_KEYSTORE_BASE64
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+            --ks "$RUNNER_TEMP/release.p12" --ks-type PKCS12 --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out elyms-music.apk aligned.apk
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/release.p12"
+      - name: Verify signer and record signed APK digest
+        id: digest
+        run: |
+          set -euo pipefail
+          certs=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs elyms-music.apk)
+          actual=$(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: //p' <<< "$certs" | tr -d ':' | tr 'a-f' 'A-F')
+          [[ "$actual" == "${CERT_SHA256//:/}" ]]
+          sha256sum elyms-music.apk > SHA256SUMS.txt
+          printf 'sha256=%s\n' "$(cut -d' ' -f1 SHA256SUMS.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-apk
+          path: |
+            elyms-music.apk
+            SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: sign
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+    runs-on: ubuntu-latest
+    concurrency:
+      group: android-release-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-apk
+      - name: Recheck signed APK and certificate
+        env:
+          EXPECTED: ${{ needs.sign.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$(cat SHA256SUMS.txt)" == "$EXPECTED  elyms-music.apk" ]]
+          printf '%s  elyms-music.apk\n' "$EXPECTED" | sha256sum --check --strict -
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          certs=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs elyms-music.apk)
+          actual=$(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: //p' <<< "$certs" | tr -d ':' | tr 'a-f' 'A-F')
+          [[ "$actual" == "${CERT_SHA256//:/}" ]]
+      - name: Create release without overwriting
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
+          if gh release view "$tag" >/dev/null; then
+            echo 'Release already exists' >&2
+            exit 1
+          fi
+          gh release create "$tag" elyms-music.apk SHA256SUMS.txt \
+            --verify-tag --title "$tag" --generate-notes
