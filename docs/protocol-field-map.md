@@ -18,3 +18,15 @@
 |music.musichallSong.PlayLyricInfo / GetPlayLyricInfo|songId 或 songMid、type、qrc、trans、roma、lrc_t、qrc_t、trans_t、roma_t、needSingingAnnotations|songID、lyric、trans、roma、lrc_t、qrc_t、trans_t、roma_t|Q modules/lyric.py、models/lyric.py，Y qmapi/lyric.rs，W|已核，qrc=0/1 请求逐行/逐字，均读 lyric，实际格式待内容核验|
 
 未核实字段 1 项。取址的 sip 在所选 Q 响应模型中未确认，未纳入 DTO。禁止据 filename 推定实际音质。登录错误码依据 Q modules/login.py，地区与挑战由明确的外部信号传入。按项目 §7 保留播放 104003 和搜索 2001 的未知原因。
+
+## T05 · QQ 音乐 App 扫码
+
+采用 Q modules/login.py 的 MOBILE 分支。每次尝试只订阅一次，轮询读取该订阅事件，参见 Y qqmusic/auth.rs 的 MobileLoginEvent 与单 worker。Q 的 QQ 分支走 ptqrshow / ptqrlogin，W 同目录 ControlPlaneClient.kt 调自有中转轮询，两者均不混入本通道。下表 K2 指 yakult 的 src/services/auth/（MIT）。
+
+|端点|请求|响应|证据|状态|
+|---|---|---|---|---|
+|上述 CGI music.login.LoginServer / CreateQRCode|comm.ct=23、cv=0，param.tmeAppID=qqmusic、ct、cv（版本配置）|qrcode（Base64 PNG，去可选前缀）、qrcodeID|Q _get_mobile_qr、modules/_base.py，K2 bootstrap.ts|已核|
+|wss://mu.y.qq.com:443/ws/handshake，MQTT CONNECT / SUBSCRIBE|AUTH_METHOD=pass，用户属性 tmeAppID、business、hashTag、clientTag、userID，订阅 management.qrcode_login/{qrcodeID}，属性 authorization、pubsub|消息属性 type 为 scanned、canceled、timeout、loginFailed、cookies，最后一种 JSON 载荷 cookies.qqmusic_uin.value 与 cookies.qqmusic_key.value|Q checking_mobile_qrcode、_connect_mobile_mqtt、_handle_mobile_message，K2 mqtt.ts|已核|
+|上述 CGI music.login.LoginServer / Login|comm.tmeLoginType=6，param.musicid、qrCodeID、token|沿用 T02 Session|Q _handle_mobile_message，K2 credentialWire.ts|已核|
+
+T05 未核实 1 项，服务端挑战有效期字段未见明确依据，未写入 DTO。网关若有可信期限取与任务 120 秒上限的较早者，收到 timeout 立即过期。未验证线上签名、设备参数、连接或实登。
