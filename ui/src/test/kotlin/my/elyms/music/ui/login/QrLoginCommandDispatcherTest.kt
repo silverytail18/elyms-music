@@ -5,6 +5,8 @@ import my.elyms.music.domain.QrLoginSnapshot
 import my.elyms.music.domain.QrLoginState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -102,5 +104,175 @@ class QrLoginCommandDispatcherTest {
         assertFalse(stoppedDispatcher.start(stoppedPort.snapshot))
         assertFalse(stoppedDispatcher.refresh(stoppedPort.snapshot))
         assertFalse(stoppedDispatcher.cancel(stoppedPort.snapshot))
+    }
+
+    @Test
+    fun renderFrameWiringCapturesImmutableSnapshotSoStaleCallbacksSubmitNoCommands() {
+        // 1. Cancel race: save A's cancel callback, advance state & port to cancellable B, invoke old A callback.
+        val snapshotA = QrLoginSnapshot(
+            state = QrLoginState.ChallengeReady,
+            attemptId = "attempt-A",
+            expiresAtMs = 60_000L,
+            payload = FakeQrLoginPort.FAKE_QR_PNG_BASE64,
+        )
+        val snapshotB = QrLoginSnapshot(
+            state = QrLoginState.ChallengeReady,
+            attemptId = "attempt-B",
+            expiresAtMs = 90_000L,
+            payload = FakeQrLoginPort.FAKE_QR_PNG_BASE64,
+        )
+        val cancelPort = FakeQrLoginPort(snapshotA)
+        val cancelDispatcher = QrLoginCommandDispatcher(cancelPort)
+        var screenState = cancelPort.snapshot
+        val frameA = createQrLoginRenderFrame(
+            renderedSnapshot = screenState,
+            nowElapsedMs = 10_000L,
+            dispatcher = cancelDispatcher,
+            onAfterCommand = { screenState = cancelPort.snapshot },
+        )
+        val savedCancelA = frameA.onCancel
+
+        // State and port both advance to B before recomposition replaces savedCancelA.
+        cancelPort.setSnapshot(snapshotB)
+        screenState = cancelPort.snapshot
+
+        assertFalse(savedCancelA())
+        assertTrue(cancelPort.submittedCommands.isEmpty())
+        assertEquals("attempt-B", cancelPort.snapshot.attemptId)
+        assertEquals(QrLoginState.ChallengeReady, cancelPort.snapshot.state)
+
+        // 2. Refresh race: save Expired A's primaryAction callback, advance state & port to Expired B.
+        val expiredA = QrLoginSnapshot(QrLoginState.Expired, attemptId = "exp-A")
+        val expiredB = QrLoginSnapshot(QrLoginState.Expired, attemptId = "exp-B")
+        val refreshPort = FakeQrLoginPort(expiredA)
+        val refreshDispatcher = QrLoginCommandDispatcher(refreshPort)
+        var refreshScreenState = refreshPort.snapshot
+        val expiredFrameA = createQrLoginRenderFrame(
+            renderedSnapshot = refreshScreenState,
+            nowElapsedMs = 10_000L,
+            dispatcher = refreshDispatcher,
+            onAfterCommand = { refreshScreenState = refreshPort.snapshot },
+        )
+        val savedRefreshA = expiredFrameA.onPrimaryAction
+
+        refreshPort.setSnapshot(expiredB)
+        refreshScreenState = refreshPort.snapshot
+
+        assertFalse(savedRefreshA())
+        assertTrue(refreshPort.submittedCommands.isEmpty())
+        assertEquals("exp-B", refreshPort.snapshot.attemptId)
+        assertEquals(QrLoginState.Expired, refreshPort.snapshot.state)
+    }
+
+    @Test
+    fun fakePortCancelTerminatesOldScriptAndRestartAssignsNewAttemptId() {
+        val port = FakeQrLoginPort()
+        port.programScenario(FakeQrLoginScenario.Success, attemptId = "old-1")
+
+        port.submit(QrLoginCommand.Start)
+        assertEquals(QrLoginState.Starting, port.snapshot.state)
+        assertEquals("old-1", port.snapshot.attemptId)
+
+        assertEquals(QrLoginState.ChallengeReady, port.advance().state)
+        assertEquals("old-1", port.snapshot.attemptId)
+
+        // Cancel active attempt -> script must be discarded, advance must not resurrect Scanned.
+        port.submit(QrLoginCommand.Cancel("old-1"))
+        assertEquals(QrLoginState.Cancelled, port.snapshot.state)
+        assertEquals("old-1", port.snapshot.attemptId)
+        assertEquals(QrLoginState.Cancelled, port.advance().state)
+
+        // Restarting after Cancel must allocate a brand-new attemptId and never replay old-1's Scanned/Committed.
+        port.submit(QrLoginCommand.Start)
+        val restarted = port.snapshot
+        assertEquals(QrLoginState.ChallengeReady, restarted.state)
+        assertNotNull(restarted.attemptId)
+        assertNotEquals("old-1", restarted.attemptId)
+        assertEquals(restarted.attemptId, port.advance().attemptId)
+        assertEquals(QrLoginState.ChallengeReady, port.snapshot.state)
+    }
+
+    @Test
+    fun fakePortTerminalStatesDoNotRevertAndStaleCancelIsIgnored() {
+        // 1. Committed cannot be reverted by Cancel or Refresh with same attemptId.
+        val port = FakeQrLoginPort()
+        port.programScenario(FakeQrLoginScenario.Success, attemptId = "commit-1")
+        port.submit(QrLoginCommand.Start)
+        repeat(6) { port.advance() }
+        assertEquals(QrLoginState.Committed, port.snapshot.state)
+
+        port.submit(QrLoginCommand.Cancel("commit-1"))
+        assertEquals(QrLoginState.Committed, port.snapshot.state)
+        assertEquals("commit-1", port.snapshot.attemptId)
+
+        port.submit(QrLoginCommand.Refresh("commit-1"))
+        assertEquals(QrLoginState.Committed, port.snapshot.state)
+        assertEquals("commit-1", port.snapshot.attemptId)
+
+        // 2. Stale Cancel with wrong attemptId does not cancel active attempt.
+        val activePort = FakeQrLoginPort()
+        activePort.submit(QrLoginCommand.Start)
+        val activeId = activePort.snapshot.attemptId!!
+        activePort.submit(QrLoginCommand.Cancel("wrong-attempt-id"))
+        assertEquals(QrLoginState.ChallengeReady, activePort.snapshot.state)
+        assertEquals(activeId, activePort.snapshot.attemptId)
+
+        // 3. Cancel on Expired/ChallengeStopped/Interrupted terminal states does not overwrite them.
+        val stoppedPort = FakeQrLoginPort(
+            QrLoginSnapshot(QrLoginState.ChallengeStopped, attemptId = "stop-1"),
+        )
+        stoppedPort.submit(QrLoginCommand.Cancel("stop-1"))
+        assertEquals(QrLoginState.ChallengeStopped, stoppedPort.snapshot.state)
+    }
+
+    @Test
+    fun fakePortAlignsStartAndRefreshSemanticsWithQrLoginMachine() {
+        // 1. Duplicate Start while active is ignored and preserves active attempt & script.
+        val activePort = FakeQrLoginPort()
+        activePort.programScenario(FakeQrLoginScenario.Success, attemptId = "dup-1")
+        activePort.submit(QrLoginCommand.Start)
+        assertEquals(QrLoginState.Starting, activePort.snapshot.state)
+        activePort.submit(QrLoginCommand.Start)
+        assertEquals(QrLoginState.Starting, activePort.snapshot.state)
+        assertEquals("dup-1", activePort.snapshot.attemptId)
+        assertEquals(QrLoginState.ChallengeReady, activePort.advance().state)
+
+        // 2. Start while Expired is ignored (must Refresh instead).
+        val expiredPort = FakeQrLoginPort()
+        expiredPort.programScenario(FakeQrLoginScenario.Expired, attemptId = "exp-1")
+        expiredPort.submit(QrLoginCommand.Start)
+        expiredPort.advance() // ChallengeReady
+        expiredPort.advance() // Expired
+        assertEquals(QrLoginState.Expired, expiredPort.snapshot.state)
+        expiredPort.submit(QrLoginCommand.Start)
+        assertEquals(QrLoginState.Expired, expiredPort.snapshot.state)
+        assertEquals("exp-1", expiredPort.snapshot.attemptId)
+
+        // 3. Refresh matching an active attempt terminates old script and starts a new attemptId.
+        val refreshActivePort = FakeQrLoginPort()
+        refreshActivePort.programScenario(FakeQrLoginScenario.Success, attemptId = "act-1")
+        refreshActivePort.submit(QrLoginCommand.Start)
+        assertEquals(QrLoginState.ChallengeReady, refreshActivePort.advance().state)
+        refreshActivePort.submit(QrLoginCommand.Refresh("act-1"))
+        val refreshed = refreshActivePort.snapshot
+        assertEquals(QrLoginState.ChallengeReady, refreshed.state)
+        assertNotEquals("act-1", refreshed.attemptId)
+        // Old act-1 script must not resurrect on advance.
+        assertEquals(QrLoginState.ChallengeReady, refreshActivePort.advance().state)
+        assertEquals(refreshed.attemptId, refreshActivePort.snapshot.attemptId)
+    }
+
+    @Test
+    fun fakePortDefaultClockAlignsWithScreenClock() {
+        val port = FakeQrLoginPort(ttlMs = 120_000L)
+        port.submit(QrLoginCommand.Start)
+        val ui = mapQrLoginUiState(
+            snapshot = port.snapshot,
+            nowElapsedMs = defaultElapsedRealtimeMs(),
+        )
+        assertTrue(ui.showQr)
+        val remaining = ui.countdownSeconds
+        assertNotNull(remaining)
+        assertTrue("expected fresh QR to have positive countdown, got $remaining", remaining!! > 60)
     }
 }

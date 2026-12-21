@@ -37,11 +37,58 @@ import kotlinx.coroutines.delay
 import my.elyms.music.domain.QrLoginPort
 import my.elyms.music.domain.QrLoginSnapshot
 
+fun defaultElapsedRealtimeMs(): Long {
+    return try {
+        SystemClock.elapsedRealtime()
+    } catch (_: RuntimeException) {
+        // Fallback for pure JVM unit tests where android.os.SystemClock is not mocked.
+        System.nanoTime() / 1_000_000L
+    }
+}
+
+/**
+ * Immutable render frame binding [uiState] and button callbacks to the exact same
+ * [renderedSnapshot] instance so stale clicks before recomposition cannot target a newer attempt.
+ */
+data class QrLoginRenderFrame(
+    val snapshot: QrLoginSnapshot,
+    val uiState: QrLoginUiState,
+    val onPrimaryAction: () -> Boolean,
+    val onCancel: () -> Boolean,
+)
+
+fun createQrLoginRenderFrame(
+    renderedSnapshot: QrLoginSnapshot,
+    nowElapsedMs: Long,
+    dispatcher: QrLoginCommandDispatcher,
+    onAfterCommand: () -> Unit = {},
+): QrLoginRenderFrame {
+    val uiState = mapQrLoginUiState(snapshot = renderedSnapshot, nowElapsedMs = nowElapsedMs)
+    return QrLoginRenderFrame(
+        snapshot = renderedSnapshot,
+        uiState = uiState,
+        onPrimaryAction = {
+            val dispatched = when (uiState.primaryAction) {
+                QrLoginPrimaryAction.Start -> dispatcher.start(renderedSnapshot)
+                QrLoginPrimaryAction.Refresh -> dispatcher.refresh(renderedSnapshot)
+                QrLoginPrimaryAction.None -> false
+            }
+            onAfterCommand()
+            dispatched
+        },
+        onCancel = {
+            val dispatched = dispatcher.cancel(renderedSnapshot)
+            onAfterCommand()
+            dispatched
+        },
+    )
+}
+
 @Composable
 fun QrLoginScreen(
     port: QrLoginPort,
     modifier: Modifier = Modifier,
-    clockElapsedMs: () -> Long = { SystemClock.elapsedRealtime() },
+    clockElapsedMs: () -> Long = ::defaultElapsedRealtimeMs,
     pollIntervalMs: Long = 1_000L,
     imageDecoder: (String?) -> ImageBitmap? = ::decodeQrImageBitmap,
 ) {
@@ -58,29 +105,27 @@ fun QrLoginScreen(
         }
     }
 
-    val uiState = mapQrLoginUiState(snapshot = snapshot, nowElapsedMs = nowElapsedMs)
+    // Capture a single immutable snapshot reference shared by UI mapping and action callbacks.
+    val renderedSnapshot = snapshot
+    val renderFrame = createQrLoginRenderFrame(
+        renderedSnapshot = renderedSnapshot,
+        nowElapsedMs = nowElapsedMs,
+        dispatcher = dispatcher,
+        onAfterCommand = {
+            snapshot = port.snapshot
+            nowElapsedMs = clockElapsedMs()
+        },
+    )
     // Decode QR bitmap strictly in-memory; never use rememberSaveable or persist payload.
-    val qrBitmap = remember(uiState.showQr, snapshot.attemptId, snapshot.payload) {
-        if (uiState.showQr) imageDecoder(snapshot.payload) else null
+    val qrBitmap = remember(renderFrame.uiState.showQr, renderedSnapshot.attemptId, renderedSnapshot.payload) {
+        if (renderFrame.uiState.showQr) imageDecoder(renderedSnapshot.payload) else null
     }
 
     QrLoginContent(
-        uiState = uiState,
+        uiState = renderFrame.uiState,
         qrBitmap = qrBitmap,
-        onPrimaryAction = {
-            when (uiState.primaryAction) {
-                QrLoginPrimaryAction.Start -> dispatcher.start(snapshot)
-                QrLoginPrimaryAction.Refresh -> dispatcher.refresh(snapshot)
-                QrLoginPrimaryAction.None -> false
-            }
-            snapshot = port.snapshot
-            nowElapsedMs = clockElapsedMs()
-        },
-        onCancel = {
-            dispatcher.cancel(snapshot)
-            snapshot = port.snapshot
-            nowElapsedMs = clockElapsedMs()
-        },
+        onPrimaryAction = { renderFrame.onPrimaryAction() },
+        onCancel = { renderFrame.onCancel() },
         modifier = modifier,
     )
 }

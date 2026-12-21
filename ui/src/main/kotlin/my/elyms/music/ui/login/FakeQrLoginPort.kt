@@ -16,16 +16,25 @@ enum class FakeQrLoginScenario {
 /**
  * In-memory fake [QrLoginPort] for UI preview and unit tests.
  * Uses only synthetic fake data and never performs real login or network requests.
+ *
+ * State transition semantics mirror `QrLoginMachine`:
+ * - Only an active attempt can be cancelled, and cancellation terminates its remaining script.
+ * - Terminal states never revert on Cancel; Committed never reverts on Refresh.
+ * - Duplicate Start while an attempt is active, or Start while Expired, is ignored.
+ * - Refresh matching the current non-Committed attempt terminates any active attempt and starts a new one.
  */
 class FakeQrLoginPort(
     initialSnapshot: QrLoginSnapshot = QrLoginSnapshot(QrLoginState.Idle),
-    private val clockElapsedMs: () -> Long = { 10_000L },
+    private val clockElapsedMs: () -> Long = ::defaultElapsedRealtimeMs,
     private val ttlMs: Long = 120_000L,
     private val payloadProvider: () -> String? = { FAKE_QR_PNG_BASE64 },
 ) : QrLoginPort {
 
     private var currentSnapshot: QrLoginSnapshot = initialSnapshot
-    private val scriptedQueue = ArrayDeque<QrLoginSnapshot>()
+    private var activeAttemptId: String? =
+        initialSnapshot.attemptId.takeIf { isActiveState(initialSnapshot.state) }
+    private val pendingScript = ArrayDeque<QrLoginSnapshot>()
+    private val activeScript = ArrayDeque<QrLoginSnapshot>()
     private val recordedCommands = mutableListOf<QrLoginCommand>()
     private var attemptCounter: Int = 0
 
@@ -37,11 +46,13 @@ class FakeQrLoginPort(
 
     fun setSnapshot(snapshot: QrLoginSnapshot) {
         currentSnapshot = snapshot
+        activeScript.clear()
+        activeAttemptId = snapshot.attemptId.takeIf { isActiveState(snapshot.state) }
     }
 
     fun enqueueSequence(snapshots: List<QrLoginSnapshot>) {
-        scriptedQueue.clear()
-        scriptedQueue.addAll(snapshots)
+        pendingScript.clear()
+        pendingScript.addAll(snapshots)
     }
 
     fun programScenario(
@@ -114,8 +125,14 @@ class FakeQrLoginPort(
     }
 
     fun advance(): QrLoginSnapshot {
-        if (scriptedQueue.isNotEmpty()) {
-            currentSnapshot = scriptedQueue.removeFirst()
+        if (activeAttemptId == null || activeScript.isEmpty()) {
+            return currentSnapshot
+        }
+        val next = activeScript.removeFirst()
+        currentSnapshot = next
+        if (!isActiveState(next.state)) {
+            activeAttemptId = null
+            activeScript.clear()
         }
         return currentSnapshot
     }
@@ -124,40 +141,63 @@ class FakeQrLoginPort(
         recordedCommands += command
         when (command) {
             QrLoginCommand.Start -> {
-                if (scriptedQueue.isNotEmpty()) {
-                    advance()
-                } else {
-                    val nextId = nextAttemptId()
-                    currentSnapshot = QrLoginSnapshot(
-                        state = QrLoginState.ChallengeReady,
-                        attemptId = nextId,
-                        expiresAtMs = clockElapsedMs() + ttlMs,
-                        payload = payloadProvider(),
-                    )
+                if (activeAttemptId != null || currentSnapshot.state == QrLoginState.Expired) {
+                    return
                 }
+                startNewAttempt()
             }
 
             is QrLoginCommand.Refresh -> {
-                if (command.attemptId != currentSnapshot.attemptId) return
-                if (currentSnapshot.state != QrLoginState.Expired) return
-                val nextId = nextAttemptId()
-                currentSnapshot = QrLoginSnapshot(
-                    state = QrLoginState.ChallengeReady,
-                    attemptId = nextId,
-                    expiresAtMs = clockElapsedMs() + ttlMs,
-                    payload = payloadProvider(),
-                )
+                if (command.attemptId != currentSnapshot.attemptId ||
+                    currentSnapshot.state == QrLoginState.Committed
+                ) {
+                    return
+                }
+                activeScript.clear()
+                activeAttemptId = null
+                startNewAttempt()
             }
 
             is QrLoginCommand.Cancel -> {
-                if (command.attemptId != currentSnapshot.attemptId) return
+                val activeId = activeAttemptId ?: return
+                if (command.attemptId != activeId) return
+                activeScript.clear()
+                activeAttemptId = null
                 currentSnapshot = QrLoginSnapshot(
                     state = QrLoginState.Cancelled,
                     attemptId = command.attemptId,
+                    expiresAtMs = currentSnapshot.expiresAtMs,
                 )
             }
         }
     }
+
+    private fun startNewAttempt() {
+        activeScript.clear()
+        if (pendingScript.isNotEmpty()) {
+            activeScript.addAll(pendingScript)
+            pendingScript.clear()
+            val first = activeScript.removeFirst()
+            currentSnapshot = first
+            if (isActiveState(first.state)) {
+                activeAttemptId = first.attemptId
+            } else {
+                activeAttemptId = null
+                activeScript.clear()
+            }
+        } else {
+            val nextId = nextAttemptId()
+            activeAttemptId = nextId
+            currentSnapshot = QrLoginSnapshot(
+                state = QrLoginState.ChallengeReady,
+                attemptId = nextId,
+                expiresAtMs = clockElapsedMs() + ttlMs,
+                payload = payloadProvider(),
+            )
+        }
+    }
+
+    private fun isActiveState(state: QrLoginState): Boolean = state in ACTIVE_STATES
 
     private fun nextAttemptId(): String {
         attemptCounter += 1
@@ -165,6 +205,15 @@ class FakeQrLoginPort(
     }
 
     companion object {
+        private val ACTIVE_STATES = setOf(
+            QrLoginState.Starting,
+            QrLoginState.ChallengeReady,
+            QrLoginState.Scanned,
+            QrLoginState.Confirmed,
+            QrLoginState.Exchanging,
+            QrLoginState.CandidateVerify,
+        )
+
         // Synthetic 1x1 PNG encoded in plain Base64 for local preview/tests only.
         const val FAKE_QR_PNG_BASE64: String =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
