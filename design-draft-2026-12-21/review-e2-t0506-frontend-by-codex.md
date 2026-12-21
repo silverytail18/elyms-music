@@ -29,3 +29,25 @@
 - `login/FakeQrLoginPort.kt:22` 默认固定时钟与页面系统时钟不同，预览时应共用同一时钟，避免新码一出现就显示即将过期。
 
 返工由 agy 完成，Codex 复验。锁同步后以 GitHub Actions 的 verify 运行号核对单测和 assembleDebug。
+
+## 复验
+
+**再次退回。第 1–5 项通过，第 6 项未通过，剩余 1 项阻断。** 静态复核 `70f2eee`、`facd0dd` 的实现与测试。下文测试位置相对 `ui/src/test/kotlin/my/elyms/music/ui/`。未在本机运行 Gradle，单测和 assembleDebug 结果由协调者按 Actions verify 运行号补入证据包。
+
+1. **重复曲目键通过。** `catalog/CatalogUiState.kt:39–40,179–190` 按原序 mapIndexed，键包含账号、代次、位置和 ID。`catalog/CatalogShellScreen.kt:241–255,383–394` 两处列表共用该键。`catalog/CatalogUiControllerTest.kt:76–102` 分别断言我喜欢和详情各有三行、ID 顺序为 [3, 4, 3]、互异键数为 3。
+
+2. **切代首帧与旧点击通过。** `catalog/CatalogShellScreen.kt:56–86` 用 scope 和端口隔离控制器、状态收集和协程，渲染前同步调用 `catalog/CatalogUiState.kt:92–118` 的检查。点击在启动协程前捕获 renderedScope，查缓存及打开详情均显式传入该值，`catalog/CatalogUiController.kt:92–95,170–187` 两次核对来源。`catalog/CatalogUiStateMapperTest.kt:167–216` 对同账号换代和换账号均断言清空选择、两列表加载中、详情为空。`catalog/CatalogUiControllerTest.kt:175–206` 模拟两次切换后执行旧点击，请求数保持为 1。首帧依据为状态测试和 Compose 接线审阅，未做设备截帧。
+
+3. **详情串单通过。** `catalog/CatalogUiController.kt:74–86,170–187,207–255` 在返回时使请求失效，成功与异常回写均核对 scope、歌单 ID 和请求序号。`catalog/CatalogUiControllerTest.kt:227–299,315–326` 用两个可独立挂起的请求让乙先完成，甲迟到成功或抛错后均断言选中对象仍为乙，曲目 ID 和名称仍属乙。页头直接取该对象的标题（`catalog/CatalogShellScreen.kt:109–127`）。
+
+4. **底栏通过。** `catalog/CatalogUiState.kt:11–24` 与 `DECISION.md:39` 一致。`catalog/CatalogShellScreen.kt:131–174,216–256` 按枚举顺序显示推荐、搜索、我的，按 selectedTab 标记选中。前两栏仅占位，歌单、我喜欢和详情均在我的下。`catalog/CatalogUiStateMapperTest.kt:20–29` 核对顺序及文案，`catalog/CatalogUiControllerTest.kt:28–56` 断言切栏、进入详情和返回后的选中状态。
+
+5. **扫码旧回调通过。** `login/QrLoginScreen.kt:60–85,108–130` 将同一次读取的 renderedSnapshot 用于映射及回调派发，按钮取自同一帧，派发后才回读端口。`login/QrLoginCommandDispatcherTest.kt:110–164` 保存 A 的取消和过期刷新回调，分别把页面状态和端口推进至 B，再执行旧回调，断言返回 false、命令记录为空且 B 不变。
+
+6. **假端口未通过，重启可能复用旧 ID。** 对照 `data/src/main/kotlin/my/elyms/music/data/account/QrLoginMachine.kt:42–44,52–71,84–90`，`login/FakeQrLoginPort.kt:127–198` 已清除取消后的活动脚本，终态忽略取消，已提交忽略刷新，活动中或过期时忽略 Start，匹配活动尝试的 Refresh 会替换尝试。但真实端口为每次 Run 分配新 UUID，假端口的显式脚本 ID 不占用自动编号（第 39、58–62、175–205 行）。
+
+   **反例。** 新建假端口，调用 `programScenario(Success, attemptId = "fake-attempt-1")`，依次 Start、advance 到待扫、Cancel 该 ID、Start。计数器仍从 0 起步，自动生成的首个 ID 也是 `fake-attempt-1`。重放第一次 Cancel 会把第二次待扫改成 Cancelled。匹配活动尝试的 Refresh 走同一分配路径，也可发生碰撞。
+
+   **复验条件。** 自动分配需避开已使用的尝试 ID，包括从脚本或快照引入的 ID。`login/QrLoginCommandDispatcherTest.kt:168–262` 已覆盖常规路径，但重启和刷新用的旧 ID 分别为 `old-1`、`act-1`，陈旧取消只传了无关 ID。补测上述碰撞下的取消重启和匹配刷新，断言新旧 ID 不同，重放旧 Cancel 后新尝试的 ID 和状态均不变。
+
+**范围与非阻断建议。** 两笔提交仅改 `:ui` 的 5 个实现文件和 3 个测试文件，未动 `:domain` 冻结契约、`:data`、依赖配置、锁文件或校验元数据，无清单外新增依赖。安全文案已采纳（`catalog/CatalogUiController.kt:259–263`，测试第 106–148 行）。扫码页与假端口已共用默认时钟（`login/QrLoginScreen.kt:40–47,91`、`login/FakeQrLoginPort.kt:28`）。刷新入口已采纳未接入时隐藏的建议（`catalog/CatalogShellScreen.kt:51,85–87,303–307,405–417`），实际重载与刷新状态仍待组装。
