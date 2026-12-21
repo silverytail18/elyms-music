@@ -22,3 +22,4 @@
 - 2026-12-21 22:20 CST agy 返工完成：1e24723（拣入为 23ebdfa，只改研究文档 +261/−157，含「R3 返工对照」可追溯；其自查已 grep 清除 R3 点名的过度断言措辞；INTERNET 一项按当前状态修正为「:data 清单已声明、经 manifest merge 生效」）。R3b 复验已派发：task_5ff19115b304/ctx_362204380011（Codex 原复核人，基线 silverytail18/e3-agy-research2）。
 - 2026-12-21 22:24 CST R3 原 worker 已确认集成（其 push 尝试被协调者取消，改走 bundle 口径）；R3b 复验结论：**退回**——第 3（采证脱敏）、5（实登前置）项关闭；第 1（停止展示仍写成平台保证）、2（子帧放行与确认时页面可能过期）、4（清理缺完成门控）、6（yakult 对照行写反）项未关闭（3def220→集成 1d16926）。
 - 2026-12-21 22:25 CST 第二轮返工已派发：C3=task_6e6a0d462f7c/ctx_acdb14346558（agy 只修 R3b 剩余四项+一条非阻断，基线 silverytail18/e3-agy-research2），完成后 Codex 复验 R3c。
+- 2026-12-21 22:33 CST C3 第二轮返工完成：f7a80c2（拣入为 99fa87d，只改研究文档 +70/−41）。R3c 复验已派发：task_fee8c6081258/ctx_0cc98798787e（Codex，基线 silverytail18/e3-agy-research3，只核 R3b 四项剩余阻断+防回归抽查）。
