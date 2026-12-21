@@ -14,7 +14,7 @@ internal class Attempt(
 )
 
 internal class Candidate(val account: String, val bytes: ByteArray)
-internal enum class StopReason { CHALLENGE, DEVICE_LIMIT, RATE_LIMIT }
+internal enum class StopReason { REGION, CHALLENGE, DEVICE_LIMIT, RATE_LIMIT }
 internal class AuthStopped(val reason: StopReason) : Exception()
 
 internal interface AuthGateway : CandidateProbe {
@@ -71,7 +71,7 @@ internal class LoginMachine(
     @Synchronized fun stop(id: UUID, reason: StopReason) {
         if (attempt?.attemptId != id) return
         when (reason) {
-            StopReason.CHALLENGE, StopReason.DEVICE_LIMIT, StopReason.RATE_LIMIT ->
+            StopReason.REGION, StopReason.CHALLENGE, StopReason.DEVICE_LIMIT, StopReason.RATE_LIMIT ->
                 finish(LoginState.ChallengeStopped)
         }
     }

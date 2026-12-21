@@ -6,9 +6,9 @@ import org.junit.Test
 
 internal fun fakeIdentity(
     account: String = "7", owner: Long = 7, confirmed: Boolean = true,
-    total: Int = 0, privateOwner: String = "7"
+    total: Int = 0, privateOwner: String = "7", likedOwner: String? = null
 ): IdentityEvidence {
-    val directory = Directory(1, 201, "liked", creator = Creator(owner, "demo"))
+    val directory = Directory(1, 201, "liked", uin = likedOwner, creator = Creator(owner, "demo"))
     return IdentityEvidence(
         account, Tracks(directory, emptyList(), 0, total, 0),
         Playlists(1, true, listOf(Directory(2, 3, "private", uin = privateOwner))), confirmed
@@ -29,7 +29,7 @@ class CandidateVerifierTest {
     @Test fun rejectsShellWrongIdentityAndFailedReads() {
         for (evidence in listOf(null, fakeIdentity(account = ""), fakeIdentity(account = "8"),
             fakeIdentity(owner = 8), fakeIdentity(privateOwner = "9"), fakeIdentity(total = 1),
-            fakeIdentity(confirmed = false))) {
+            fakeIdentity(likedOwner = "8"), fakeIdentity(confirmed = false))) {
             assertFalse(CandidateVerifier { evidence }.verify(candidate))
         }
         assertFalse(CandidateVerifier { error("must not probe") }.verify(Candidate("7", byteArrayOf())))
