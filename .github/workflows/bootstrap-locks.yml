@@ -4,6 +4,11 @@ name: Bootstrap dependency locks
 
 "on":
   workflow_dispatch:
+  push:
+    branches:
+      - impl/m0-scaffold
+    paths:
+      - .github/bootstrap-locks.trigger
 
 permissions:
   contents: read
