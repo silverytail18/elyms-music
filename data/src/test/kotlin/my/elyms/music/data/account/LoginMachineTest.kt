@@ -21,12 +21,12 @@ private class FakeAuthGateway : AuthGateway {
         check(code == "demo")
         onExchange()
         lastBytes = byteArrayOf(7, 8)
-        return Candidate("demo", lastBytes)
+        return Candidate("7", lastBytes)
     }
 
-    override fun verify(candidate: Candidate): Boolean {
+    override fun read(candidate: Candidate): IdentityEvidence? {
         checks++
-        return candidate.account == "demo" && onVerify()
+        return if (onVerify()) fakeIdentity() else null
     }
 }
 

@@ -17,10 +17,8 @@ internal class Candidate(val account: String, val bytes: ByteArray)
 internal enum class StopReason { CHALLENGE, DEVICE_LIMIT, RATE_LIMIT }
 internal class AuthStopped(val reason: StopReason) : Exception()
 
-internal interface AuthGateway {
+internal interface AuthGateway : CandidateProbe {
     fun exchange(code: String): Candidate
-    // Must verify identity, library ownership, pagination and user confirmation.
-    fun verify(candidate: Candidate): Boolean
 }
 
 internal class LoginMachine(
@@ -102,7 +100,7 @@ internal class LoginMachine(
                     if (attempt !== current) return false
                     phase = LoginState.CandidateVerify
                 }
-                val verified = gateway.verify(candidate)
+                val verified = CandidateVerifier(gateway).verify(candidate)
                 synchronized(this) {
                     expire()
                     if (attempt !== current) return false
