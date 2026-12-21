@@ -25,5 +25,7 @@ dependencies {
     implementation(project(":source-api"))
     implementation(project(":domain"))
     implementation(project(":data"))
+    implementation(libs.serialization.json)
+    testImplementation(libs.coroutines.test)
     testImplementation(libs.junit)
 }

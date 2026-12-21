@@ -13,3 +13,16 @@
 |music.pf_song_detail_svr / get_song_detail_yqq|13:06:35.585，1 首|song_id 与 track_info.id 一致。新增独立读取 type、file、pay、action，不扩充领域 Track。|
 
 T02 经实测修订 Common 增加可选 format，匿名通道显式传 json。T06 的三项 CatalogPort 保留账号代次检查，公开浏览独立使用 BrowsePort。GetPlaylistByUin 与 dirid 201 仅经合成夹具覆盖，授权传输由账号层提供，待真实账号验证 bFinish、归属、分页、重启和切号。公开搜索非空、末页及地区/挑战失败码均待核。
+
+## T09 · 仅验证 API
+
+同日 UTC，music.vkey.GetVkey / UrlGetVkey，每次一个文件。13:14:36.679、37.033 再取推荐两页，13:14:37.403 再请求歌单首 50 条，13:14:37.864、38.551 分别按两首歌的数字 ID 复取详情。三轮为重复核对，不能计为六首独立曲目。
+
+|样本及请求|三次时刻|观察与判断|
+|---|---|---|
+|pay_play 0，C400 标准|13:03:52.737、13:07:53.368、13:14:38.270|外层/调用/result 均 0，purl 与 vkey 非空，songmid、filename 与请求一致，路径以 C400 开头，未见 preview。整曲地址候选。|
+|pay_play 1，RS02 官方试听|13:03:53.037、13:07:53.713、13:14:38.930|同样三层 0，purl 与 vkey 非空且关联匹配，路径以 RS02 开头，未见 preview。仅试听，元数据区间 45572–75751 ms。|
+
+- 后两轮另核 retcode、subcode 均 0。T02 Files 与 Location 核心字段一致，补充读取 data.retcode 和 sip（六次均为空数组），expiration 为整数。敏感响应由 :source 直接解析，原 T02 Locations 仅保留作字段基线。空数组按 YAQMC qmapi/vkey.rs 的公开主机事实采用 https://isure.stream.qqmusic.qq.com/，未验证该主机可达性。未访问任何媒体、未记录完整地址或票据。
+- 免费样本也有 size_try 和区间，不能据此判试听。按 RS02 或明确 preview 标记限制，缺有效区间则停。参考 yakult protocol/previewFile.ts、playbackHints.ts 的 RS02、action.switch 位 27 事实，后者按疑似下架保守拒绝。regionDenied 是测试用显式信号，未证实上游同名字段。HTTP 451 按区域限制停，未知 104003、空地址不重试、不推定付费。
+- 匿名权益保守封顶标准，付费仅请求有有效区间的试听。SQ/HQ 文件名、缺档与 GetEVkey 仅合成测试，未拿免费曲摸底。实际权益、地区拒绝、非空 sip、加密授权、短链续期、K80 解码/定位/实播和试听终点均未验。此处只给出请求档位，不认定实际音质或完整播放。
