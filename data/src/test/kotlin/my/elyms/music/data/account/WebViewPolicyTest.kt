@@ -183,20 +183,13 @@ class WebViewPolicyTest {
         )
 
         // After onPageFinished with matching view.url -> confirmed origin established.
-        val confirmed1 = controller.onPageFinished(authUrl, authUrl)
-        assertNotNull(confirmed1)
-        assertEquals(1L, confirmed1!!.pageToken)
+        val confirmed1 = (controller.onPageFinished(authUrl, authUrl) as PageFinishedDecision.Confirmed).page
+        assertEquals(1L, confirmed1.pageToken)
 
-        // Callback from subframe is rejected unconditionally.
+        // Callback from subframe is rejected unconditionally (does not alter confirmed origin).
         assertEquals(
             NavigationDecision.Reject(NavigationRejectReason.CALLBACK_SUBFRAME),
             controller.decideOverrideUrlLoading(cb, false, "GET", authUrl, LoginState.AwaitingCallback)
-        )
-
-        // Callback when actual view.url mismatches confirmed page -> rejected.
-        assertEquals(
-            NavigationDecision.Reject(NavigationRejectReason.CALLBACK_ORIGIN_MISMATCH),
-            controller.decideOverrideUrlLoading(cb, true, "GET", xloginUrl, LoginState.AwaitingCallback)
         )
 
         // Callback with malformed params -> rejected (never falls through to generic allow).
@@ -215,6 +208,26 @@ class WebViewPolicyTest {
         assertEquals(
             NavigationDecision.ConsumeCallback(source = authUrl, target = cb),
             controller.decideOverrideUrlLoading(cb, true, "GET", authUrl, LoginState.AwaitingCallback)
+        )
+
+        // Callback when actual view.url mismatches confirmed page -> rejected AND immediately
+        // invalidates confirmed origin so subsequent callback with old URL is rejected until reload.
+        assertEquals(
+            NavigationDecision.Reject(NavigationRejectReason.CALLBACK_ORIGIN_MISMATCH),
+            controller.decideOverrideUrlLoading(cb, true, "GET", xloginUrl, LoginState.AwaitingCallback)
+        )
+        assertNull(controller.confirmedPage())
+        assertEquals(
+            NavigationDecision.Reject(NavigationRejectReason.CALLBACK_UNCONFIRMED_ORIGIN),
+            controller.decideOverrideUrlLoading(cb, true, "GET", authUrl, LoginState.AwaitingCallback)
+        )
+
+        // Re-confirm authUrl before verifying subframe ban and main-frame navigation invalidation.
+        controller.prepareInitialLoad(authUrl, LoginState.AwaitingCallback)
+        controller.onPageStarted(authUrl)
+        assertEquals(
+            ConfirmedMainFramePage(authUrl, 2L),
+            (controller.onPageFinished(authUrl, authUrl) as PageFinishedDecision.Confirmed).page
         )
 
         // Generic subframe HTTPS navigation (even to an allowlisted host) is blocked.
@@ -332,10 +345,19 @@ class WebViewPolicyTest {
                 method = "GET"
             )
         )
+        assertEquals(
+            RequestInterceptDecision.Allow,
+            controller.decideInterceptRequest(
+                "https://qq-web.cdn-go.cn:443/a.js",
+                isForMainFrame = false,
+                method = "GET"
+            )
+        )
 
-        // Non-main-frame non-HTTPS, userinfo, oversized, or unsupported method -> blocked.
+        // Non-main-frame non-HTTPS, non-443 port, userinfo, oversized, or unsupported method -> blocked.
         for ((url, method) in listOf(
             "http://qq-web.cdn-go.cn/a.js" to "GET",
+            "https://qq-web.cdn-go.cn:8443/a.js" to "GET",
             "file:///etc/passwd" to "GET",
             "content://my.elyms.music/data" to "GET",
             "https://user@qq-web.cdn-go.cn/a.js" to "GET",
@@ -370,11 +392,11 @@ class WebViewPolicyTest {
         // Confirm page 1 (token = 1).
         controller.prepareInitialLoad(authUrl, LoginState.AwaitingCallback)
         assertEquals(PageStartedDecision.PendingAllowed(authUrl), controller.onPageStarted(authUrl))
-        val p1 = controller.onPageFinished(authUrl, authUrl)
+        val p1 = (controller.onPageFinished(authUrl, authUrl) as PageFinishedDecision.Confirmed).page
         assertEquals(ConfirmedMainFramePage(authUrl, 1L), p1)
 
         // Duplicate onPageFinished for same already-confirmed URL preserves token.
-        assertEquals(p1, controller.onPageFinished(authUrl, authUrl))
+        assertEquals(PageFinishedDecision.Confirmed(p1), controller.onPageFinished(authUrl, authUrl))
 
         // Open an external-jump confirmation prompt bound to p1.
         val jumpReq = (controller.evaluateExternalJump(
@@ -412,22 +434,30 @@ class WebViewPolicyTest {
                 LoginState.AwaitingCallback
             )
         )
-        // Failure containment loads about:blank -> BlankContainment without restoring origin.
+        // Failure containment loads about:blank -> BlankContainment without restoring origin or recursing.
         assertEquals(PageStartedDecision.BlankContainment, controller.onPageStarted(BLANK_CONTAINMENT_URL))
-        assertNull(controller.onPageFinished(BLANK_CONTAINMENT_URL, BLANK_CONTAINMENT_URL))
+        assertEquals(
+            PageFinishedDecision.BlankContainment,
+            controller.onPageFinished(BLANK_CONTAINMENT_URL, BLANK_CONTAINMENT_URL)
+        )
         assertNull(controller.confirmedPage())
 
-        // Main-frame load failure prevents subsequent onPageFinished from confirming origin.
+        // Main-frame load failure on allowlisted page prevents subsequent onPageFinished from confirming
+        // and returns StaleOrFailedUnconfirmed without triggering disallowed-host blank containment.
         controller.prepareInitialLoad(xloginUrl, LoginState.AwaitingCallback)
         controller.onPageStarted(xloginUrl)
         controller.onMainFrameLoadFailure()
-        assertNull(controller.onPageFinished(xloginUrl, xloginUrl))
+        assertEquals(
+            PageFinishedDecision.StaleOrFailedUnconfirmed,
+            controller.onPageFinished(xloginUrl, xloginUrl)
+        )
         assertNull(controller.confirmedPage())
+        assertFalse(controller.isContainmentTriggered())
 
         // Clean reload confirms page with next monotonic pageToken = 2.
         controller.prepareInitialLoad(xloginUrl, LoginState.AwaitingCallback)
         controller.onPageStarted(xloginUrl)
-        val p2 = controller.onPageFinished(xloginUrl, xloginUrl)
+        val p2 = (controller.onPageFinished(xloginUrl, xloginUrl) as PageFinishedDecision.Confirmed).page
         assertEquals(ConfirmedMainFramePage(xloginUrl, 2L), p2)
         // Old confirmation bound to p1 can no longer be committed.
         val id = UUID.randomUUID()
@@ -479,20 +509,33 @@ class WebViewPolicyTest {
         )
 
         // Confirm xlogin page.
-        controller.prepareInitialLoad(xloginUrl, LoginState.AwaitingCallback)
-        controller.onPageStarted(xloginUrl)
-        val origin = controller.onPageFinished(xloginUrl, xloginUrl)!!
+        fun confirmXlogin(): ConfirmedMainFramePage {
+            controller.prepareInitialLoad(xloginUrl, LoginState.AwaitingCallback)
+            controller.onPageStarted(xloginUrl)
+            return (controller.onPageFinished(xloginUrl, xloginUrl) as PageFinishedDecision.Confirmed).page
+        }
+        val origin1 = confirmXlogin()
 
-        // Wrong login state -> rejected.
+        // Wrong login state -> rejected (does not invalidate origin).
         assertEquals(
             ExternalJumpDecision.Rejected(ExternalJumpRejectReason.NOT_AWAITING_CALLBACK),
             controller.evaluateExternalJump(validJump, xloginUrl, LoginState.Exchanging)
         )
-        // Top-level URL mismatch -> rejected.
+        // Top-level URL mismatch -> rejected AND immediately invalidates old origin.
         assertEquals(
             ExternalJumpDecision.Rejected(ExternalJumpRejectReason.ORIGIN_MISMATCH),
             controller.evaluateExternalJump(validJump, authUrl, LoginState.AwaitingCallback)
         )
+        assertNull(controller.confirmedPage())
+        // Without a fresh page load confirmation, returning to xloginUrl stays rejected.
+        assertEquals(
+            ExternalJumpDecision.Rejected(ExternalJumpRejectReason.UNCONFIRMED_ORIGIN),
+            controller.evaluateExternalJump(validJump, xloginUrl, LoginState.AwaitingCallback)
+        )
+
+        // Fresh load re-confirms xlogin with a strictly newer pageToken.
+        val origin = confirmXlogin()
+        assertTrue(origin.pageToken > origin1.pageToken)
 
         // Subframe trigger from confirmed origin -> PendingConfirmation with target packages.
         val navDecision = controller.decideOverrideUrlLoading(
@@ -521,13 +564,20 @@ class WebViewPolicyTest {
             controller.evaluateExternalJump(validJump, xloginUrl, LoginState.AwaitingCallback)
                 as ExternalJumpDecision.PendingConfirmation
 
-        // 1) Top-level view URL changed before commit.
+        // 1) Top-level view URL changed before commit -> aborted AND invalidates confirmed origin.
         assertEquals(
             ExternalJumpCommitDecision.Aborted(ExternalJumpCommitAbortReason.ORIGIN_UNCONFIRMED_OR_MISMATCH),
             controller.confirmExternalJump(
                 pending, authUrl, LoginState.AwaitingCallback, attemptId, attemptId, true, 10L, 100L, 1L, 1L
             )
         )
+        assertNull(controller.confirmedPage())
+        assertEquals(
+            ExternalJumpDecision.Rejected(ExternalJumpRejectReason.UNCONFIRMED_ORIGIN),
+            controller.evaluateExternalJump(validJump, xloginUrl, LoginState.AwaitingCallback)
+        )
+        // Re-confirm xlogin before testing the remaining 4 commit-check branches.
+        confirmXlogin()
         // 2) LoginState no longer AwaitingCallback.
         assertEquals(
             ExternalJumpCommitDecision.Aborted(ExternalJumpCommitAbortReason.NOT_AWAITING_CALLBACK),
@@ -693,7 +743,7 @@ class WebViewPolicyTest {
         val attempt = machine.begin()
         assertEquals(InitialLoadDecision.Allow(xloginUrl), controller.prepareInitialLoad(xloginUrl, machine.state))
         controller.onPageStarted(xloginUrl)
-        assertNotNull(controller.onPageFinished(xloginUrl, xloginUrl))
+        assertTrue(controller.onPageFinished(xloginUrl, xloginUrl) is PageFinishedDecision.Confirmed)
 
         // Concurrent T05 QR login commits generation 1 before OAuth callback arrives.
         val qrSession = vault.login(0, "qr-user", Channel.QR, byteArrayOf(5, 6))
@@ -708,5 +758,248 @@ class WebViewPolicyTest {
         assertEquals(LoginState.Failed, machine.state)
         assertEquals(0, exchanges)
         assertEquals(qrSession, vault.pointer())
+    }
+
+    @Test
+    fun executionPointDMissedFinalOnPageStartedTriggersOneShotContainmentAndNonRecursiveBlank() {
+        val keys = TestKeys()
+        val store = MemoryStore()
+        val vault = AccountVault(store, keys)
+        val gateway = object : AuthGateway {
+            override fun exchange(code: String): Candidate = error("unexpected")
+            override fun read(candidate: Candidate): IdentityEvidence? = error("unexpected")
+        }
+        val machine = LoginMachine(vault, gateway) { 0L }
+        val attempt = machine.begin()
+
+        var dismissed = 0
+        var stopCount = 0
+        var containCount = 0
+        val loadedBlankUrls = mutableListOf<String>()
+        lateinit var controller: LoginNavigationController
+        controller = LoginNavigationController(onDismissExternalJumpPrompt = { dismissed++ })
+
+        fun triggerContainment() {
+            containCount++
+            loadedBlankUrls.add(BLANK_CONTAINMENT_URL)
+            machine.cancel(attempt.attemptId)
+            // Simulate WebView synchronously delivering about:blank started + finished during containment.
+            assertEquals(
+                PageStartedDecision.BlankContainment,
+                controller.handlePageStarted(
+                    url = BLANK_CONTAINMENT_URL,
+                    stopLoading = { stopCount++ },
+                    onDisallowedPage = { triggerContainment() }
+                )
+            )
+            assertEquals(
+                PageFinishedDecision.BlankContainment,
+                controller.handlePageFinished(
+                    url = BLANK_CONTAINMENT_URL,
+                    currentViewUrl = BLANK_CONTAINMENT_URL,
+                    stopLoading = { stopCount++ },
+                    onDisallowedPage = { triggerContainment() }
+                )
+            )
+        }
+
+        // Only allowlisted first hop fires onPageStarted; final redirect hop misses onPageStarted.
+        assertEquals(InitialLoadDecision.Allow(authUrl), controller.prepareInitialLoad(authUrl, machine.state))
+        assertEquals(
+            PageStartedDecision.PendingAllowed(authUrl),
+            controller.handlePageStarted(authUrl, { stopCount++ }, { triggerContainment() })
+        )
+        assertEquals(0, containCount)
+
+        // Final onPageFinished lands on disallowed URL with disallowed actual top-level view.url ->
+        // triggers one-shot masking (about:blank) + attempt cancellation, with ZERO blank recursion.
+        val evil = "https://evil.invalid/final-hop"
+        assertEquals(
+            PageFinishedDecision.MismatchContainment,
+            controller.handlePageFinished(
+                url = evil,
+                currentViewUrl = evil,
+                stopLoading = { stopCount++ },
+                onDisallowedPage = { triggerContainment() }
+            )
+        )
+        assertEquals(0, dismissed)
+        assertEquals(1, stopCount)
+        assertEquals(1, containCount)
+        assertEquals(listOf(BLANK_CONTAINMENT_URL), loadedBlankUrls)
+        assertEquals(LoginState.Cancelled, machine.state)
+        assertNull(controller.confirmedPage())
+        assertTrue(controller.isContainmentTriggered())
+
+        // Duplicate mismatch notifications while contained never re-trigger masking/cancellation.
+        assertEquals(
+            PageFinishedDecision.AlreadyContained,
+            controller.handlePageFinished(evil, evil, { stopCount++ }, { triggerContainment() })
+        )
+        assertEquals(
+            PageStartedDecision.AlreadyContainedStopOnly,
+            controller.handlePageStarted("https://evil2.invalid/x", { stopCount++ }, { triggerContainment() })
+        )
+        assertEquals(1, containCount)
+        assertEquals(2, stopCount)
+
+        // Late onPageFinished for old allowlisted page A while navigating to allowlisted page B
+        // does NOT trigger containment and preserves pendingMainFrameTarget for B.
+        var dismissed2 = 0
+        val controller2 = LoginNavigationController(onDismissExternalJumpPrompt = { dismissed2++ })
+        var contain2 = 0
+        controller2.prepareInitialLoad(authUrl, LoginState.AwaitingCallback)
+        controller2.handlePageStarted(authUrl, {}, { contain2++ })
+        assertTrue(controller2.handlePageFinished(authUrl, authUrl, {}, { contain2++ }) is PageFinishedDecision.Confirmed)
+        assertEquals(
+            NavigationDecision.AllowMainFrame(xloginUrl),
+            controller2.decideOverrideUrlLoading(xloginUrl, true, "GET", authUrl, LoginState.AwaitingCallback)
+        )
+        controller2.handlePageStarted(xloginUrl, {}, { contain2++ })
+        // Late finish for authUrl arrives while top-level is already allowlisted xloginUrl.
+        assertEquals(
+            PageFinishedDecision.StaleOrFailedUnconfirmed,
+            controller2.handlePageFinished(authUrl, xloginUrl, {}, { contain2++ })
+        )
+        assertEquals(0, contain2)
+        assertEquals(xloginUrl, controller2.pendingTarget())
+        // Real finish for xloginUrl confirms normally.
+        assertEquals(
+            PageFinishedDecision.Confirmed(ConfirmedMainFramePage(xloginUrl, 2L)),
+            controller2.handlePageFinished(xloginUrl, xloginUrl, {}, { contain2++ })
+        )
+        assertEquals(0, contain2)
+
+        // Active external jump prompt + allowlisted finish url with disallowed actual top-level view.url ->
+        // triggers containment AND dismisses active external jump prompt.
+        assertTrue(
+            controller2.evaluateExternalJump(
+                "wtloginmqq://ptlogin/qlogin?p=1",
+                xloginUrl,
+                LoginState.AwaitingCallback
+            ) is ExternalJumpDecision.PendingConfirmation
+        )
+        assertEquals(
+            PageFinishedDecision.MismatchContainment,
+            controller2.handlePageFinished(xloginUrl, evil, {}, { contain2++ })
+        )
+        assertEquals(1, contain2)
+        assertEquals(1, dismissed2)
+        assertNull(controller2.confirmedPage())
+        assertNull(controller2.activeExternalJump())
+
+        // Unexpected non-self about:blank (when containment was NOT triggered) triggers containment once,
+        // and subsequent self about:blank does not recurse.
+        val controller3 = LoginNavigationController()
+        var contain3 = 0
+        fun containSelfBlank() {
+            contain3++
+            assertEquals(
+                PageStartedDecision.BlankContainment,
+                controller3.handlePageStarted(BLANK_CONTAINMENT_URL, {}, { containSelfBlank() })
+            )
+            assertEquals(
+                PageFinishedDecision.BlankContainment,
+                controller3.handlePageFinished(BLANK_CONTAINMENT_URL, BLANK_CONTAINMENT_URL, {}, { containSelfBlank() })
+            )
+        }
+        controller3.prepareInitialLoad(authUrl, LoginState.AwaitingCallback)
+        controller3.handlePageStarted(authUrl, {}, { containSelfBlank() })
+        assertEquals(
+            PageFinishedDecision.MismatchContainment,
+            controller3.handlePageFinished(BLANK_CONTAINMENT_URL, BLANK_CONTAINMENT_URL, {}, { containSelfBlank() })
+        )
+        assertEquals(1, contain3)
+    }
+
+    @Test
+    fun topLevelOriginMismatchImmediatelyInvalidatesOriginAndPendingExternalJump() {
+        val validJump = "wtloginmqq://ptlogin/qlogin?p=demo"
+        val cb = validCallback()
+        val attemptId = UUID.randomUUID()
+        var dismissed = 0
+        val controller = LoginNavigationController(onDismissExternalJumpPrompt = { dismissed++ })
+
+        fun confirmPageA(): ConfirmedMainFramePage {
+            controller.prepareInitialLoad(authUrl, LoginState.AwaitingCallback)
+            controller.onPageStarted(authUrl)
+            return (controller.onPageFinished(authUrl, authUrl) as PageFinishedDecision.Confirmed).page
+        }
+
+        // Branch 1: mismatch in evaluateExternalJump immediately clears confirmed origin + pending jump.
+        val pageA1 = confirmPageA()
+        val req1 = controller.evaluateExternalJump(validJump, authUrl, LoginState.AwaitingCallback)
+            as ExternalJumpDecision.PendingConfirmation
+        assertEquals(pageA1, req1.origin)
+        assertEquals(
+            ExternalJumpDecision.Rejected(ExternalJumpRejectReason.ORIGIN_MISMATCH),
+            controller.evaluateExternalJump(validJump, xloginUrl, LoginState.AwaitingCallback)
+        )
+        assertEquals(1, dismissed)
+        assertNull(controller.confirmedPage())
+        assertNull(controller.activeExternalJump())
+        // Passing old top-level A back without a fresh load confirmation cannot commit or reuse origin.
+        assertEquals(
+            ExternalJumpCommitDecision.Aborted(ExternalJumpCommitAbortReason.NO_PENDING_REQUEST),
+            controller.confirmExternalJump(
+                req1, authUrl, LoginState.AwaitingCallback, attemptId, attemptId, true, 10L, 100L, 1L, 1L
+            )
+        )
+        assertEquals(
+            ExternalJumpDecision.Rejected(ExternalJumpRejectReason.UNCONFIRMED_ORIGIN),
+            controller.evaluateExternalJump(validJump, authUrl, LoginState.AwaitingCallback)
+        )
+        assertEquals(
+            NavigationDecision.Reject(NavigationRejectReason.CALLBACK_UNCONFIRMED_ORIGIN),
+            controller.decideOverrideUrlLoading(cb, true, "GET", authUrl, LoginState.AwaitingCallback)
+        )
+
+        // Branch 2: mismatch in callback check immediately clears confirmed origin + pending jump.
+        confirmPageA()
+        val req2 = controller.evaluateExternalJump(validJump, authUrl, LoginState.AwaitingCallback)
+            as ExternalJumpDecision.PendingConfirmation
+        assertEquals(
+            NavigationDecision.Reject(NavigationRejectReason.CALLBACK_ORIGIN_MISMATCH),
+            controller.decideOverrideUrlLoading(cb, true, "GET", xloginUrl, LoginState.AwaitingCallback)
+        )
+        assertEquals(2, dismissed)
+        assertNull(controller.confirmedPage())
+        assertNull(controller.activeExternalJump())
+        assertEquals(
+            ExternalJumpCommitDecision.Aborted(ExternalJumpCommitAbortReason.NO_PENDING_REQUEST),
+            controller.confirmExternalJump(
+                req2, authUrl, LoginState.AwaitingCallback, attemptId, attemptId, true, 10L, 100L, 1L, 1L
+            )
+        )
+        assertEquals(
+            ExternalJumpDecision.Rejected(ExternalJumpRejectReason.UNCONFIRMED_ORIGIN),
+            controller.evaluateExternalJump(validJump, authUrl, LoginState.AwaitingCallback)
+        )
+        assertEquals(
+            NavigationDecision.Reject(NavigationRejectReason.CALLBACK_UNCONFIRMED_ORIGIN),
+            controller.decideOverrideUrlLoading(cb, true, "GET", authUrl, LoginState.AwaitingCallback)
+        )
+
+        // Branch 3: mismatch in confirmExternalJump immediately clears confirmed origin + notifies dismiss.
+        confirmPageA()
+        val req3 = controller.evaluateExternalJump(validJump, authUrl, LoginState.AwaitingCallback)
+            as ExternalJumpDecision.PendingConfirmation
+        assertEquals(
+            ExternalJumpCommitDecision.Aborted(ExternalJumpCommitAbortReason.ORIGIN_UNCONFIRMED_OR_MISMATCH),
+            controller.confirmExternalJump(
+                req3, xloginUrl, LoginState.AwaitingCallback, attemptId, attemptId, true, 10L, 100L, 1L, 1L
+            )
+        )
+        assertEquals(3, dismissed)
+        assertNull(controller.confirmedPage())
+        assertNull(controller.activeExternalJump())
+        assertEquals(
+            ExternalJumpDecision.Rejected(ExternalJumpRejectReason.UNCONFIRMED_ORIGIN),
+            controller.evaluateExternalJump(validJump, authUrl, LoginState.AwaitingCallback)
+        )
+        assertEquals(
+            NavigationDecision.Reject(NavigationRejectReason.CALLBACK_UNCONFIRMED_ORIGIN),
+            controller.decideOverrideUrlLoading(cb, true, "GET", authUrl, LoginState.AwaitingCallback)
+        )
     }
 }
