@@ -52,14 +52,15 @@ internal interface SessionBridge {
 
     /**
      * 按非负绝对字节偏移处理整个非空块，不保存游标。区间末端不得溢出 Long。
-     * 空、外来或已销毁的句柄报告 INVALID_SESSION，参数越界报告 INVALID_INPUT。
+     * 空、外来、已撤销或已销毁的句柄报告 INVALID_SESSION，参数越界报告 INVALID_INPUT。
      * PROCESSING_FAILED 后丢弃本块并销毁会话，禁止把失败缓冲区交给下游。
      */
     fun decryptInPlace(session: SessionHandle?, offset: Long, block: ByteArray)
 
     /**
-     * 等待在途调用结束，撤销句柄并在返回前清零、释放会话持有的全部副本。
-     * 空、外来或重复销毁均为空操作。调用方须在 finally 中执行。
+     * 等待在途调用结束，立即禁止该句柄继续处理，并在正常返回前清零、释放会话持有的全部副本。
+     * 若底层释放失败，须以 [BridgeFailure] 告知调用方并保留重试清理能力；仅在确认释放后，重复销毁才为空操作。
+     * 空或外来句柄为空操作。调用方须在 finally 中执行。
      */
     fun destroySession(session: SessionHandle?)
 }

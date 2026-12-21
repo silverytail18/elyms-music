@@ -164,9 +164,3 @@ jobs:
           test -s "$APK"
           unzip -Z1 "$APK" | grep -qx 'lib/arm64-v8a/libelyms_bridge.so'
           unzip -l "$APK" 'lib/arm64-v8a/libelyms_bridge.so'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: debug-apk-native-bridge
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 7

@@ -227,7 +227,7 @@ private fun checkRustBridgeStatusMappingAndZeroize() {
     ops.onProcess = { _, _, _ -> throw UnsatisfiedLinkError("missing process") }
     expect(BridgeError.UNAVAILABLE) { bridge.decryptInPlace(s1, 0, data) }
 
-    // 4. destroySession 幂等且吞掉底层链接/运行异常
+    // 4. destroySession 正常释放后幂等；空/外来句柄为空操作
     val destroysBefore = ops.destroyCalls.get()
     bridge.destroySession(null)
     val otherBridge = RustSessionBridge(ops)
@@ -235,11 +235,137 @@ private fun checkRustBridgeStatusMappingAndZeroize() {
     expect(BridgeError.INVALID_SESSION) { otherBridge.decryptInPlace(s1, 0, data) }
     check(ops.destroyCalls.get() == destroysBefore)
 
-    ops.onDestroy = { throw UnsatisfiedLinkError("missing destroy") }
+    ops.onDestroy = { NativeBindings.STATUS_OK }
     bridge.destroySession(s1)
     bridge.destroySession(s1)
     check(ops.destroyCalls.get() == destroysBefore + 1)
     expect(BridgeError.INVALID_SESSION) { bridge.decryptInPlace(s1, 0, data) }
+}
+
+private fun checkRustBridgeDestroyFailureRecovery() {
+    val data = byteArrayOf(0x21, 0x42, 0x63)
+
+    // 1. 首次销毁抛异常（UnsatisfiedLinkError / SecurityException / RuntimeException）：
+    //    告知脱敏错误、禁止继续处理、保留会话 ID 供重试，确认释放后重复销毁才为空操作。
+    val lastDestroyedIdEx = AtomicReference<Long?>(null)
+    val exOps = StubNativeBridgeOps(
+        onCreate = { 101L },
+        onProcess = { _, _, _ -> NativeBindings.STATUS_OK },
+    )
+    val exBridge = RustSessionBridge(exOps)
+    val exMat = MaterialHandle.fromBytes(byteArrayOf(1, 3, 5))
+    try {
+        val session = exBridge.createSession(exMat)
+        exBridge.decryptInPlace(session, 0, data)
+
+        val exceptionCases: List<Pair<Throwable, BridgeError>> = listOf(
+            UnsatisfiedLinkError("missing destroy symbol") to BridgeError.UNAVAILABLE,
+            SecurityException("destroy denied") to BridgeError.UNAVAILABLE,
+            IllegalStateException("internal destroy failure") to BridgeError.PROCESSING_FAILED,
+        )
+        var expectedDestroyCalls = 0
+        for ((fault, expectedError) in exceptionCases) {
+            exOps.onDestroy = { id ->
+                lastDestroyedIdEx.set(id)
+                throw fault
+            }
+            expect(expectedError) { exBridge.destroySession(session) }
+            expectedDestroyCalls++
+            check(exOps.destroyCalls.get() == expectedDestroyCalls)
+            check(lastDestroyedIdEx.get() == 101L)
+
+            val processBefore = exOps.processCalls.get()
+            expect(BridgeError.INVALID_SESSION) { exBridge.decryptInPlace(session, 0, data) }
+            check(exOps.processCalls.get() == processBefore) {
+                "decryptInPlace must be rejected without calling backend after failed destroy"
+            }
+        }
+
+        // 重试成功释放
+        lastDestroyedIdEx.set(null)
+        exOps.onDestroy = { id ->
+            lastDestroyedIdEx.set(id)
+            NativeBindings.STATUS_OK
+        }
+        exBridge.destroySession(session)
+        expectedDestroyCalls++
+        check(exOps.destroyCalls.get() == expectedDestroyCalls)
+        check(lastDestroyedIdEx.get() == 101L)
+
+        // 确认释放后，继续处理仍被拒绝，重复销毁不再调用后端
+        val processAfterRelease = exOps.processCalls.get()
+        expect(BridgeError.INVALID_SESSION) { exBridge.decryptInPlace(session, 0, data) }
+        check(exOps.processCalls.get() == processAfterRelease)
+
+        exOps.onDestroy = { error("Backend destroy must not be called after confirmed release") }
+        exBridge.destroySession(session)
+        exBridge.destroySession(session)
+        check(exOps.destroyCalls.get() == expectedDestroyCalls)
+    } finally {
+        exMat.clear()
+    }
+
+    // 2. 首次销毁返回负状态码 / 非零状态码（含 -3 PROCESSING_FAILED）：
+    //    告知脱敏错误、禁止继续处理、保留会话 ID 供重试，确认释放后重复销毁才为空操作。
+    val lastDestroyedIdStatus = AtomicReference<Long?>(null)
+    val statusOps = StubNativeBridgeOps(
+        onCreate = { 202L },
+        onProcess = { _, _, _ -> NativeBindings.STATUS_OK },
+    )
+    val statusBridge = RustSessionBridge(statusOps)
+    val statusMat = MaterialHandle.fromBytes(byteArrayOf(2, 4, 6))
+    try {
+        val session = statusBridge.createSession(statusMat)
+        statusBridge.decryptInPlace(session, 0, data)
+
+        val statusCases = listOf(
+            NativeBindings.STATUS_PROCESSING_FAILED to BridgeError.PROCESSING_FAILED,
+            NativeBindings.STATUS_INVALID_INPUT to BridgeError.INVALID_INPUT,
+            NativeBindings.STATUS_INVALID_SESSION to BridgeError.INVALID_SESSION,
+            -99L to BridgeError.PROCESSING_FAILED,
+            1L to BridgeError.PROCESSING_FAILED,
+        )
+        var expectedDestroyCalls = 0
+        for ((status, expectedError) in statusCases) {
+            statusOps.onDestroy = { id ->
+                lastDestroyedIdStatus.set(id)
+                status
+            }
+            expect(expectedError) { statusBridge.destroySession(session) }
+            expectedDestroyCalls++
+            check(statusOps.destroyCalls.get() == expectedDestroyCalls)
+            check(lastDestroyedIdStatus.get() == 202L)
+
+            val processBefore = statusOps.processCalls.get()
+            expect(BridgeError.INVALID_SESSION) { statusBridge.decryptInPlace(session, 0, data) }
+            check(statusOps.processCalls.get() == processBefore) {
+                "decryptInPlace must be rejected without calling backend after status $status destroy failure"
+            }
+        }
+
+        // 重试成功释放
+        lastDestroyedIdStatus.set(null)
+        statusOps.onDestroy = { id ->
+            lastDestroyedIdStatus.set(id)
+            NativeBindings.STATUS_OK
+        }
+        statusBridge.destroySession(session)
+        expectedDestroyCalls++
+        check(statusOps.destroyCalls.get() == expectedDestroyCalls)
+        check(lastDestroyedIdStatus.get() == 202L)
+
+        // 确认释放后，继续处理仍被拒绝，重复销毁不再调用后端
+        val processAfterRelease = statusOps.processCalls.get()
+        expect(BridgeError.INVALID_SESSION) { statusBridge.decryptInPlace(session, 0, data) }
+        check(statusOps.processCalls.get() == processAfterRelease)
+
+        statusOps.onDestroy = { error("Backend destroy must not be called after confirmed release") }
+        statusBridge.destroySession(session)
+        statusBridge.destroySession(session)
+        check(statusOps.destroyCalls.get() == expectedDestroyCalls)
+    } finally {
+        statusMat.clear()
+    }
 }
 
 private fun checkRustBridgeConcurrency() {
@@ -288,10 +414,13 @@ private fun checkRustBridgeConcurrency() {
         m1.clear()
         m2.clear()
     }
+    check(!t1.isAlive) { "Concurrent worker t1 did not exit in time" }
+    check(!t2.isAlive) { "Concurrent worker t2 did not exit in time" }
     failure.get()?.let { throw AssertionError("Concurrent session test failed", it) }
 
     // 2. 同会话 destroy 必须等待在途 decryptInPlace 结束
     val inProcess = CountDownLatch(1)
+    val destroyerEntered = CountDownLatch(1)
     val allowProcessExit = CountDownLatch(1)
     val processFinished = AtomicInteger(0)
     val destroySawFinished = AtomicInteger(0)
@@ -321,20 +450,37 @@ private fun checkRustBridgeConcurrency() {
     }
     val destroyer = Thread {
         try {
+            destroyerEntered.countDown()
             serialBridge.destroySession(s3)
         } catch (t: Throwable) {
             serialFailure.compareAndSet(null, t)
         }
     }
     worker.start()
-    check(inProcess.await(5L, TimeUnit.SECONDS))
-    destroyer.start()
-    Thread.sleep(50L)
-    check(serialOps.destroyCalls.get() == 0) { "destroySession must wait for in-flight decryptInPlace" }
-    allowProcessExit.countDown()
-    worker.join(5_000L)
-    destroyer.join(5_000L)
-    m3.clear()
+    try {
+        check(inProcess.await(5L, TimeUnit.SECONDS)) { "Timed out waiting for worker to enter process" }
+        destroyer.start()
+        check(destroyerEntered.await(5L, TimeUnit.SECONDS)) { "Timed out waiting for destroyer to start" }
+        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L)
+        while (destroyer.state != Thread.State.BLOCKED &&
+            destroyer.state != Thread.State.TERMINATED &&
+            serialOps.destroyCalls.get() == 0 &&
+            System.nanoTime() - deadlineNanos < 0L
+        ) {
+            Thread.yield()
+        }
+        check(destroyer.state == Thread.State.BLOCKED) {
+            "destroySession thread must block on in-flight decryptInPlace, got state=${destroyer.state}"
+        }
+        check(serialOps.destroyCalls.get() == 0) { "destroySession must wait for in-flight decryptInPlace" }
+    } finally {
+        allowProcessExit.countDown()
+        worker.join(5_000L)
+        destroyer.join(5_000L)
+        m3.clear()
+    }
+    check(!worker.isAlive) { "Same-session worker thread did not exit in time" }
+    check(!destroyer.isAlive) { "Same-session destroyer thread did not exit in time" }
     serialFailure.get()?.let { throw AssertionError("Same-session serialization test failed", it) }
     check(serialOps.destroyCalls.get() == 1)
     check(destroySawFinished.get() == 1) { "Native destroy must run after decryptInPlace completes" }
@@ -344,5 +490,6 @@ fun main() {
     checkFakeContract()
     checkRustBridgeMissingLibrary()
     checkRustBridgeStatusMappingAndZeroize()
+    checkRustBridgeDestroyFailureRecovery()
     checkRustBridgeConcurrency()
 }

@@ -64,8 +64,14 @@ private object JniNativeBridgeOps : NativeBridgeOps {
 internal class RustSessionBridge(
     private val backend: NativeBridgeOps = JniNativeBridgeOps,
 ) : SessionBridge {
+    private enum class SlotState {
+        ACTIVE,
+        REVOKED,
+        RELEASED,
+    }
+
     private class SessionSlot(val id: Long) {
-        var destroyed: Boolean = false
+        var state: SlotState = SlotState.ACTIVE
     }
 
     private val tableLock = Any()
@@ -114,7 +120,7 @@ internal class RustSessionBridge(
         }
         val slot = lookup(session) ?: throw BridgeFailure(BridgeError.INVALID_SESSION)
         synchronized(slot) {
-            if (slot.destroyed) {
+            if (slot.state != SlotState.ACTIVE) {
                 throw BridgeFailure(BridgeError.INVALID_SESSION)
             }
             if (block.isEmpty() || offset < 0L || offset > Long.MAX_VALUE - block.size) {
@@ -141,20 +147,25 @@ internal class RustSessionBridge(
         if (session == null) return
         val slot = lookup(session) ?: return
         synchronized(slot) {
-            if (slot.destroyed) return
-            slot.destroyed = true
-            try {
+            if (slot.state == SlotState.RELEASED) return
+            slot.state = SlotState.REVOKED
+            val status = try {
                 backend.destroy(slot.id)
             } catch (_: LinkageError) {
-                // 销毁路径保持幂等，不向外泄漏链接异常。
+                throw BridgeFailure(BridgeError.UNAVAILABLE)
             } catch (_: SecurityException) {
-                // 同上。
+                throw BridgeFailure(BridgeError.UNAVAILABLE)
+            } catch (failure: BridgeFailure) {
+                throw failure
             } catch (_: RuntimeException) {
-                // 同上。
-            } finally {
-                synchronized(tableLock) {
-                    sessions.remove(session)
-                }
+                throw BridgeFailure(BridgeError.PROCESSING_FAILED)
+            }
+            if (status != NativeBindings.STATUS_OK) {
+                throw BridgeFailure(mapErrorStatus(status))
+            }
+            slot.state = SlotState.RELEASED
+            synchronized(tableLock) {
+                sessions.remove(session)
             }
         }
     }

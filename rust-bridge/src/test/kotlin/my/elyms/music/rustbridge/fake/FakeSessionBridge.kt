@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 package my.elyms.music.rustbridge.fake
 
 import my.elyms.music.rustbridge.BridgeError

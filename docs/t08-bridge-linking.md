@@ -71,7 +71,7 @@ unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep -qx 'lib/arm64-v8a/li
 - 触发：`workflow_dispatch`，以及触及 `rust-bridge/**` 或 `.github/workflows/native-bridge.yml` 且目标为 `impl/e4-playback` 的 `push` / `pull_request`。
 - 作业：
   - `host`：校验 `Cargo.lock` 入库且无 `.so` 被跟踪，装 Rust `>= 1.88` + `clippy`，跑 `cargo clippy --locked --all-targets -- -D warnings` 与 `cargo test --locked -- --nocapture`。
-  - `android`：装 Android SDK 35 / NDK `27.2.12479018` / Rust `aarch64-linux-android`，交叉编译并校验 ELF 为 `AArch64` 且导出 3 个 JNI 符号，暂存到 `rust-bridge/src/main/jniLibs/arm64-v8a/`，按严格锁模式跑 `:rust-bridge:testDebugUnitTest assembleDebug`，断言 APK 内含 `lib/arm64-v8a/libelyms_bridge.so`。
+  - `android`：装 Android SDK 35 / NDK `27.2.12479018` / Rust `aarch64-linux-android`，交叉编译并校验 ELF 为 `AArch64` 且导出 3 个 JNI 符号，暂存到 `rust-bridge/src/main/jniLibs/arm64-v8a/`，按严格锁模式跑 `:rust-bridge:testDebugUnitTest assembleDebug`，断言 APK 内含 `lib/arm64-v8a/libelyms_bridge.so`（仅校验、不上传 APK 制品，遵守公开分发门禁）。
 
 ---
 
@@ -95,8 +95,8 @@ Kotlin 绑定位于 `rust-bridge/src/main/kotlin/my/elyms/music/rustbridge/RustS
 ### 3.2 并发串行与无死锁约束
 
 - `SessionBridge` 契约要求「同会话所有调用（含销毁）串行，不同会话可并发」。
-- Rust 侧（`SESSIONS` + `Arc<Mutex<Option<Cipher>>>`）与 Kotlin 侧（`RustSessionBridge` 的 `tableLock` + `SessionSlot`）均采用**表锁仅用于查表与增删，单会话操作持有会话锁 `slot`**；且销毁路径统一采用固定锁序 `slot -> tableLock`，先等待在途 `process` 结束并释放会话，再从表中移除，杜绝死锁并保证 `destroySession` 返回前会话已彻底撤销。
-- `SessionHandle` 仅作不透明身份键，不暴露原生 ID 或地址；外来或已销毁句柄在 `decryptInPlace` 报 `INVALID_SESSION`，在 `destroySession` 为空操作。
+- Rust 侧（`SESSIONS` + `Arc<Mutex<Option<Cipher>>>`）与 Kotlin 侧（`RustSessionBridge` 的 `tableLock` + `SessionSlot`）均采用**表锁仅用于查表与增删，单会话操作持有会话锁 `slot`**；且销毁路径统一采用固定锁序 `slot -> tableLock`，先等待在途 `process` 结束并立即撤销该会话的继续处理能力，仅在原生 `destroy` 返回 `0` 确认释放后才置为已释放并从表中移除；若底层释放失败，则以脱敏 `BridgeFailure` 告知调用方并保留会话映射以支持重试清理。
+- `SessionHandle` 仅作不透明身份键，不暴露原生 ID 或地址；空、外来、已撤销或已释放句柄在 `decryptInPlace` 报 `INVALID_SESSION`，空、外来或已确认释放句柄在 `destroySession` 为空操作。
 
 ### 3.3 内存清零与异常隔离
 
@@ -110,13 +110,13 @@ Kotlin 绑定位于 `rust-bridge/src/main/kotlin/my/elyms/music/rustbridge/RustS
 
 | 层级 / 来源 | 原生返回值或事件 | Kotlin 映射结果 | 说明 |
 |---|---|---|---|
-| 库加载 / 符号解析 | `System.loadLibrary("elyms_bridge")` 或调用抛 `UnsatisfiedLinkError` / `SecurityException` | `BridgeFailure(BridgeError.UNAVAILABLE)` | JVM 单元测试或缺少 `.so` 时不崩溃；`destroySession` 内静默吞掉链接异常保持幂等 |
+| 库加载 / 符号解析 | `System.loadLibrary("elyms_bridge")` 或调用抛 `UnsatisfiedLinkError` / `LinkageError` / `SecurityException` | `BridgeFailure(BridgeError.UNAVAILABLE)` | JVM 单元测试或缺少 `.so` 时不崩溃；`destroySession` 遇链接/安全异常亦报 `UNAVAILABLE` 并保留会话以供重试 |
 | `create` 返回值 | `> 0`（正整数） | 返回新 `SessionHandle` | 仅作表内会话 ID，永不为指针 |
-| `process` / `destroy` 返回值 | `0`（`OK`） | 成功返回 | `destroy` 幂等 |
+| `process` / `destroy` 返回值 | `0`（`OK`） | 成功返回 | `destroy` 仅在返回 `0` 确认释放后移除映射，后续重复调用为空操作 |
 | 任意原生入口 | `-1`（`INVALID_INPUT`） | `BridgeFailure(BridgeError.INVALID_INPUT)` | 空材料、已清零 `MaterialHandle`、空块、负偏移或 `offset + len` 溢出 |
-| 任意原生入口 | `-2`（`INVALID_SESSION`） | `BridgeFailure(BridgeError.INVALID_SESSION)` | `null`、外来或已销毁会话 |
-| 任意原生入口 | `-3`（`PROCESSING_FAILED`） | `BridgeFailure(BridgeError.PROCESSING_FAILED)` | 内部异常、长度不匹配或被 `catch_unwind` 捕获的 panic |
-| 防御性兜底 | 其他未知值（如 `create` 返回 `0` 或未定义负数）或非 `BridgeFailure` 的 `RuntimeException` | `BridgeFailure(BridgeError.PROCESSING_FAILED)` | 不泄露原始状态码或异常消息 |
+| 任意原生入口 | `-2`（`INVALID_SESSION`） | `BridgeFailure(BridgeError.INVALID_SESSION)` | `null`、外来、已撤销或已销毁会话 |
+| 任意原生入口 | `-3`（`PROCESSING_FAILED`） | `BridgeFailure(BridgeError.PROCESSING_FAILED)` | 内部异常、长度不匹配或被 `catch_unwind` 捕获的 panic；`destroy` 失败时保留重试清理能力 |
+| 防御性兜底 | 其他未知值（如 `create` 返回 `0` 或 `process` / `destroy` 返回未定义非 `0` 值）或非 `BridgeFailure` 的 `RuntimeException` | `BridgeFailure(BridgeError.PROCESSING_FAILED)` | 不泄露原始状态码或异常消息；`destroy` 失败时保留重试清理能力 |
 
 ---
 
@@ -146,8 +146,9 @@ Kotlin 绑定位于 `rust-bridge/src/main/kotlin/my/elyms/music/rustbridge/RustS
   - 同步覆盖空材料、`null` 数组、负偏移、空块、`i64::MAX` 溢出、`i64::MAX - 1` 边界、未知/已销毁会话、重复销毁幂等及 `-Xcheck:jni` 无残留异常。
 - **Kotlin 侧**（`rust-bridge/src/test/kotlin/my/elyms/music/rustbridge/fake/BridgeChecks.kt`）：
   - `checkRustBridgeMissingLibrary`：直接实例化生产 `RustSessionBridge()`（默认 `NativeBindings`），验证在 JVM 单测无 `libelyms_bridge` 环境下不崩溃、报 `BridgeError.UNAVAILABLE` 且不附原始异常。
-  - `checkRustBridgeStatusMappingAndZeroize`：以测试专用的 `StubNativeBridgeOps` 覆盖全部状态码映射、链接/运行时异常收敛、临时材料副本在成功与失败路径均被清零、`MaterialHandle.clear()` 撤销、参数边界与销毁幂等。
-  - `checkRustBridgeConcurrency`：用 `CountDownLatch` 实测不同会话并发执行，以及同会话 `destroySession` 等待在途 `decryptInPlace` 完成后再销毁。
+  - `checkRustBridgeStatusMappingAndZeroize`：以测试专用的 `StubNativeBridgeOps` 覆盖全部状态码映射、链接/运行时异常收敛、临时材料副本在成功与失败路径均被清零、`MaterialHandle.clear()` 撤销、参数边界与正常销毁幂等。
+  - `checkRustBridgeDestroyFailureRecovery`：覆盖销毁首次失败的两类路径（`UnsatisfiedLinkError` / `SecurityException` / `RuntimeException` 异常，以及 `-3` 等非零状态码），验证脱敏错误上报、失败后禁止继续处理且不调用后端、重试释放使用原会话 ID，以及确认释放后重复销毁为空操作。
+  - `checkRustBridgeConcurrency`：用 `CountDownLatch` 实测不同会话并发执行，以及同会话 `destroySession` 等待在途 `decryptInPlace` 完成后再销毁（使用同步信号与阻塞态/线程退出断言）。
   - 既有 `FakeSessionBridge` 契约检查全部保留且仍严格隔离在 `src/test`。
 
 ---
@@ -162,7 +163,7 @@ Kotlin 绑定位于 `rust-bridge/src/main/kotlin/my/elyms/music/rustbridge/RustS
   - 版本：`0.1.0`
   - 许可证：`GPL-3.0-or-later`
   - 上游自身第三方声明摘录：该修订 `THIRD_PARTY_NOTICES.md` 记载其 `src/qmc.rs` 的 QMC/mflac 行为参考 MIT 项目 `gongjiehong/QMCDecode`（`aea76301a08678100ec677cb61a8458bc75662ec`）独立重写，并列出 `quick-xml 0.41.0`（MIT）；该声明不改变 `qqmusic-api` 整包的 `GPL-3.0-or-later` 属性。
-- **本仓自有桥接代码**：`rust-bridge/native/elyms-bridge/` 及 `rust-bridge/src/` 内胶水代码均属本仓自有，文件头标注 `SPDX-License-Identifier: GPL-3.0-or-later`。
+- **本仓自有手写胶水代码**：本轮手写胶水（`rust-bridge/native/elyms-bridge/src/` 与 `rust-bridge/src/main/kotlin/my/elyms/music/rustbridge/`）及对应 JVM 测试桥接文件（`rust-bridge/src/test/kotlin/my/elyms/music/rustbridge/fake/`）均属本仓自有，文件头标注 `SPDX-License-Identifier: GPL-3.0-or-later`。
 - **传递依赖许可与分发门禁**：
   - 上游 `qm-api-rs` 传递依赖已在 E3 补审（见 `design-draft-2026-12-21/LICENSE-CHECK-qm-api-rs-transitive.md`），226 个上游解析依赖版本均有宽松或宽松数据许可路径（`r-efi` 可选 `MIT`；`AND` 项如 `brotli`/`matchit`/`ring`/`unicode-ident` 及 `CDLA-Permissive-2.0` 的 `webpki-roots` 须保留相应声明）。
   - 胶水 crate 新增直接依赖为 `jni 0.21.1`（`MIT OR Apache-2.0`）与 `zeroize 1`（`Apache-2.0 OR MIT`）。
