@@ -29,6 +29,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - name: Install Android SDK
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       # NDK、Rust 工具链、Cargo.lock 和 APK 原生库校验待 rust-bridge 落地后启用。
@@ -85,6 +87,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - name: Assemble unsigned release
         run: |
           sdkmanager "platforms;android-35" "build-tools;35.0.0"
