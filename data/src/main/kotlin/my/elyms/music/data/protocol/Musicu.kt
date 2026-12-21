@@ -38,8 +38,8 @@ internal object AnonymousPost : Post {
     }
 }
 
-internal inline fun <reified T> Call<T>.body() =
-    wire.encodeToString(Request(Common(ct = 24, cv = 0, format = "json"), this))
+internal inline fun <reified T> Call<T>.body(ct: Int = 24) =
+    wire.encodeToString(Request(Common(ct = ct, cv = 0, format = "json"), this))
 
 internal fun checkCode(op: Operation, layer: Layer, code: Int?) {
     val kind = classify(op, layer, code)

@@ -28,22 +28,79 @@ class MusicuCatalogTest {
         assertEquals(5L, browse.songs(result.items.single()).items.single().id)
     }
 
-    @Test fun searchCategoriesAndDataFailure() = runTest {
-        val keys = listOf("item_song", "singer", "item_album", "item_songlist")
-        val browse = MusicuBrowse(Post {
-            val key = keys[param(it).getValue("search_type").jsonPrimitive.int]
-            answer("""{"code":0,"meta":{"curpage":1,"nextpage":-1,"sum":1},
-                "body":{"$key":[{"id":8,"mid":"abc","title":"$key"}]}}""")
-        })
-        Category.entries.forEachIndexed { index, category ->
-            val result = browse.search("test", category)
-            assertNull(result.next)
-            assertEquals(keys[index], result.items.single().title)
+    @Test fun anonymousSearchUsesMobileProfileAndMapsRealRowShapes() = runTest {
+        // S2 §5: first row projections with replacement IDs and labels, no account or URL fields.
+        data class Sample(val item: CatalogItem, val type: Int, val total: Int, val row: String)
+        val cases = listOf(
+            Sample(CatalogItem(Category.SONG, "101", "track"), 7, 999,
+                """"item_song":[{"id":101,"mid":"s","name":"short","title":"track"}]"""),
+            Sample(CatalogItem(Category.SINGER, "artist-mid", "artist"), 1, 200,
+                """"singer":[{"singerMID":"artist-mid","singerName":"artist"}]"""),
+            Sample(CatalogItem(Category.ALBUM, "album-mid", "album"), 2, 849,
+                """"item_album":[{"id":102,"albummid":"album-mid","name":"album","singer":"artist"}]"""),
+            Sample(CatalogItem(Category.PLAYLIST, "303", "mix"), 3, 300,
+                """"item_songlist":[{"dissid":"303","dissname":"mix"}]""")
+        )
+        for ((expected, type, total, row) in cases) {
+            val browse = MusicuBrowse(Post { body ->
+                val root = wire.parseToJsonElement(body).jsonObject
+                assertEquals(wire.parseToJsonElement("""{"ct":11,"cv":0,"format":"json"}"""), root["comm"])
+                val call = root.getValue("req_0").jsonObject
+                assertEquals("music.search.SearchCgiService", call.getValue("module").jsonPrimitive.content)
+                assertEquals("DoSearchForQQMusicMobile", call.getValue("method").jsonPrimitive.content)
+                val args = param(body)
+                assertEquals(JsonPrimitive(type), args["search_type"])
+                assertEquals(JsonPrimitive("Taylor"), args["query"])
+                assertEquals(JsonPrimitive(1), args["page_num"])
+                assertEquals(JsonPrimitive(10), args["num_per_page"])
+                answer("""{"code":0,"meta":{"curpage":1,"nextpage":2,"sum":$total,"is_filter":0},
+                    "body":{$row}}""")
+            })
+            val result = browse.search("Taylor", expected.category)
+            assertEquals(expected, result.items.single())
+            assertEquals(2, result.next)
+            assertEquals(total, result.total)
         }
-        val error = runCatching {
-            MusicuBrowse(Post { answer("""{"code":2001}""") }).search("test", Category.SONG)
-        }.exceptionOrNull()
-        assertEquals(ResultKind.ObservedUnknown, (error as CatalogFailure).kind)
+    }
+
+    @Test fun singerSearchStopsOnObservedLastPage() = runTest {
+        val browse = MusicuBrowse(Post {
+            assertEquals(JsonPrimitive(2), param(it)["page_num"])
+            answer("""{"code":0,"meta":{"curpage":2,"nextpage":-1,"sum":13,"is_filter":0},
+                "body":{"singer":[{"singerMID":"a","singerName":"one"},
+                    {"singerMID":"b","singerName":"two"},{"singerMID":"c","singerName":"three"}]}}""")
+        })
+        val result = browse.search("周杰伦", Category.SINGER, 2)
+        assertNull(result.next)
+        assertEquals(3, result.items.size)
+        assertEquals(13, result.total)
+    }
+
+    @Test fun searchStopsOnCallOrDataRejection() = runTest {
+        for (reply in listOf(
+            """{"code":0,"req_0":{"code":2001,"data":{"code":0}}}""",
+            answer("""{"code":2001}""")
+        )) {
+            val error = runCatching {
+                MusicuBrowse(Post { reply }).search("test", Category.SONG)
+            }.exceptionOrNull()
+            assertEquals(ResultKind.ObservedUnknown, (error as CatalogFailure).kind)
+        }
+    }
+
+    @Test fun filteredEmptySearchIsNotReportedAsNoMatches() = runTest {
+        fun reply(filter: Int) = answer("""{"code":0,"meta":{"curpage":1,"nextpage":-1,"sum":0,
+            "is_filter":$filter},"body":{"item_song":[]}}""")
+        for (filter in listOf(-2, -9)) {
+            val error = runCatching {
+                MusicuBrowse(Post { reply(filter) }).search("test", Category.SONG)
+            }.exceptionOrNull()
+            assertEquals(ResultKind.ObservedUnknown, (error as CatalogFailure).kind)
+        }
+        val empty = MusicuBrowse(Post { reply(0) }).search("test", Category.SONG)
+        assertTrue(empty.items.isEmpty())
+        assertNull(empty.next)
+        assertEquals(0, empty.total)
     }
 
     @Test fun singerAndAlbumUseActualRows() = runTest {

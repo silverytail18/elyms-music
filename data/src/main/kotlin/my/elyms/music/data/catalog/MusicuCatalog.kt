@@ -37,7 +37,8 @@ internal class MusicuBrowse(private val post: Post) : BrowsePort {
     override suspend fun search(query: String, category: Category, page: Int) = checked {
         require(page > 0 && query.isNotBlank())
         val (type, key) = when (category) {
-            Category.SONG -> 0 to "item_song"
+            // Anonymous type 7 returns song rows and can also match lyrics (S2 §5).
+            Category.SONG -> 7 to "item_song"
             Category.SINGER -> 1 to "singer"
             Category.ALBUM -> 2 to "item_album"
             Category.PLAYLIST -> 3 to "item_songlist"
@@ -51,12 +52,15 @@ internal class MusicuBrowse(private val post: Post) : BrowsePort {
             put("grp", true)
             put("searchid", java.security.SecureRandom().nextLong().ushr(4).toString())
         }
-        val result = post.data(Call("music.search.SearchCgiService", "DoSearchForQQMusicMobile", args).body(),
-            Operation.SEARCH)
+        val call = Call("music.search.SearchCgiService", "DoSearchForQQMusicMobile", args)
+        val result = post.data(call.body(ct = 11), Operation.SEARCH)
         val meta = result.child("meta")
         val next = meta.number("nextpage").takeUnless { it == -1 }
         val total = meta.number("sum")
         val items = result.child("body").rows(key).map { it.item(category) }
+        // Negative is_filter accompanied silent empty pages even with all three codes zero.
+        if (items.isEmpty() && "is_filter" in meta && meta.number("is_filter") < 0)
+            throw CatalogFailure(ResultKind.ObservedUnknown)
         if (meta.number("curpage") != page || total < 0 ||
             next != null && (next <= page || items.isEmpty())) invalid()
         BrowsePage(Snapshot(items), next, total)
