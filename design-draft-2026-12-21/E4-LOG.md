@@ -32,3 +32,7 @@
 - 2026-12-22 04:31 CST VM 再重启一次（/tmp 清空、known_hosts 丢失，已重新建立信任恢复；仓库与韩国机无损）。
 - 2026-12-22 04:36 CST **R2 复核结论：退回（阻断 2 项）**（Codex 未拒复核，意见文件 9f17fbb 已拣入分支）。阻断 1：RustSessionBridge 销毁失败（异常或 -3）被吞、会话可能在原生注册表留存而 Kotlin 已丢 ID——须区分「禁止处理」与「已确认释放」、首次失败以 BridgeError 告知并保留重试清理、成功后才幂等，并补异常/负状态两类首败测试。阻断 2：native-bridge.yml 在公开仓无条件上传含 .so 的 debug APK 制品（7 天），违反决策稿分发门禁——须停上传（构建与包内断言保留）。其余检查（接口隔离/JNI/合成测试密度/工作流断言/许可证与敏感面）均通过；非阻断建议 2 项（文档 165 行限定+Fake 文件 SPDX、BridgeChecks 50ms 休眠改同步信号）。
 - 2026-12-22 04:38 CST 按 R2 要求处理历史制品：已删除全部 4 个 `debug-apk-native-bridge` 制品（17477235117、17473449203、17470706971、17470378409，删除后同名制品为 0）。主 Android 工作流的 debug-apk 制品为 M0 以来既有实践、不含 .so、不在本阻断范围，未动，留待总报告提示。
+- 2026-12-22 04:44 CST **W1e 已派发**（agy gemini-4-neon-high 接续修复为复杂任务，task_13473d0a26ed / ctx_8ec4c17bceb1 / 工作区 e4-agy-bridge-rework，基线 eea02cf）：修 R2 阻断 1（销毁失败语义+两类首败测试）与阻断 2（删 APK 上传步骤），顺手非阻断 2 项。
+- 2026-12-22 04:50 CST **W2b 返工完成并集成**：d27305a 拣入为 50f1c4a（Queue.kt isValid 收紧、QueueEngine 派发保护、QueueStore 对称校验、测试 +92 行、文档同步），push run 50892768744 回读 **verify success**。
+- 2026-12-22 04:56 CST **R1b 已派发**（agy gemini-4-neon-medium 复验，task_ccf01a8db308 / ctx_6c96c0046eda / 工作区 e4-agy-review-queue2，基线 50f1c4a）：逐项核两阻断修复、补测落地与回归面，意见文件 review-e4-queue-recheck-by-agy.md。
+- 2026-12-22 05:10 CST **R1b 复验通过，T11 全关**：意见文件 8413b35 已拣入分支（review-e4-queue-recheck-by-agy.md）——R1 两项阻断彻底修复、建议 #1 边界补测与 #4 对称校验全部落地、回归面干净、run 50892768744 verify success 为据。T11 链条闭环：Codex 实现 → CI → agy 退回 → Codex 返工 → CI → agy 复验通过。
