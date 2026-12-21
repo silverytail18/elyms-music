@@ -1,0 +1,51 @@
+# Android / Gradle
+.gradle/
+build/
+out/
+captures/
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+keystore.properties
+
+# Kotlin / Java
+*.class
+
+# Rust (decryption layer / FFI)
+target/
+Cargo.lock.orig
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Secrets — never commit credentials or account material
+*.env
+.env.*
+!.env.example
+*cookie*
+*musickey*
+*credential*
+*secret*
+*.pem
+*.key
+
+# Audio / decrypted media — never commit music files
+*.mp3
+*.flac
+*.mflac
+*.wav
+*.ogg
+*.aac
+*.mp4
+
+# Local generation metadata
+theme-assets/**/media-generation-*.json
+
+# Logs / temp
+*.log
+tmp/
