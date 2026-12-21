@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -23,6 +23,8 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -46,70 +48,89 @@ import my.elyms.music.domain.CatalogPort
 fun CatalogShellScreen(
     scope: AccountScope,
     catalogPort: CatalogPort,
-    onRefreshRequested: (CatalogTab, AccountScope) -> Unit = { _, _ -> },
+    onRefreshRequested: ((AppTab, AccountScope) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val controller = remember(catalogPort) {
-        CatalogUiController(catalogPort = catalogPort, initialScope = scope)
-    }
-    val uiState by controller.state.collectAsState()
-    val coroutineScope = rememberCoroutineScope()
+    // Isolate controller, collected state, and coroutines strictly by (scope, catalogPort)
+    // so switching account or generation never shows stale data or runs stale click coroutines.
+    key(scope, catalogPort) {
+        val controller = remember(scope, catalogPort) {
+            CatalogUiController(catalogPort = catalogPort, initialScope = scope)
+        }
+        val rawUiState by controller.state.collectAsState()
+        val uiState = resolveScopedCatalogUiState(expectedScope = scope, state = rawUiState)
+        val coroutineScope = rememberCoroutineScope()
 
-    LaunchedEffect(scope) {
-        controller.onScopeChanged(scope)
-        controller.loadPlaylists()
-        controller.loadLiked()
-    }
+        LaunchedEffect(scope, catalogPort) {
+            controller.loadPlaylists()
+            controller.loadLiked()
+        }
 
-    CatalogShellContent(
-        uiState = uiState,
-        onSelectTab = { tab -> controller.selectTab(tab) },
-        onPlaylistClick = { playlistId ->
-            val playlist = controller.findPlaylist(playlistId) ?: return@CatalogShellContent
-            coroutineScope.launch {
-                controller.openPlaylistDetail(playlist)
-            }
-        },
-        onRefresh = {
-            onRefreshRequested(uiState.selectedTab, uiState.activeScope)
-        },
-        onRetry = {
-            coroutineScope.launch {
-                controller.retryCurrentTab()
-            }
-        },
-        modifier = modifier,
-    )
+        val renderedScope = uiState.activeScope
+        CatalogShellContent(
+            uiState = uiState,
+            onSelectTab = { tab -> controller.selectTab(tab) },
+            onSelectMineSection = { section -> controller.selectMineSection(section) },
+            onBackFromDetail = { controller.closePlaylistDetail() },
+            onPlaylistClick = { playlistId ->
+                val playlist = controller.findPlaylist(renderedScope, playlistId)
+                    ?: return@CatalogShellContent
+                coroutineScope.launch {
+                    controller.openPlaylistDetail(
+                        playlist = playlist,
+                        expectedScope = renderedScope,
+                    )
+                }
+            },
+            onRefresh = onRefreshRequested?.let { callback ->
+                { callback(uiState.selectedTab, renderedScope) }
+            },
+            onRetry = {
+                coroutineScope.launch {
+                    controller.retryCurrentTab()
+                }
+            },
+            modifier = modifier,
+        )
+    }
 }
 
 @Composable
 fun CatalogShellContent(
     uiState: CatalogShellUiState,
-    onSelectTab: (CatalogTab) -> Unit,
+    onSelectTab: (AppTab) -> Unit,
+    onSelectMineSection: (MineSection) -> Unit,
+    onBackFromDetail: () -> Unit,
     onPlaylistClick: (Long) -> Unit,
-    onRefresh: () -> Unit,
+    onRefresh: (() -> Unit)?,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isInPlaylistDetail = uiState.selectedTab == AppTab.Mine &&
+        uiState.mineSection == MineSection.PlaylistDetail
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         topBar = {
             CatalogHeader(
-                title = when (uiState.selectedTab) {
-                    CatalogTab.Playlists -> CatalogTab.Playlists.title
-                    CatalogTab.Liked -> CatalogTab.Liked.title
-                    CatalogTab.PlaylistDetail -> uiState.selectedPlaylist?.title ?: CatalogTab.PlaylistDetail.title
+                title = when {
+                    uiState.selectedTab == AppTab.Recommend -> AppTab.Recommend.title
+                    uiState.selectedTab == AppTab.Search -> AppTab.Search.title
+                    isInPlaylistDetail -> uiState.selectedPlaylist?.title ?: MineSection.PlaylistDetail.title
+                    else -> AppTab.Mine.title
                 },
-                subtitle = when (uiState.selectedTab) {
-                    CatalogTab.PlaylistDetail -> uiState.selectedPlaylist?.let { "${it.count} 首曲目" }
-                    else -> null
+                subtitle = if (isInPlaylistDetail) {
+                    uiState.selectedPlaylist?.let { "${it.count} 首曲目" }
+                } else {
+                    null
                 },
-                onRefresh = onRefresh,
+                onBack = if (isInPlaylistDetail) onBackFromDetail else null,
+                onRefresh = if (uiState.selectedTab == AppTab.Mine) onRefresh else null,
             )
         },
         bottomBar = {
             NavigationBar {
-                CatalogTab.entries.forEach { tab ->
+                AppTab.entries.forEach { tab ->
                     NavigationBarItem(
                         selected = uiState.selectedTab == tab,
                         onClick = { onSelectTab(tab) },
@@ -133,30 +154,105 @@ fun CatalogShellContent(
                     .padding(innerPadding),
             ) {
                 when (uiState.selectedTab) {
-                    CatalogTab.Playlists -> CatalogListPane(
-                        state = uiState.playlistsState,
-                        isRefreshing = uiState.isRefreshing,
-                        onRefresh = onRefresh,
-                        onRetry = onRetry,
-                        onItemClick = onPlaylistClick,
+                    AppTab.Recommend -> PlaceholderTabPane(
+                        title = AppTab.Recommend.title,
+                        description = "推荐页占位，后续版本接入",
                     )
 
-                    CatalogTab.Liked -> CatalogListPane(
-                        state = uiState.likedState,
-                        isRefreshing = uiState.isRefreshing,
-                        onRefresh = onRefresh,
-                        onRetry = onRetry,
-                        onItemClick = null,
+                    AppTab.Search -> PlaceholderTabPane(
+                        title = AppTab.Search.title,
+                        description = "搜索页占位，后续版本接入",
                     )
 
-                    CatalogTab.PlaylistDetail -> CatalogListPane(
-                        state = uiState.playlistDetailState,
-                        isRefreshing = uiState.isRefreshing,
+                    AppTab.Mine -> MineCatalogPane(
+                        uiState = uiState,
+                        onSelectMineSection = onSelectMineSection,
+                        onPlaylistClick = onPlaylistClick,
                         onRefresh = onRefresh,
                         onRetry = onRetry,
-                        onItemClick = null,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaceholderTabPane(
+    title: String,
+    description: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MineCatalogPane(
+    uiState: CatalogShellUiState,
+    onSelectMineSection: (MineSection) -> Unit,
+    onPlaylistClick: (Long) -> Unit,
+    onRefresh: (() -> Unit)?,
+    onRetry: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (uiState.mineSection != MineSection.PlaylistDetail) {
+            val primarySections = listOf(MineSection.Playlists, MineSection.Liked)
+            val selectedIndex = primarySections.indexOf(uiState.mineSection).coerceAtLeast(0)
+            TabRow(selectedTabIndex = selectedIndex) {
+                primarySections.forEach { section ->
+                    Tab(
+                        selected = uiState.mineSection == section,
+                        onClick = { onSelectMineSection(section) },
+                        text = { Text(text = section.title) },
+                    )
+                }
+            }
+        }
+
+        Box(modifier = Modifier.weight(1f)) {
+            when (uiState.mineSection) {
+                MineSection.Playlists -> CatalogListPane(
+                    state = uiState.playlistsState,
+                    isRefreshing = uiState.isRefreshing,
+                    onRefresh = onRefresh,
+                    onRetry = onRetry,
+                    onItemClick = onPlaylistClick,
+                )
+
+                MineSection.Liked -> CatalogListPane(
+                    state = uiState.likedState,
+                    isRefreshing = uiState.isRefreshing,
+                    onRefresh = onRefresh,
+                    onRetry = onRetry,
+                    onItemClick = null,
+                )
+
+                MineSection.PlaylistDetail -> CatalogListPane(
+                    state = uiState.playlistDetailState,
+                    isRefreshing = uiState.isRefreshing,
+                    onRefresh = onRefresh,
+                    onRetry = onRetry,
+                    onItemClick = null,
+                )
             }
         }
     }
@@ -166,7 +262,8 @@ fun CatalogShellContent(
 private fun CatalogHeader(
     title: String,
     subtitle: String?,
-    onRefresh: () -> Unit,
+    onBack: (() -> Unit)?,
+    onRefresh: (() -> Unit)?,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -180,6 +277,12 @@ private fun CatalogHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
+                if (onBack != null) {
+                    TextButton(onClick = onBack) {
+                        Text(text = "返回")
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = title,
@@ -197,8 +300,10 @@ private fun CatalogHeader(
                         )
                     }
                 }
-                TextButton(onClick = onRefresh) {
-                    Text(text = "刷新")
+                if (onRefresh != null) {
+                    TextButton(onClick = onRefresh) {
+                        Text(text = "刷新")
+                    }
                 }
             }
             HorizontalDivider()
@@ -211,16 +316,12 @@ private fun CatalogHeader(
 fun CatalogListPane(
     state: CatalogListUiState<CatalogRowItem>,
     isRefreshing: Boolean,
-    onRefresh: () -> Unit,
+    onRefresh: (() -> Unit)?,
     onRetry: () -> Unit,
     onItemClick: ((Long) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    PullToRefreshBox(
-        isRefreshing = isRefreshing,
-        onRefresh = onRefresh,
-        modifier = modifier.fillMaxSize(),
-    ) {
+    val content: @Composable () -> Unit = {
         when (state) {
             is CatalogListUiState.Loading -> {
                 Box(
@@ -281,10 +382,12 @@ fun CatalogListPane(
 
             is CatalogListUiState.Content -> {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(
+                    itemsIndexed(
                         items = state.items,
-                        key = { item -> "${state.scope.accountKey}:${state.scope.generation}:${item.id}" },
-                    ) { item ->
+                        key = { index, item ->
+                            item.itemKey.ifEmpty { catalogRowKey(state.scope, index, item.id) }
+                        },
+                    ) { _, item ->
                         CatalogRow(
                             item = item,
                             onClick = onItemClick?.let { click -> { click(item.id) } },
@@ -296,6 +399,20 @@ fun CatalogListPane(
                     }
                 }
             }
+        }
+    }
+
+    if (onRefresh != null) {
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
+            modifier = modifier.fillMaxSize(),
+        ) {
+            content()
+        }
+    } else {
+        Box(modifier = modifier.fillMaxSize()) {
+            content()
         }
     }
 }

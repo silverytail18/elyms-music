@@ -5,7 +5,19 @@ import my.elyms.music.domain.Library
 import my.elyms.music.domain.Playlist
 import my.elyms.music.domain.Track
 
-enum class CatalogTab(val title: String) {
+/**
+ * Top-level bottom navigation tabs per DECISION.md: 推荐 / 搜索 / 我的.
+ */
+enum class AppTab(val title: String) {
+    Recommend("推荐"),
+    Search("搜索"),
+    Mine("我的"),
+}
+
+/**
+ * Private library sub-sections hosted under [AppTab.Mine].
+ */
+enum class MineSection(val title: String) {
     Playlists("歌单"),
     Liked("我喜欢"),
     PlaylistDetail("歌单详情"),
@@ -20,10 +32,18 @@ enum class ListFooterState(val label: String) {
     LoadingMore("加载中…"),
 }
 
+/**
+ * Builds a per-occurrence unique list key scoped by account, generation, position, and item ID
+ * so duplicate tracks (e.g. [3, 4, 3]) preserve original order without LazyColumn key collisions.
+ */
+fun catalogRowKey(scope: AccountScope, index: Int, id: Long): String =
+    "${scope.accountKey}:${scope.generation}:$index:$id"
+
 data class CatalogRowItem(
     val id: Long,
     val title: String,
     val countLabel: String,
+    val itemKey: String = "",
 )
 
 sealed interface CatalogListUiState<out T> {
@@ -53,7 +73,8 @@ sealed interface CatalogListUiState<out T> {
 
 data class CatalogShellUiState(
     val activeScope: AccountScope,
-    val selectedTab: CatalogTab = CatalogTab.Playlists,
+    val selectedTab: AppTab = AppTab.Mine,
+    val mineSection: MineSection = MineSection.Playlists,
     val selectedPlaylist: Playlist? = null,
     val playlistsState: CatalogListUiState<CatalogRowItem> = CatalogListUiState.Loading(activeScope),
     val likedState: CatalogListUiState<CatalogRowItem> = CatalogListUiState.Loading(activeScope),
@@ -63,6 +84,38 @@ data class CatalogShellUiState(
     ),
     val isRefreshing: Boolean = false,
 )
+
+/**
+ * Synchronously shields the rendered UI state on the first frame of a scope/generation switch
+ * so stale titles, rows, or refresh parameters from a previous [AccountScope] are never rendered.
+ */
+fun resolveScopedCatalogUiState(
+    expectedScope: AccountScope,
+    state: CatalogShellUiState,
+): CatalogShellUiState {
+    val allMatch = state.activeScope == expectedScope &&
+        state.playlistsState.scope == expectedScope &&
+        state.likedState.scope == expectedScope &&
+        state.playlistDetailState.scope == expectedScope
+    if (allMatch) return state
+    return CatalogShellUiState(
+        activeScope = expectedScope,
+        selectedTab = state.selectedTab,
+        mineSection = if (state.mineSection == MineSection.PlaylistDetail) {
+            MineSection.Playlists
+        } else {
+            state.mineSection
+        },
+        selectedPlaylist = null,
+        playlistsState = CatalogListUiState.Loading(expectedScope),
+        likedState = CatalogListUiState.Loading(expectedScope),
+        playlistDetailState = CatalogListUiState.Empty(
+            scope = expectedScope,
+            message = "请先在「歌单」中选择一个歌单",
+        ),
+        isRefreshing = false,
+    )
+}
 
 /**
  * Pure mapper for [Library]<[Playlist]> enforcing [expectedScope] isolation.
@@ -88,11 +141,12 @@ fun mapPlaylistLibraryState(
     return CatalogListUiState.Content(
         scope = library.scope,
         capturedAtMs = library.capturedAtMs,
-        items = library.items.map { playlist ->
+        items = library.items.mapIndexed { index, playlist ->
             CatalogRowItem(
                 id = playlist.id,
                 title = playlist.title,
                 countLabel = "${playlist.count} 首",
+                itemKey = catalogRowKey(library.scope, index, playlist.id),
             )
         },
         footerState = footerState,
@@ -101,6 +155,7 @@ fun mapPlaylistLibraryState(
 
 /**
  * Pure mapper for [Library]<[Track]> enforcing [expectedScope] isolation.
+ * Preserves original track order and duplicate entries, assigning a unique per-occurrence key.
  * Snapshots from any other [AccountScope] are discarded so generations never mix.
  */
 fun mapTrackLibraryState(
@@ -129,6 +184,7 @@ fun mapTrackLibraryState(
                 id = track.id,
                 title = track.title,
                 countLabel = "第 ${index + 1} 首",
+                itemKey = catalogRowKey(library.scope, index, track.id),
             )
         },
         footerState = footerState,

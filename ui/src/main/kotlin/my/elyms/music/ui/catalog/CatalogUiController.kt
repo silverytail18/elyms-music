@@ -10,25 +10,43 @@ import my.elyms.music.domain.CatalogPort
 import my.elyms.music.domain.Playlist
 
 /**
- * Pure Kotlin presentation controller for the three-tab catalog shell.
- * Strictly enforces [AccountScope] generation isolation: scope changes immediately discard
- * previous generation data, and stale snapshots from an outdated scope are rejected.
+ * Pure Kotlin presentation controller for the catalog shell.
+ *
+ * Isolation guarantees:
+ * - [AccountScope] changes immediately discard previous generation data and invalidate in-flight requests.
+ * - Playlist detail writes bind both current selection (`selectedPlaylist.id`) and a monotonic request sequence,
+ *   preventing out-of-order responses or late errors from overwriting a newer playlist selection.
+ * - Exceptions are mapped to fixed safe user-facing copy and never echo raw exception messages to UI.
  */
 class CatalogUiController(
     private val catalogPort: CatalogPort,
     initialScope: AccountScope,
+    initialTab: AppTab = AppTab.Mine,
 ) {
-    private val _state = MutableStateFlow(CatalogShellUiState(activeScope = initialScope))
+    private val _state = MutableStateFlow(
+        CatalogShellUiState(
+            activeScope = initialScope,
+            selectedTab = initialTab,
+        ),
+    )
     val state: StateFlow<CatalogShellUiState> = _state.asStateFlow()
 
     private val cachedPlaylistsById = mutableMapOf<Long, Playlist>()
+    private var detailRequestSeq: Long = 0L
+    private var activeDetailRequestSeq: Long = 0L
 
     fun onScopeChanged(newScope: AccountScope) {
         if (_state.value.activeScope == newScope) return
         cachedPlaylistsById.clear()
+        activeDetailRequestSeq = ++detailRequestSeq
         _state.value = CatalogShellUiState(
             activeScope = newScope,
             selectedTab = _state.value.selectedTab,
+            mineSection = if (_state.value.mineSection == MineSection.PlaylistDetail) {
+                MineSection.Playlists
+            } else {
+                _state.value.mineSection
+            },
             selectedPlaylist = null,
             playlistsState = CatalogListUiState.Loading(newScope),
             likedState = CatalogListUiState.Loading(newScope),
@@ -40,11 +58,41 @@ class CatalogUiController(
         )
     }
 
-    fun selectTab(tab: CatalogTab) {
+    fun selectTab(tab: AppTab) {
         _state.update { it.copy(selectedTab = tab) }
     }
 
-    fun findPlaylist(playlistId: Long): Playlist? = cachedPlaylistsById[playlistId]
+    fun selectMineSection(section: MineSection) {
+        _state.update {
+            it.copy(
+                selectedTab = AppTab.Mine,
+                mineSection = section,
+            )
+        }
+    }
+
+    fun closePlaylistDetail() {
+        activeDetailRequestSeq = ++detailRequestSeq
+        _state.update {
+            it.copy(
+                selectedTab = AppTab.Mine,
+                mineSection = MineSection.Playlists,
+                selectedPlaylist = null,
+                playlistDetailState = CatalogListUiState.Empty(
+                    scope = it.activeScope,
+                    message = "请先在「歌单」中选择一个歌单",
+                ),
+            )
+        }
+    }
+
+    fun findPlaylist(playlistId: Long): Playlist? =
+        findPlaylist(_state.value.activeScope, playlistId)
+
+    fun findPlaylist(expectedScope: AccountScope, playlistId: Long): Playlist? {
+        if (_state.value.activeScope != expectedScope) return null
+        return cachedPlaylistsById[playlistId]
+    }
 
     suspend fun loadPlaylists(
         footerState: ListFooterState = ListFooterState.AllLoaded,
@@ -72,12 +120,13 @@ class CatalogUiController(
             }
         } catch (ce: CancellationException) {
             throw ce
-        } catch (t: Throwable) {
+        } catch (_: Throwable) {
             if (_state.value.activeScope != targetScope) return
-            val message = t.message?.takeIf { it.isNotBlank() } ?: "歌单加载失败，请重试"
             _state.update {
                 if (it.activeScope != targetScope) it
-                else it.copy(playlistsState = CatalogListUiState.Error(targetScope, message))
+                else it.copy(
+                    playlistsState = CatalogListUiState.Error(targetScope, SAFE_PLAYLISTS_ERROR_MESSAGE),
+                )
             }
         }
     }
@@ -107,58 +156,81 @@ class CatalogUiController(
             }
         } catch (ce: CancellationException) {
             throw ce
-        } catch (t: Throwable) {
+        } catch (_: Throwable) {
             if (_state.value.activeScope != targetScope) return
-            val message = t.message?.takeIf { it.isNotBlank() } ?: "我喜欢列表加载失败，请重试"
             _state.update {
                 if (it.activeScope != targetScope) it
-                else it.copy(likedState = CatalogListUiState.Error(targetScope, message))
+                else it.copy(
+                    likedState = CatalogListUiState.Error(targetScope, SAFE_LIKED_ERROR_MESSAGE),
+                )
             }
         }
     }
 
     suspend fun openPlaylistDetail(
         playlist: Playlist,
+        expectedScope: AccountScope = _state.value.activeScope,
         footerState: ListFooterState = ListFooterState.AllLoaded,
     ) {
-        val targetScope = _state.value.activeScope
+        if (_state.value.activeScope != expectedScope) return
+        val requestSeq = ++detailRequestSeq
+        activeDetailRequestSeq = requestSeq
         _state.update {
-            if (it.activeScope != targetScope) it
+            if (it.activeScope != expectedScope) it
             else it.copy(
-                selectedTab = CatalogTab.PlaylistDetail,
+                selectedTab = AppTab.Mine,
+                mineSection = MineSection.PlaylistDetail,
                 selectedPlaylist = playlist,
-                playlistDetailState = CatalogListUiState.Loading(targetScope),
+                playlistDetailState = CatalogListUiState.Loading(expectedScope),
             )
         }
-        loadSelectedPlaylistTracks(targetScope, playlist.id, footerState)
+        loadSelectedPlaylistTracks(expectedScope, playlist.id, requestSeq, footerState)
     }
 
     suspend fun retryCurrentTab(
         footerState: ListFooterState = ListFooterState.AllLoaded,
     ) {
         val snapshot = _state.value
-        when (snapshot.selectedTab) {
-            CatalogTab.Playlists -> loadPlaylists(footerState)
-            CatalogTab.Liked -> loadLiked(footerState)
-            CatalogTab.PlaylistDetail -> {
+        if (snapshot.selectedTab != AppTab.Mine) return
+        when (snapshot.mineSection) {
+            MineSection.Playlists -> loadPlaylists(footerState)
+            MineSection.Liked -> loadLiked(footerState)
+            MineSection.PlaylistDetail -> {
                 val selected = snapshot.selectedPlaylist ?: return
-                loadSelectedPlaylistTracks(snapshot.activeScope, selected.id, footerState)
+                val requestSeq = ++detailRequestSeq
+                activeDetailRequestSeq = requestSeq
+                loadSelectedPlaylistTracks(snapshot.activeScope, selected.id, requestSeq, footerState)
             }
         }
+    }
+
+    private fun isCurrentDetailRequest(
+        state: CatalogShellUiState,
+        targetScope: AccountScope,
+        playlistId: Long,
+        requestSeq: Long,
+    ): Boolean {
+        return state.activeScope == targetScope &&
+            state.selectedPlaylist?.id == playlistId &&
+            activeDetailRequestSeq == requestSeq
     }
 
     private suspend fun loadSelectedPlaylistTracks(
         targetScope: AccountScope,
         playlistId: Long,
+        requestSeq: Long,
         footerState: ListFooterState,
     ) {
+        if (!isCurrentDetailRequest(_state.value, targetScope, playlistId, requestSeq)) return
         _state.update {
-            if (it.activeScope != targetScope) it
+            if (!isCurrentDetailRequest(it, targetScope, playlistId, requestSeq)) it
             else it.copy(playlistDetailState = CatalogListUiState.Loading(targetScope))
         }
         try {
             val library = catalogPort.tracks(targetScope, playlistId)
-            if (_state.value.activeScope != targetScope || library.scope != targetScope) {
+            if (library.scope != targetScope ||
+                !isCurrentDetailRequest(_state.value, targetScope, playlistId, requestSeq)
+            ) {
                 return
             }
             val mapped = mapTrackLibraryState(
@@ -168,18 +240,25 @@ class CatalogUiController(
                 footerState = footerState,
             )
             _state.update {
-                if (it.activeScope != targetScope) it
+                if (!isCurrentDetailRequest(it, targetScope, playlistId, requestSeq)) it
                 else it.copy(playlistDetailState = mapped)
             }
         } catch (ce: CancellationException) {
             throw ce
-        } catch (t: Throwable) {
-            if (_state.value.activeScope != targetScope) return
-            val message = t.message?.takeIf { it.isNotBlank() } ?: "歌单曲目加载失败，请重试"
+        } catch (_: Throwable) {
+            if (!isCurrentDetailRequest(_state.value, targetScope, playlistId, requestSeq)) return
             _state.update {
-                if (it.activeScope != targetScope) it
-                else it.copy(playlistDetailState = CatalogListUiState.Error(targetScope, message))
+                if (!isCurrentDetailRequest(it, targetScope, playlistId, requestSeq)) it
+                else it.copy(
+                    playlistDetailState = CatalogListUiState.Error(targetScope, SAFE_DETAIL_ERROR_MESSAGE),
+                )
             }
         }
+    }
+
+    companion object {
+        const val SAFE_PLAYLISTS_ERROR_MESSAGE = "歌单加载失败，请重试"
+        const val SAFE_LIKED_ERROR_MESSAGE = "我喜欢列表加载失败，请重试"
+        const val SAFE_DETAIL_ERROR_MESSAGE = "歌单曲目加载失败，请重试"
     }
 }
