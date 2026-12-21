@@ -30,7 +30,7 @@
 - 后续构建统一走 **GitHub Actions**（与 elyms-reader 同一口径）：不在助手 VM / 服务器上跑 Gradle 构建，真机验收在银拾本地。
 - 计划口径：推送/ PR 跑单元测试 + assembleDebug；签名密钥只放仓库 Secrets、由 Actions 重签；打 `v*.*.*` tag 才发 Release。
 - 注意时序：当前尚无 Android 工程，Actions 工作流文件在工程初始化时随脚手架一并落地；现在先写工作流只会因缺 Gradle 工程而每次推送报红，不提前添加。
-- 签名已备（2026-12-21）：Elyms Music 专用 release keystore（PKCS12，别名 `elyms-music`，证书 SHA-256 指纹 `30:46:A8:64:A7:21:46:6B:5A:51:78:90:F3:7A:D8:F8:B2:85:08:3F:4A:E1:20:4B:55:82:C6:7D:70:56:9E:7B`，有效期至 2056-12-13）已传本仓库 Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。原件与密码备份在仓库外 `~/workspace/elyms-music-signing/`（600 权限，绝不进仓库）；丢了将无法覆盖升级，须另存离线/密码管理器一份。
+- 签名已备（2026-12-21）：Elyms Music 专用 release keystore（PKCS12，别名 `elyms-music`，证书 SHA-256 指纹 `30:46:A8:64:A7:21:46:6B:5A:51:78:90:F3:7A:D8:F8:B2:85:08:3F:4A:E1:20:4B:55:82:C6:7D:70:56:9E:7B`，有效期至 2056-12-13）已传本仓库 Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。原件与密码备份在仓库外 `~/workspace/elyms-music-signing/`（600 权限，绝不进仓库），并已于 2026-12-21 按银拾要求备份一份到韩国服务器 `/root/.elyms-signing/elyms-music/`（700/600 权限，SHA-256 与本地原件核对一致）；丢了将无法覆盖升级。
 
 ## 已定事项（沿用草稿结论）
 
