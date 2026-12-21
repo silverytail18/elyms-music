@@ -1,7 +1,7 @@
 # E3 专项研究：WebView OAuth 兼容 / `wtloginmqq://` 外跳 / 歌词 `crypt=1`
 
 - **文档性质**：研究与修订提案（不修改任何既有代码与已冻结契约；待 Codex 复核与协调者终审后按建议阶段另行落地）。
-- **任务来源**：S1 签收证据包（`design-draft-2026-12-21/S1-EVIDENCE-DRAFT.md`）§6 未验项第 2 条，经银拾授权联网与只读参考仓检索求解；本版依据 R3 复核意见（`design-draft-2026-12-21/review-e3-research-by-codex.md`）完成修订。
+- **任务来源**：S1 签收证据包（`design-draft-2026-12-21/S1-EVIDENCE-DRAFT.md`）§6 未验项第 2 条，经银拾授权联网与只读参考仓检索求解；本版依次依据 R3 复核意见（`design-draft-2026-12-21/review-e3-research-by-codex.md`）与 R3b 复验意见（`design-draft-2026-12-21/review-e3-research-rereview-by-codex.md`）完成修订。
 - **日期**：2026-12-21
 - **主责 / 复核**：agy（主责） / Codex（复核）
 - **基线说明**：本分支研究起点为 `impl/e3-source`（`46acced`）；涉及清单权限等仓内现状时，已同步核对 `impl/e3-source` 当前集成态（`210f924`，含 T07/T09 落地提交 `2bc9841`）。
@@ -35,7 +35,7 @@
 
 1. `WebViewRestrictionSpec`（`Navigation.kt:6-14`）在 `init` 中硬断言 `require(!javascript)`，并强制 `javaScriptEnabled = false`、`domStorageEnabled = false`（`LoginWebView.kt:21,24`）。
 2. `LoginClient.shouldOverrideUrlLoading`（`LoginWebView.kt:36-41`）对非主帧或非 `GET` 请求直接返回 `true`（不调用 `intercept`）；仅对主帧 `GET` 请求检查 `allowedPage(target)`（6 个固定路径），未命中时调用 `intercept(view.url, target)` 并返回 `true`。
-3. `LoginClient.shouldInterceptRequest`（`LoginWebView.kt:44-47`）仅放行 `method == "GET"` 且精确命中 `pages` 6 个路径的请求，其余请求一律返回空 `text/plain` 响应——这意味着所有 CSS/JS/图片/字体/验证码子资源，以及 OAuth 授权确认或账密登录的 `POST` 请求都会被拦截为空。
+3. `LoginClient.shouldInterceptRequest`（`LoginWebView.kt:44-47`）仅放行 `method == "GET"` 且精确命中 `pages` 6 个路径的请求，其余**实际进入该拦截器且未命中放行条件的请求**一律返回空 `text/plain` 响应——这意味着经由网络发出、进入 `shouldInterceptRequest` 的 CSS/JS/图片/字体/验证码子资源，以及 OAuth 授权确认或账密登录的 `POST` 首跳请求都会被拦截为空。
 4. `pages`（`Navigation.kt:16-20`）仅收录 6 个路径，未覆盖移动端 ptlogin 常见跳转域（如 `ui.ptlogin2.qq.com`、`connect.qq.com`、`open.mobile.qq.com`、`qm.qq.com`）。
 5. `LoginActivity.onDestroy`（`LoginActivity.kt:22-28`）只做了 `stopLoading -> removeView -> destroy`，尚未清理登录过程中产生的 `CookieManager` Cookie、`WebStorage`（DOM Storage）及缓存；且 `LoginActivity.kt:14-20` 当前仅构造无起始 URL、无会话与联网网关、回调为空的 `newLoginPlaceholder`（见 §4 实登闭环前置清单）。
 
@@ -80,7 +80,7 @@
 - **【来源明示】** Android [`WebViewClient`](https://developer.android.com/reference/android/webkit/WebViewClient) 官方文档关于拦截边界的硬约束：
   1. `shouldOverrideUrlLoading` **不接收 `POST` 请求**，也**不接收应用主动调用 `WebView.loadUrl()` 发起的导航**；
   2. `shouldInterceptRequest` **仅接收网络请求的首跳**（HTTP 3xx 重定向的后续跳不会再次回调），且不覆盖 `blob:`、`javascript:` 等非网络子资源；
-  3. `onPageStarted` 仅在响应到达准备渲染阶段触发，**不能保证在请求数据发送前拦截**。
+  3. `onPageStarted` 仅在主帧开始加载时通知，**既不能保证在请求数据发送前拦截，也未承诺响应已到达或每一个重定向目标都必然获通知**；且 `WebView.stopLoading()` 只停止当前正在进行的加载，不能作为平台层必然阻止展示的硬保证。
 
 ### 1.3 结论与受控开启方案（T04 规格修订提案）
 
@@ -88,29 +88,43 @@
 
 #### (1) 方法限制与导航/请求拦截执行点（本项目提案）
 
-因 Android `WebViewClient` API 存在上述硬边界，**禁止将无法由 API 保证的限制表述为硬保证**。提案将拦截拆分为四个明确执行点，并显式标出剩余风险：
+因 Android `WebViewClient` API 存在上述硬边界，**禁止将无法由 API 保证的限制表述为硬保证**。提案将拦截拆分为四个明确执行点，并引入**「待加载目标（`pendingMainFrameTarget`）」与「已确认页面（`confirmedMainFramePage` + 单调 `pageToken`）」分离状态模型**，显式标出剩余风险：
+
+- **页面来源状态机约束（贯穿执行点 A–D 与 §2.3 外跳）**：
+  - `pendingMainFrameTarget` 仅记录已通过白名单校验、待加载的主帧目标，**不得作为回调消费或外跳拉起的合法页面来源**；
+  - `confirmedMainFramePage` 仅在主帧白名单页面**实际进入并确认加载完成**（`onPageFinished` 且实际顶层 `view.url` 命中 9 域精确 HTTPS 白名单、期间无加载失败或失配）时建立，同时分配新 `pageToken`；
+  - **即时作废规则**：一旦发生**页面变化**（新主帧导航开始或目标变更）、**加载失败**（`onReceivedError` / `onReceivedHttpError` / `onReceivedSslError` / 渲染进程异常）或**白名单失配**（执行点 D 收到非白名单 `url`），**立即清空 `confirmedMainFramePage`（置为来源不明）、作废旧页面来源，并立即关闭/取消任何在途外跳确认弹窗**；
+  - **来源不明一律拒绝**：只要 `confirmedMainFramePage` 为空、未知或与当前实际顶层页（`view.url`）不一致，**拒绝消费任何回调，也拒绝弹出或执行任何外跳拉起**。
 
 1. **执行点 A — 初始 `loadUrl` 校验（应用层前置门控）**：
    - 原因：`loadUrl()` 不触发 `shouldOverrideUrlLoading`。
-   - 规则：仅允许在 `LoginMachine.state == AwaitingCallback` 且目标 URL 命中 9 域精确 HTTPS 白名单（`https`、默认端口、无 userinfo、无非法路径、长度 ≤ 8 KiB）时调用 `loadUrl()`；通过校验后将其登记为首个 `lastValidatedMainFrameUrl`。
+   - 规则：仅允许在 `LoginMachine.state == AwaitingCallback` 且目标 URL 命中 9 域精确 HTTPS 白名单（`https`、默认端口、无 userinfo、无非法路径、长度 ≤ 8 KiB）时调用 `loadUrl()`；通过校验后**仅先清空旧 `confirmedMainFramePage` 并写入 `pendingMainFrameTarget`**，不得在加载确认前将其视为已确认来源。
 2. **执行点 B — `shouldOverrideUrlLoading`（主帧 GET 导航、回调消费与子帧隔离）**：
    - 原因：接收用户/脚本触发的 `GET` 导航与自定义 scheme；**不接收 `POST`**。
    - 规则（严格顺序）：
-     1. **回调候选识别（严禁前缀放行）**：凡 `host == "y.qq.com"` 且 `rawPath == "/portal/wx_redirect.html"` 的请求，全部视为回调候选。**仅当 `request.isForMainFrame == true` 且完整通过本仓 `Navigation.kt:36-49` 的精确路径 + 唯一参数集（`login_type=1`、`surl=https://y.qq.com/`、`state`、`code`）+ `state` 校验时**，使用 `lastValidatedMainFrameUrl` 作为 `source` 交由 `LoginMachine.callback` 消费并阻断加载；**任何校验失败、重复参数或来自子帧的回调候选一律直接拦下（返回 `true`），严禁放行进入普通页面**。
-     2. **受控外跳识别**：仅匹配单条 `wtloginmqq://ptlogin/qlogin` 规则（允许 `isForMainFrame == false`，完整校验与用户确认见 §2.3）。
+     1. **回调候选识别（严禁前缀放行）**：凡 `host == "y.qq.com"` 且 `rawPath == "/portal/wx_redirect.html"` 的请求，全部视为回调候选。**仅当 `request.isForMainFrame == true`、`confirmedMainFramePage` 非空且与当前实际顶层页（`view.url`）一致并命中 9 域白名单，且完整通过本仓 `Navigation.kt:36-49` 的精确路径 + 唯一参数集（`login_type=1`、`surl=https://y.qq.com/`、`state`、`code`）+ `state` 校验时**，才以 `confirmedMainFramePage` 作为 `source` 交由 `LoginMachine.callback` 消费并阻断加载；**任何来源不明、校验失败、重复参数或来自子帧的回调候选一律直接拦下（返回 `true`），严禁放行进入普通页面或消费回调**。
+     2. **受控外跳识别**：仅匹配单条 `wtloginmqq://ptlogin/qlogin` 规则（允许 `isForMainFrame == false`，但来源不明时直接拒绝；完整校验与用户确认见 §2.3）。
      3. **禁止子帧走通用 HTTPS 放行**：除上一步受控外跳外，对 `request.isForMainFrame == false` 的导航**一律不走通用 HTTPS 放行**（阻断非预期子帧顶层/导航逃逸；若 K80 真机实证腾讯 OAuth 存在必须通过子帧导航的特定场景，再按精确域单独评估，默认严格拦截）。
-     4. **主帧白名单放行**：对 `request.isForMainFrame == true` 且 `method == "GET"`，仅放行命中 9 域精确 HTTPS 白名单的 URL，放行前更新 `lastValidatedMainFrameUrl`；其余一律阻断。
-3. **执行点 C — `shouldInterceptRequest`（主帧与子资源分叉 + 方法限制，本项目提案）**：
+     4. **主帧白名单放行**：对 `request.isForMainFrame == true` 且 `method == "GET"`，仅放行命中 9 域精确 HTTPS 白名单的 URL，放行前**仅更新 `pendingMainFrameTarget` 并作废旧 `confirmedMainFramePage` 及在途外跳弹窗**（不提前确认来源）；其余一律阻断。
+3. **执行点 C — `shouldInterceptRequest`（优先拒回调 + 主帧/非主帧分叉 + 方法限制，本项目提案）**：
    - 原因：弥补 `shouldOverrideUrlLoading` 不接收 `POST` 的缺口（仅限首跳）。
-   - 分支规则：
-     - **主帧分支（`request.isForMainFrame == true`）**：仅放行 `method in setOf("GET", "POST")` 且 URL 命中 **9 域精确 HTTPS 白名单** 的请求；若命中回调路径或非白名单域或非 `GET`/`POST` 方法，直接返回空 `WebResourceResponse`（**阻止首跳请求发往网络**）。
-     - **子资源分支（`request.isForMainFrame == false`）**：仅放行 `scheme == "https"`、无 userinfo、URL 长度 ≤ 8 KiB 且 `method in setOf("GET", "POST", "HEAD", "OPTIONS")` 的子资源请求（保障 CDN 样式、脚本与验证码拉取，避免脆弱的 CDN 域名硬编码）；拦截一切 `http:`、`file:`、`content:` 等非 `https` 外部资源（返空响应）。注：`blob:`、`javascript:`、`data:` 等非网络资源不必然经过 `shouldInterceptRequest`，需依赖 `MIXED_CONTENT_NEVER_ALLOW`、禁文件/内容访问与零 JS 桥共同缓解。
-4. **执行点 D — `onPageStarted` 兜底与重定向剩余风险（降为「风险判断 + 验收用例」）**：
-   - **剩余风险**：`shouldInterceptRequest` 只看首跳，若白名单域名返回 `307`/`308`（保留方法）等跨域重定向指向非白名单域，Android WebView API **无法在数据发送前做网络层阻断**。
-   - **兜底行为与来源语义**：`onPageStarted(view, url, ...)` 触发时，`url` 与 `view.url` 往往已是目标 URL，**绝不能把目标 URL 当作 `source` 传给 `LoginMachine.callback`**。`onPageStarted` 仅做白名单复核：若 `url` 不在 9 域精确 HTTPS 白名单内，立即调用 `view.stopLoading()` **停止展示**（不渲染、不消费回调）；若在白名单内，则更新 `lastValidatedMainFrameUrl = url`。
-   - **必须纳入验收的两类用例（区分「阻止发送」与「停止展示」）**：
+   - 分支规则（严格顺序）：
+     1. **先行拒绝回调候选（不分主帧/非主帧）**：无论 `request.isForMainFrame` 为 `true` 或 `false`，凡命中回调候选路径（`host == "y.qq.com"` 且 `rawPath == "/portal/wx_redirect.html"`）的请求**一律优先拒绝**（直接返回空 `WebResourceResponse`），严禁主帧或任何子帧通过 `shouldInterceptRequest` 将回调请求发往网络。
+     2. **主帧分支（`request.isForMainFrame == true`）**：仅放行 `method in setOf("GET", "POST")` 且 URL 命中 **9 域精确 HTTPS 白名单** 的请求；其余非白名单域或非 `GET`/`POST` 方法直接返回空 `WebResourceResponse`（**阻止首跳请求发往网络**）。
+     3. **非主帧分支（`request.isForMainFrame == false`）**：在优先拒绝回调候选之后，仅放行 `scheme == "https"`、无 userinfo、URL 长度 ≤ 8 KiB 且 `method in setOf("GET", "POST", "HEAD", "OPTIONS")` 的非主帧请求（保障 CDN 样式、脚本与验证码拉取，避免脆弱的 CDN 域名硬编码）；拦截一切 `http:`、`file:`、`content:` 等非 `https` 外部资源（返空响应）。
+   - **子帧识别限制与剩余风险**：Android `WebResourceRequest.isForMainFrame()` 对 `<iframe>` 子帧请求与普通页面子资源均可返回 `false`，API 层面**无法可靠辨别 iframe 子帧导航/表单 `POST` 与普通 HTTPS 子资源请求**。因此，执行点 C 在放行非主帧 HTTPS 请求时，**无法在网络层阻止页面内 iframe 向非白名单 HTTPS 域发起非回调 `POST`**（而 `shouldOverrideUrlLoading` 不接收 `POST`）；`blob:`、`javascript:`、`data:` 等非网络资源亦不必然经过 `shouldInterceptRequest`。上述均属平台 API 限制下的剩余风险，需配合主帧 9 域白名单、零 JS 桥、`MIXED_CONTENT_NEVER_ALLOW`、禁文件/内容访问、无持久会话与 120s 硬超时共同缓解。
+4. **执行点 D — `onPageStarted` 兜底、来源作废与重定向剩余风险（降格为「尽力停止 + 实测目标 + 失败处置」）**：
+   - **剩余风险**：`shouldInterceptRequest` 只看首跳，若白名单域名返回 `307`/`308`（保留方法）等跨域重定向指向非白名单域，Android WebView API **无法在数据发送前做网络层阻断**；同时 `onPageStarted` 未承诺覆盖每个重定向目标，`stopLoading()` 也只停止当前加载。
+   - **应用层硬约束与尽力停止**：
+     - `onPageStarted(view, url, ...)` 触发时，`url` 与 `view.url` 往往已是目标 URL，**绝不能把目标 URL 当作 `source` 传给 `LoginMachine.callback`**；
+     - 无论 `url` 是否在白名单内，进入新主帧加载即标志页面变化，须先清空旧 `confirmedMainFramePage` 并关闭在途外跳弹窗；
+     - 若 `url` 不在 9 域精确 HTTPS 白名单内：**应用层硬约束**为绝不消费回调、绝不拉起外跳，同时在收到失配通知时**尽力停止**（调用 `view.stopLoading()`）；
+     - 若 `url` 在白名单内，仍仅记为 `pendingMainFrameTarget`，待 `onPageFinished` 且无加载错误且实际顶层 `view.url` 与之一致时，才确认更新 `confirmedMainFramePage` 与 `pageToken`。
+   - **「不展示」实测目标与失败处置**：将「不展示非白名单目标内容」列为**实测目标**而非平台保证。若在真机/联调中出现**未观察到最终重定向跳通知**，或虽调用 `stopLoading()` 但**非白名单内容已显示**的情况，失败处置为：立即遮蔽/脱离当前 WebView（加载 `about:blank` 或销毁容器）、取消本次登录尝试（`LoginMachine.cancel(attemptId)`）并提示用户重试或转 T05 扫码，全程保持应用层不消费回调、不拉起外跳。
+   - **必须纳入验收的三类用例**：
      - **用例 1（非白名单主帧 POST）**：白名单页向非白名单 HTTPS 目标发起主帧表单 `POST` → 由执行点 C 主帧分支拦截，验证目标为 **「阻止发送」**（本地/mock 端未收到请求，且页面不跳转）。
-     - **用例 2（跨域保留方法重定向）**：白名单页发起请求并收到 `307`/`308` 重定向至非白名单 HTTPS 目标 → 明确不承诺阻止发送，验证目标为 **「停止展示」**（执行点 D 复核失配后立即 `stopLoading()`，页面不渲染目标内容，状态机不消费任何回调）。
+     - **用例 2（跨域保留方法重定向）**：白名单页发起请求并收到 `307`/`308` 重定向至非白名单 HTTPS 目标 → 明确不承诺阻止发送；验证**应用层硬约束**（不消费回调、旧来源与在途外跳弹窗作废）、收到失配通知时调用 `stopLoading()` **尽力停止**，并将「页面不渲染目标内容」作为**实测目标**记录结果，同时验证未观察到最终跳或内容已显示时的**失败处置**路径。
+     - **用例 3（子帧 POST）**：① **子帧回调 POST**：iframe 向 `https://y.qq.com/portal/wx_redirect.html` 发起 `POST` → 由执行点 C 优先拒绝分支拦截，验证**阻止发送**且不消费回调；② **子帧非回调 HTTPS POST**：iframe 向非白名单 HTTPS 测试桩发起 `POST` → 验证并记录 API 无法辨别子帧与普通子资源的剩余风险边界，确认其不污染 `confirmedMainFramePage`、不消费回调、不放行任何子帧 GET 跳转。
 
 #### (2) 受控放行面、继续死锁面与清理语义清单
 
@@ -118,9 +132,9 @@
 |---|---|---|---|---|
 | **受控放行** | `javaScriptEnabled` | `true` | 适配 ptlogin/OAuth 页面渲染、表单提交与跳转 | 禁 JS 桥不能消除页面内脚本读取 DOM 或向允许域外发数据的风险 → 通过主帧 9 域白名单、无持久会话、120s 硬超时与仅单次登录使用缓解 |
 | **受控放行** | `domStorageEnabled` | `true` | 适配移动端 OAuth/ptlogin 前端中间状态 | 共享存储残留风险 → 见下方串行清理策略（不承诺零残留） |
-| **受控放行** | `CookieManager.setAcceptCookie` | `true` | 适配 ptlogin 一方 Cookie 流程 | 共享存储残留风险 → 启动前等 `removeAllCookies` 回调、结束时 `removeAllCookies` + `flush()`，绝不持久化复用 |
-| **受控放行** | 主帧导航与方法 | 9 域精确 HTTPS 源（拒绝显式 `:443`、无 userinfo、≤ 8 KiB）；`GET`/`POST` | 覆盖移动端/PC ptlogin2、OAuth 授权与 `check_sig` | 精确 host 匹配；跨域保留方法重定向仅能「停止展示」（见执行点 D） |
-| **受控放行** | 子资源加载（`shouldInterceptRequest`） | 放行合法 `https://` 子资源（`GET`/`POST`/`HEAD`/`OPTIONS`）；拦截非 `https` | 避免脆弱的 CDN 域名硬编码 | `blob:`/`javascript:` 不经此回调，配合 `MIXED_CONTENT_NEVER_ALLOW` 与零本地访问缓解 |
+| **受控放行** | `CookieManager.setAcceptCookie` | `true` | 适配 ptlogin 一方 Cookie 流程 | 共享存储残留风险 → 跨尝试清理门控：结束时等 `removeAllCookies` 回调后 `flush()` 并释放门控，启动前等门控及本次 `removeAllCookies` 回调完成，绝不持久化复用 |
+| **受控放行** | 主帧导航与方法 | 9 域精确 HTTPS 源（拒绝显式 `:443`、无 userinfo、≤ 8 KiB）；`GET`/`POST` | 覆盖移动端/PC ptlogin2、OAuth 授权与 `check_sig` | 精确 host 匹配；跨域保留方法重定向不承诺阻止发送，收到失配通知时仅能尽力停止、应用层严禁消费回调，不展示列为实测目标并配失败处置（见执行点 D） |
+| **受控放行** | 非主帧与子资源加载（`shouldInterceptRequest`） | 先行拒绝回调候选，再放行合法 `https://` 非主帧请求（`GET`/`POST`/`HEAD`/`OPTIONS`）；拦截非 `https` | 避免脆弱的 CDN 域名硬编码 | `isForMainFrame == false` 无法辨别 iframe 与普通子资源，存在非回调子帧 HTTPS POST 剩余风险；`blob:`/`javascript:` 不经此回调，配合 `MIXED_CONTENT_NEVER_ALLOW` 与零本地访问缓解 |
 | **受控放行** | `useWideViewPort` | `true` | 移动端登录页 viewport 适配 | 仅布局属性 |
 | **继续死锁** | `javascriptBridge`（`addJavascriptInterface`） | 严禁注册 + 移除 `searchBoxJavaBridge_` / `accessibility` / `accessibilityTraversal` | 杜绝 JS → 原生代码执行面 | 仅阻断原生桥，不消除页面内脚本本身风险 |
 | **继续死锁** | `allowFileAccess` / `allowContentAccess` | `false` / `false` | 禁止读取本地文件与 ContentProvider | 防止本地数据外泄 |
@@ -136,13 +150,18 @@
 鉴于 `CookieManager.removeAllCookies` 异步执行且 `WebStorage.deleteAllData()` 无按尝试隔离的完成回调，提案**不承诺绝对零落盘或零残留**，而采用以下工程化串行清理与失效守卫：
 
 1. **共享存储使用范围**：`CookieManager` 与 `WebStorage` 属同进程 WebView 全局共享存储；当前应用仅 `LoginActivity` 使用 WebView，无其他 WebView 模块共享。
-2. **清理与下次启动的串行顺序**：
-   - **启动前**：按 `YAQMC-Android`（`OAuthActivity.kt:177-182`）模式，先调用 `WebStorage.getInstance().deleteAllData()` 与 `CookieManager.getInstance().removeAllCookies { ... }`，**等待 `removeAllCookies` 回调返回且校验页面未销毁、当前 `attemptId` 仍有效后**，再执行初始 URL 校验与 `loadUrl()`（启动前不额外阻塞 `flush()`）。
-   - **结束 / 取消 / `onDestroy` 时**：立即使当前 `attemptId` 绑定的回调句柄失效，依次执行 `stopLoading()` → `clearHistory()` → `clearCache(true)` → `clearFormData()` → `removeView()` → `destroy()`，并调用 `CookieManager.removeAllCookies(null)` + `CookieManager.flush()`（参见 `OAuthActivity.kt:456-457`）+ `WebStorage.getInstance().deleteAllData()`。
-   - 若紧接着发起下一次登录，新登录的启动前 `removeAllCookies` 回调与上一次清理在主线程/序列化门控下串行，但因 `WebStorage.deleteAllData()` 无完成回调，仍记为「尽力串行清理」而非强隔离保证。
-3. **销毁后迟到回调失效**：所有异步回调（`removeAllCookies` 回调、WebView 导航回调、外跳确认回调、后台兑换线程）均绑定不可变 `attemptId` 与 Activity 存活标记；一旦页面销毁或尝试已结束，迟到回调立即丢弃，不得再触发 `loadUrl`、`startActivity` 或状态机转移。
-4. **进程重启前置清理**：即便上次进程被系统强杀导致 `onDestroy` 未执行，由于每次进入 `LoginActivity` 启动登录前均强制执行「启动前清理」流程，可在冷启动后首次加载前先行清理历史共享状态。
-5. **与 T03（`AccountVault` / `LoginMachine`）的严格隔离**：浏览器清理**绝不触碰 `AccountVault` 中已提交的凭据，也不得自行推进 `generation`**；退出登录、切号或转 T05 扫码后，旧请求或迟到兑换回调受 `LoginMachine.callback` 的兑换前代次检查与 `AccountVault.login` 的提交守卫拦截，不得提交凭据或清掉新会话（无需修改 T03 存储格式）。
+2. **跨尝试清理门控与串行完成顺序（不可依赖 `removeAllCookies(null)` + `flush()` 的调用序）**：
+   - **API 限制**：`CookieManager.removeAllCookies(callback)` 为异步执行，传 `null` 没有完成信号；`CookieManager.flush()` 只保证将当前可访问的 Cookie 写入持久存储，不能证明前一次异步删除已经结束。仅靠主线程排队调用或下一次启动时的删除回调，均无法证明上一次结束清理已完成。
+   - **跨尝试清理门控（`cleanupGate`）**：在进程内维护跨 `LoginActivity` 实例、跨尝试的异步清理门控：
+     - **结束 / 取消 / `onDestroy` 时**：① 立即使当前 `attemptId` 绑定的所有**业务回调**失效，依次执行 `stopLoading()` → `clearHistory()` → `clearCache(true)` → `clearFormData()` → `removeView()` → `destroy()`；② 占住跨尝试清理门控，调用 `WebStorage.getInstance().deleteAllData()` 与**带非空回调**的 `CookieManager.removeAllCookies { ... }`，**等待本次结束删除回调返回后**再执行 `CookieManager.flush()` 完成收尾并**释放门控**，放行下一次登录启动（对比参考端 `OAuthActivity.kt:456-457` 的无回调收尾，本提案补齐可等待的完成信号）。
+     - **启动前**：新登录进入 `LoginActivity` 时，须**先等待跨尝试清理门控释放**（若上一次结束清理尚在进行），门控放行后再执行本次启动前清理——参照 `YAQMC-Android`（`OAuthActivity.kt:177-182`）先调用 `WebStorage.getInstance().deleteAllData()` 与 `CookieManager.getInstance().removeAllCookies { ... }`，**等待本次 `removeAllCookies` 回调返回且校验页面未销毁、当前 `attemptId` 仍有效后**，再执行初始 URL 校验与 `loadUrl()`（启动前不额外阻塞 `flush()`）。
+     - **`WebStorage` 边界**：因 `WebStorage.deleteAllData()` 无完成回调，继续按「尽力清理」处理，不承诺绝对零残留。
+3. **页面失效与清理完成信号解耦**：
+   - 所有业务异步回调（启动前 `removeAllCookies` 后的 `loadUrl` 触发、WebView 导航回调、外跳确认回调、后台兑换线程）均绑定不可变 `attemptId` 与 Activity 存活标记；一旦页面销毁或尝试已结束，迟到的**业务回调**立即丢弃，不得再触发 `loadUrl`、`startActivity` 或状态机转移。
+   - **关键区分**：页面失效**只禁止旧业务回调**；结束清理的 `removeAllCookies` 完成信号由独立于 Activity 生命周期的跨尝试门控持有，**即使旧页面已销毁仍须能够到达并释放门控**，防止后续重入永久挂起。
+4. **验收用例（延迟旧删除回调并立即重入）**：通过测试桩拦截/延迟旧尝试结束时的 `removeAllCookies` 回调，并在回调尚未返回前立即重入 `LoginActivity` 发起新登录——验证：① 旧页面业务回调已彻底失效、不触碰新尝试；② 新尝试在清理门控处挂起等待，直到旧结束删除回调到达、执行 `flush()` 收尾并释放门控后，才开始新尝试的启动前清理与 `loadUrl()`；③ 门控不会因旧 Activity 已销毁而死锁。
+5. **进程重启前置清理**：即便上次进程被系统强杀导致 `onDestroy` 未执行，由于每次进入 `LoginActivity` 启动登录前均强制执行「启动前清理」流程，可在冷启动后首次加载前先行清理历史共享状态。
+6. **与 T03（`AccountVault` / `LoginMachine`）的严格隔离**：浏览器清理**绝不触碰 `AccountVault` 中已提交的凭据，也不得自行推进 `generation`**；退出登录、切号或转 T05 扫码后，旧请求或迟到兑换回调受 `LoginMachine.callback` 的兑换前代次检查与 `AccountVault.login` 的提交守卫拦截，不得提交凭据或清掉新会话（无需修改 T03 存储格式）。
 
 #### (4) T04 规格修订提案（对照现代码逐条 Diff）
 
@@ -152,8 +171,8 @@
 | `Navigation.kt:16-20` `pages` | 仅 6 个精确 `host + rawPath` | 扩展为 9 域精确 HTTPS 主机白名单（`graph.qq.com`、`connect.qq.com`、`openmobile.qq.com`、`open.mobile.qq.com`、`qm.qq.com`、`xui.ptlogin2.qq.com`、`ssl.ptlogin2.qq.com`、`ssl.ptlogin2.graph.qq.com`、`ui.ptlogin2.qq.com`），保留 `https`、拒绝显式 `:443`、无 userinfo、拒绝路径穿越与非法编码、URL 上限 8 KiB（同步在 `LoginMachineTest.kt:44-53` 确认显式 `:443` 与异常路径负例回归保留） |
 | `Navigation.kt:36-49` `callbackCode` | 精确路径 + 唯一参数集 + `state` 校验；用 `URLDecoder.decode` 解析查询串（会把裸 `+` 转为空格）；拒绝 `#fragment` | **保留精确路径、唯一参数集、非重键与 `state` 校验（禁止前缀放行）**；建议防御性改用严格百分比解码避免把 `code` 中可能的裸 `+` 误转为空格（注：`YAQMC-Android` `oauth-url-policy.tsv:16` 仅证参考端接受 `#fragment`，未证明线上必现裸 `+`；是否容忍可选 `#fragment` 待 K80 脱敏布尔值核验后再定，默认继续拒绝） |
 | `LoginWebView.kt:14-32` `applyRestrictions` | `javaScriptEnabled = false`、`domStorageEnabled = false`、未设 `safeBrowsingEnabled`、`setAcceptCookie(true)`、`DownloadListener` | 启用 `javaScriptEnabled = spec.javascript`、`domStorageEnabled = spec.domStorage`、`safeBrowsingEnabled = true`、`useWideViewPort = true`、`CookieManager.setAcceptCookie(true)`、`setDownloadListener { stopLoading() }`，补 `onReceivedSslError` 强制 `cancel()` |
-| `LoginWebView.kt:36-47` `LoginClient` | `shouldOverrideUrlLoading` 仅主帧 GET 放行 6 路径；`shouldInterceptRequest` 仅放行 GET 6 路径 | 按 §1.3(1) 执行点 A/B/C/D 重构：维护 `lastValidatedMainFrameUrl`；严禁回调前缀放行与子帧通用 HTTPS 放行；`shouldInterceptRequest` 分主帧/子资源与方法限制；`onPageStarted` 仅作停止展示兜底（不以目标充当来源） |
-| `LoginActivity.kt:22-28` + `AndroidManifest.xml` | 仅 `stopLoading/removeView/destroy`；未清理 Cookie/WebStorage；清单未设 `excludeFromRecents` | 按 §1.3(3) 补启动前/销毁时串行清理与迟到回调失效守卫；清单对 `LoginActivity` 补 `android:excludeFromRecents="true"` 与 `android:launchMode="singleTop"` |
+| `LoginWebView.kt:36-47` `LoginClient` | `shouldOverrideUrlLoading` 仅主帧 GET 放行 6 路径；`shouldInterceptRequest` 仅放行 GET 6 路径 | 按 §1.3(1) 执行点 A/B/C/D 重构：区分 `pendingMainFrameTarget` 与 `confirmedMainFramePage`（页面变化/失败/失配即作废，来源不明拒绝消费或外跳）；严禁回调前缀放行与子帧通用 HTTPS 放行；`shouldInterceptRequest` 先拒回调候选再分主帧/非主帧并声明子帧识别限制；`onPageStarted` 收到失配通知时仅尽力停止（不以目标充当来源，不消费回调，不展示列为实测目标并配失败处置） |
+| `LoginActivity.kt:22-28` + `AndroidManifest.xml` | 仅 `stopLoading/removeView/destroy`；未清理 Cookie/WebStorage；清单未设 `excludeFromRecents` | 按 §1.3(3) 补跨尝试清理门控（等待结束删除回调后 `flush()` 收尾并放行下次启动；页面失效只禁旧业务回调、清理完成信号仍释放门控；`WebStorage` 尽力清理）；清单对 `LoginActivity` 补 `android:excludeFromRecents="true"` 与 `android:launchMode="singleTop"` |
 
 ### 1.4 待真机验证项与脱敏采证规则（REDMI K80）
 
@@ -166,9 +185,9 @@
 1. **移动端入口渲染**：在完成 §4 实登前置接线后，加载移动端授权入口，按脱敏规则记录首屏加载结果与是否出现白屏/控制台致命错误。
 2. **实际跳转域名观测**：按脱敏规则仅记录每跳的已知域名、路径类别、方法与匹配结果，核对是否超出 9 域白名单。
 3. **第三方 Cookie 与验证码**：在 `setAcceptThirdPartyCookies(view, false)` 下走通一次账密登录与风控滑块验证；若受阻，仅记录受阻域名与失败类别作为复议依据。
-4. **回跳特征与来源核验**：核对最终回跳 `wx_redirect.html` 时 `lastValidatedMainFrameUrl` 是否在 9 域白名单内，并仅以布尔值记录 `code` 是否含裸 `+` 与 URL 是否带 `#fragment`。
-5. **方法限制验收用例**：通过本地测试桩验证 §1.3(1) 两类用例——「非白名单主帧 POST（验证阻止发送）」与「跨域 `307`/`308` 保留方法重定向（验证停止展示）」。
-6. **清理与重入验证**：登录成功或中途取消关闭 `LoginActivity` 后再次进入，确认未自动带出上次登录态；同时验证 T03 联测项（清理不破坏已提交凭据、不推进代次、旧请求不干扰新会话）。
+4. **回跳特征与来源核验**：核对最终回跳 `wx_redirect.html` 时 `confirmedMainFramePage` 非空、与实际顶层页一致且在 9 域白名单内，并仅以布尔值记录 `code` 是否含裸 `+` 与 URL 是否带 `#fragment`。
+5. **方法限制、子帧与重定向验收用例**：通过本地测试桩验证 §1.3(1) 三类用例——「非白名单主帧 POST（验证阻止发送）」、「跨域 `307`/`308` 保留方法重定向（验证应用层不消费回调、收到失配通知时尽力停止、不展示实测目标及失败处置）」与「子帧 POST（验证子帧回调 POST 阻止发送、记录非回调子帧 HTTPS POST 限制且不污染来源/不消费回调）」。
+6. **清理门控与重入验证**：登录成功或中途取消关闭 `LoginActivity` 后再次进入，确认未自动带出上次登录态；并通过测试桩验证「延迟旧结束删除回调并立即重入」（旧业务回调失效、新尝试在门控处等待至旧删除回调释放门控、不因旧页销毁死锁）；同时验证 T03 联测项（清理不破坏已提交凭据、不推进代次、旧请求不干扰新会话）。
 
 ---
 
@@ -203,8 +222,8 @@
 2. **隐藏 iframe 发起帧身份不可证明与每次确认策略**：
    - `WebResourceRequest` 不暴露子帧的发起源（origin），**任意加载在页面中的 HTTPS 子帧理论上都可能发出 `wtloginmqq://` 请求，顶层 `view.url` 在白名单内无法证明发起帧身份**。
    - 因此，全篇统一为 **「每次外跳均需用户确认」**（不再区分首次/后续）：
-     - **防重复弹窗**：同一时刻只允许存在一个外跳确认弹窗（以状态标志/弹窗引用去重，弹窗打开期间忽略重复外跳触发）；
-     - **确认时原子复查**：用户点击「继续」准备调用 `startActivity` 前，必须复查四项条件——① 当前顶层页面（`lastValidatedMainFrameUrl`）仍在 9 域白名单内、② 当前 `attemptId` 未变更且页面未销毁、③ 未超 `deadline`（120s 期限）、④ `AccountVault` 代次（`generation`）未变化；任一不符即取消拉起。
+     - **防重复弹窗与即时作废**：同一时刻只允许存在一个外跳确认弹窗（以状态标志/弹窗引用去重，弹窗打开期间忽略重复外跳触发）；弹出前若 `confirmedMainFramePage` 为空或与实际顶层页不符（来源不明），**直接拒绝弹出与拉起**；弹窗创建时绑定原页面标识（`confirmedMainFramePage` + `pageToken`），期间一旦发生页面变化、加载失败或白名单失配，立即关闭弹窗并作废旧确认；
+     - **确认时原子复查**：用户点击「继续」准备调用 `startActivity` 前，必须原子复查五项条件——① **实际顶层页与原页面绑定一致**：当前 WebView 实际顶层页（`view.url`）与 `confirmedMainFramePage` 均非空、同在 9 域精确 HTTPS 白名单内且匹配弹窗绑定时的原页面与 `pageToken`（来源不明一律拒绝）、② **等待态**：`LoginMachine.state == AwaitingCallback`、③ **尝试 ID 与页面存活**：当前 `attemptId` 未变更且页面未销毁、④ **期限**：未超 `deadline`（120s 期限）、⑤ **代次**：`AccountVault` 代次（`generation`）未变化；任一不符即取消拉起。
 3. **伪造回跳防护**：
    - `LoginActivity` 维持 `android:exported="false"`；
    - 回跳仍完全收口于 `LoginMachine.callback` 的 5 重校验（`attemptId` 一次消费、`AwaitingCallback`、`120s` 超时、`allowedPage(source)`、`state` 一致性）及 `AccountVault` 代次守卫。
@@ -215,8 +234,8 @@
 |---|---|
 | **允许的外跳白名单（全集）** | 仅 1 条规则：`scheme = "wtloginmqq"`、`host = "ptlogin"`、`path = "/qlogin"`；拒绝 `userinfo`、非空 `port`、`fragment`；URL 总长上限 `8 KiB`、禁止控制字符；显式禁止 `http`/`https`/`intent` 进入外跳规则集 |
 | **目标包名白名单与信任前提** | 仅 `["com.tencent.mobileqq", "com.tencent.tim"]`（按序尝试，强制 `Intent.setPackage` + `CATEGORY_BROWSABLE`）；信任前提为官方渠道安装包，可选加固为 `PackageManager` 签名指纹校验 |
-| **生效前提（仅登录流程内）** | ① `LoginMachine.state == AwaitingCallback`；② `lastValidatedMainFrameUrl` 命中 9 域 HTTPS 白名单；③ 允许 `shouldOverrideUrlLoading` 中子帧命中外跳规则，但**禁止子帧借此走通用 HTTPS 放行** |
-| **用户确认策略（统一口径）** | **每次**外跳均弹出轻量确认对话框（含「继续 / 留在网页」）；单弹窗去重防连弹；点击「继续」时复查 **当前页面、尝试 ID、期限、代次** 四项后才执行 `startActivity` |
+| **生效前提（仅登录流程内）** | ① `LoginMachine.state == AwaitingCallback`；② `confirmedMainFramePage` 非空、与当前实际顶层页（`view.url`）一致且命中 9 域精确 HTTPS 白名单（来源不明直接拒绝）；③ 允许 `shouldOverrideUrlLoading` 中子帧命中外跳规则，但**禁止子帧借此走通用 HTTPS 放行** |
+| **用户确认策略（统一口径）** | **每次**外跳均弹出轻量确认对话框（含「继续 / 留在网页」）；单弹窗去重，页面变化/失败/失配时立即关闭并作废旧确认；点击「继续」时复查 **实际顶层页与原页面绑定、等待态、尝试 ID、期限、代次** 五项（来源不明一律拒绝）后才执行 `startActivity` |
 | **回跳校验点** | 不新增 exported Activity 或自定义回跳 scheme；回归原 WebView 后由主帧精确路径 `https://y.qq.com/portal/wx_redirect.html` 触发 `LoginMachine.callback` 全套校验 |
 | **失败兜底** | 捕获 `ActivityNotFoundException` 与 `SecurityException`（含未安装或系统策略拒绝），**不取消当前登录会话**，弹出提示「无法打开 QQ 或 TIM，可直接在当前页面使用账密登录，或返回改用 QQ 音乐 App 扫码登录」 |
 | **清单声明** | 直接 `startActivity` 可零 `<queries>`；若后续需前置检查安装状态，本项目选择在 `app/src/main/AndroidManifest.xml` 仅加精准 `<queries>` 包名声明（`com.tencent.mobileqq`、`com.tencent.tim`） |
@@ -242,7 +261,7 @@
 
 #### (1) 参考仓源码事实
 - **【来源明示】** `QQMusicApi`（GPL-3.0）[`modules/lyric.py:43-55`](https://github.com/L-1124/QQMusicApi/blob/06692aa1e68e0b5c3fadab75b04fab2b42a84314/qqmusic_api/modules/lyric.py#L43-L55) 请求体固定传 `"crypt": 1`；[`models/lyric.py:45-53`](https://github.com/L-1124/QQMusicApi/blob/06692aa1e68e0b5c3fadab75b04fab2b42a84314/qqmusic_api/models/lyric.py#L45-L53) 对 `lyric`、`trans`、`roma`、`singingAnnotationsLyric` 四个非空字符串字段统一执行 `qrc_decrypt`。
-- **【来源明示】** `yakult`（MIT）[`playLyricTranslation.ts:7-9`](https://github.com/yakult-green-tea/qq-music-api/blob/6262cf0288a6e6934d5ca3f557cf4125090fc3b3/src/services/music/playLyricTranslation.ts#L7-L9) 注释记录了 `GetPlayLyricInfo` 在 `crypt: 0` 下 `trans` 为 Base64 LRC 的现象；但需注意同文件 `31-50` 行实际请求参数为 `songMID`、`type=0`、`qrc=0`，其主字段描述与下文 `songId` + `qrc=1` 样本存在出入，因此仅作旁证参考，不作为通用协议保证。
+- **【来源明示】** `yakult`（MIT）[`playLyricTranslation.ts:7-9,31-50`](https://github.com/yakult-green-tea/qq-music-api/blob/6262cf0288a6e6934d5ca3f557cf4125090fc3b3/src/services/music/playLyricTranslation.ts#L7-L50) 注释记录了 `GetPlayLyricInfo` 在 `crypt: 0` 下主字段仍为密文、`trans` 为 Base64 LRC 的现象——这一注记与下表 `songId=496097762, crypt=0, qrc=1` 行（主字段 `lyric` 仍为 Hex 密文、`trans` 为 Base64）的观察一致；而形态不同的是下表 `songId=100, crypt=0, qrc=0` 行（该行 `lyric` 实返 Base64）。同时需注意该文件 `31-50` 行实际请求参数为 `songMID`、`type=0`、`qrc=0`（与下文 `songId`、`type=1` 及不同曲目/开关的条件均不相同），因此**不得作同条件矛盾对比或因果推断**，仅作旁证参考，不作为通用协议保证。
 
 #### (2) 2026-12-21 匿名公开探测：逐样本观察（已脱敏）
 - **【单样本观察】** 本次匿名公开探测条件（全部非敏感参数）：
@@ -311,7 +330,7 @@
 1. **DTO 修订与序列化验证**：在 `Wire.kt` 的 `Lyrics` 请求模型补齐 `val crypt: Int = 1`；在 `LyricPayload` 视需要增加可选 `val crypt: Int? = null`、`val qrc: Int? = null`。注意 `Wire.kt:11` 已启用 `encodeDefaults = true`，须在 `WireTest.kt:34-44` 补充验证：① 实际序列化请求体含 `crypt: 1`；② 可选响应字段 `crypt`/`qrc` 解析正确；③ 旧样本（不含 `crypt`/`qrc` 键）反序列化兼容。
 2. **解码器位置**：放在 `:data` 内部（`internal object QrcDecoder`），不暴露至 `:domain` 或 `:ui`。
 3. **QQ 定制 3DES 核**：独立实现定制 S-Box、定制 PC-2 偏移、32 位小端打包及 DED 级联，切勿替换为 JCE `DESede`。
-4. **输入与解压双上限**：在解码前先限制输入字符串长度（防超大 Hex/Base64 内存峰值），再使用 `InflaterInputStream` 配合有界输出上限（如 2,000,000 chars / 2 MB），超限立即中止并降级。
+4. **输入与解压双上限**：在解码前先限制输入字符串长度（按字符数计，防超大 Hex/Base64 内存峰值），再使用 `InflaterInputStream` 配合有界输出上限——**解压字节上限与解码后字符数上限分开标注与校验**（例如解压流字节上限 `2 MiB`、UTF-8 解码后字符数上限 `2,000,000 chars`，二者因多字节 UTF-8 与 JVM UTF-16 `Char` 占比不同，**不得等量换算**），任一超限立即中止并降级。
 5. **XML 安全解析**：解析 QRC-XML 时严禁启用 XML 外部实体（XXE）与外部 DTD 加载（如使用 `XmlPullParser` 禁用外部实体或仅采用受控属性提取并规避回溯灾难）。
 6. **按字段独立探测与独立降级**：对 `lyric`、`trans`、`roma` 分别执行「严格 Hex → 3DES+zlib」与「严格 Base64 → 严格 UTF-8」双通道探测；单字段解码失败仅降级该字段，不影响其余有效字段展示。
 7. **时间轴对齐边界**：主歌词优先 QRC 逐字解析、失败回落 LRC 逐行；翻译近邻对齐可参考 `QMusicWatch` 的 ±350 ms 容差，但**不得将翻译近邻容差外推为罗马音对齐契约**（罗马音对齐策略由 T16-B 设计单独敲定）。
@@ -332,7 +351,7 @@
 | 前置项 | 当前状态（已核对 `impl/e3-source` 最新提交 `210f924`） | 落地要求与责任归属 |
 |---|---|---|
 | **1. 合并清单 `INTERNET` 权限核验** | 研究起点 `46acced` 下各源清单均未声明 `INTERNET`；当前集成态 `impl/e3-source`（自 `2bc9841` 起）已在 `data/src/main/AndroidManifest.xml:2` 声明 `<uses-permission android:name="android.permission.INTERNET" />`，且 `app/build.gradle.kts` 依赖 `:data`（`app/src/main/AndroidManifest.xml` 本身未直接声明） | 在 CI 构建中核验 `:app` 最终**合并清单（merged manifest）**确已包含 `android.permission.INTERNET`（及按需精准 `<queries>`），避免后续依赖重构或变体配置遗漏 |
-| **2. 真实入口与状态机绑定** | `LoginActivity` 当前仅调用 `newLoginPlaceholder(this)`，未加载起始 URL，未接入 `LoginMachine` 与 `boundClient` | 由 `:app` + `:data` 接线：启动时先串行清理再经执行点 A 校验后 `loadUrl` 移动端授权入口；接入 `LoginMachine.begin()`、`boundClient(...)` 与 `lastValidatedMainFrameUrl`，并在页面销毁时释放/失效所有迟到回调 |
+| **2. 真实入口与状态机绑定** | `LoginActivity` 当前仅调用 `newLoginPlaceholder(this)`，未加载起始 URL，未接入 `LoginMachine` 与 `boundClient` | 由 `:app` + `:data` 接线：启动时先经跨尝试清理门控与启动前清理，再经执行点 A 校验后 `loadUrl` 移动端授权入口；接入 `LoginMachine.begin()`、`boundClient(...)` 与 `pendingMainFrameTarget`/`confirmedMainFramePage` 状态追踪，并在页面销毁时释放/失效所有旧业务回调 |
 | **3. 授权码兑换与候选验证（`AuthGateway`）** | T04 已有 `LoginMachine` 状态机与 `CandidateVerifier` 骨架，尚无真实联网 `AuthGateway` 实现 | 由 `:data` 实现 `QQConnectLogin.LoginServer/QQLogin` 兑换与身份探针 `CandidateProbe`，接入真实网络层并保持兑换前代次检查与 `AccountVault.login` 提交守卫 |
 | **4. 取消及转 T05 扫码的接线责任** | T05 扫码后端端口已就绪，但 `LoginActivity` 尚无取消按钮/返回键/外跳失败转扫码的 UI 与路由联动 | 由 `:app` / `:ui` 明确接线：用户取消、返回键、超时或点击「改用 QQ 音乐 App 扫码登录」时，先调用 `LoginMachine.cancel(attemptId)` 并失效 WebView 回调，再路由至 T05 扫码流程，防止双通道并发提交 |
 
@@ -342,7 +361,7 @@
 
 | 受影响契约 / 文档 / 模块 | 影响内容 | 性质 | 建议落地阶段 |
 |---|---|---|---|
-| **T04 规格**（`Navigation.kt`、`LoginWebView.kt`、`LoginActivity.kt`、`LoginMachineTest.kt`、`app/AndroidManifest.xml`） | ① `WebViewRestrictionSpec` 允许 `javascript=true`、`domStorage=true`，保留其余死锁不变量；② 主帧白名单扩为 9 域精确 HTTPS 源（同步在 `LoginMachineTest.kt:44-53` 确认显式 `:443` 与异常路径负例回归保留）；③ 按执行点 A/B/C/D 重构拦截与方法限制，禁止回调前缀放行与子帧通用 HTTPS 放行，维护 `lastValidatedMainFrameUrl`，补非白名单主帧 POST 与跨域保留方法重定向两类验收用例；④ `callbackCode` 保留精确路径与唯一参数校验并防御性修 `+` 解码；⑤ 接入 `wtloginmqq://ptlogin/qlogin` 外跳（每次确认 + 单弹窗去重 + 确认时复查页面/尝试 ID/期限/代次 + 失败兜底）；⑥ 补启动前/销毁时串行清理、`onReceivedSslError` 取消与 `excludeFromRecents` | 修订已冻结 T04 规格（需 Codex 复核 + 协调者批准） | **E2 真机联调前置 / E3 同步补丁**（与 §4 实登前置项分期推进） |
+| **T04 规格**（`Navigation.kt`、`LoginWebView.kt`、`LoginActivity.kt`、`LoginMachineTest.kt`、`app/AndroidManifest.xml`） | ① `WebViewRestrictionSpec` 允许 `javascript=true`、`domStorage=true`，保留其余死锁不变量；② 主帧白名单扩为 9 域精确 HTTPS 源（同步在 `LoginMachineTest.kt:44-53` 确认显式 `:443` 与异常路径负例回归保留）；③ 按执行点 A/B/C/D 重构拦截与方法限制：区分 `pendingMainFrameTarget` 与 `confirmedMainFramePage`（页面变化/失败/失配即作废，来源不明拒绝消费回调或外跳），严禁回调前缀放行与子帧通用 HTTPS 放行，执行点 C 先拒回调候选再分主帧/非主帧并声明子帧识别限制，执行点 D 收到失配通知时尽力停止、应用层不消费回调、不展示列为实测目标并配失败处置，补非白名单主帧 POST、跨域保留方法重定向与子帧 POST 三类验收用例；④ `callbackCode` 保留精确路径与唯一参数校验并防御性修 `+` 解码；⑤ 接入 `wtloginmqq://ptlogin/qlogin` 外跳（每次确认 + 单弹窗去重 + 失配/变页即作废 + 确认时复查实际顶层页与原页面绑定/等待态/尝试 ID/期限/代次 + 失败兜底）；⑥ 补跨尝试清理门控（等待结束删除回调后 `flush()` 收尾并放行下次启动、页面失效只禁旧业务回调而清理完成信号仍释放门控、延迟旧删除回调并立即重入验收、`WebStorage` 尽力清理）、`onReceivedSslError` 取消与 `excludeFromRecents` | 修订已冻结 T04 规格（需 Codex 复核 + 协调者批准） | **E2 真机联调前置 / E3 同步补丁**（与 §4 实登前置项分期推进） |
 | **T03 联测与竞态约束**（`AccountVault`、`LoginMachine`、`LoginMachineTest`） | 补列浏览器清理与 T03 联测项：验证浏览器清理**不得删除已提交凭据、不得自行推进代次**；验证退出、切号、转 T05 扫码后旧 WebView 请求或迟到兑换回调**不得提交凭据或清掉新会话**；保留 `LoginMachine.callback` 兑换前代次检查与 `AccountVault.login` 提交守卫，**不修改 T03 凭据存储格式** | 增量联测与竞态守卫确认（不改存储格式） | **随 T04 修订与 §4 接线同步联测** |
 | **§4 实登闭环前置接线**（`:app` / `:data` / `:ui`） | 合并清单 `INTERNET` 权限核验、替换 `newLoginPlaceholder` 绑定真实入口与状态机、实现真实 `AuthGateway` 兑换与候选验证、补取消及转 T05 扫码路由接线 | 实登闭环前置工程（独立于页面规则修订） | **实登联调前分期落地** |
 | **T02 协议 DTO 与单测**（`Wire.kt`、`WireTest.kt`、`docs/protocol-field-map.md`） | `Lyrics` 新增 `crypt: Int = 1`；`LyricPayload` 可选补 `crypt`/`qrc`；在 `WireTest.kt:34-44` 验证 `encodeDefaults = true` 下的实际请求、可选响应字段与旧样本兼容；`protocol-field-map.md` 按修正后的证据等级登记（逐样本观察，不写成通用协议保证） | 增量修订 T02 DTO（向后兼容） | **T16-B（E5 末）** 或随 E3 协议小修一并登记 |
@@ -354,7 +373,7 @@
 
 ## 六、R3 返工对照
 
-### 6.1 六项阻断关闭对照
+### 6.1 六项阻断关闭对照（第一轮 R3 返工记录；第 1、2、4、6 项以 §6.3 R3b 修订口径为准）
 
 | R3 阻断编号 | 阻断摘要 | 修订位置 | 关闭方式 |
 |---|---|---|---|
@@ -376,3 +395,13 @@
 | `Wire.kt:11` 默认值序列化及 `WireTest.kt:34-44` 验证项 | **采纳** | 已在 §3.5 第 1 条与 §5 影响清单登记验证要求 |
 | T16-B 按字段独立降级、输入与解压双上限、禁 XML 外部实体 | **采纳** | 已在 §3.2(3)、§3.4(1)、§3.5 第 4–6 条与 §5 影响清单完整登记 |
 | 其余核对细节（禁桥不消除页内脚本风险、`onReceivedSslError` 取消、失败提示改「无法打开」、包可见性表述降强、纯 Kotlin 标待批选型、`QMusicWatch` ±350 ms 不外推为罗马音契约） | **采纳** | 已分别在 §1.3(2)、§2.2(2)、§2.3、§3.3、§3.5 第 7 条逐一修正 |
+
+### 6.3 R3b 复验剩余四项及非阻断建议修订对照（保留已关闭的第 3、5 项）
+
+| R3b 项 | 问题摘要 | 本轮修订位置 | 关闭方式 |
+|---|---|---|---|
+| **剩余阻断 1** | 重定向兜底仍有硬断言 | §1.1（第 3 条）、§1.2(3)（第 3 条）、§1.3(1)（执行点 D 与用例 2）、§1.3(2)、§1.3(4)（`LoginClient`）、§1.4（第 5 条）、§5 | 限定 §1.1「所有」为实际进入拦截器且未命中放行条件的请求；按官方语义重写 `onPageStarted` 与 `stopLoading()` 边界；将执行点 D 降格为收到失配通知时**尽力停止**，保留「不消费回调」为应用层硬约束，将「不展示」列为**实测目标**并补未观察到最终跳或内容已显示时的失败处置 |
+| **剩余阻断 2** | 子帧与页面来源边界缺口 | §1.3(1)（页面来源状态机、执行点 A/B/C/D、用例 3）、§1.3(2)、§1.3(4)（`LoginClient`）、§1.4（第 4–5 条）、§2.2(3)、§2.3、§4（术语对齐）、§5 | 执行点 C 先行**拒绝回调候选**（不分主帧/非主帧）再谈非主帧放行，写明 `isForMainFrame == false` 无法辨别 iframe 与普通子资源的限制及剩余风险，补子帧 POST 验收用例（含子帧回调 POST 与非回调子帧 POST）；区分 `pendingMainFrameTarget`（待加载目标）与 `confirmedMainFramePage`（已确认页面 + `pageToken`），页面变化、加载失败或失配即作废旧确认与来源并关闭在途弹窗；确认时核对实际顶层页与原页面绑定、等待态、尝试 ID、期限、代次；来源不明时拒绝消费回调或拉起外跳 |
+| **剩余阻断 4** | 清理完成顺序缺少可等待门控 | §1.3(2)、§1.3(3)（第 2–4 条）、§1.3(4)（`LoginActivity`）、§1.4（第 6 条）、§5 | 明确 `removeAllCookies(null)` 无完成信号、`flush()` 不代表删除完成；补跨尝试清理门控，结束时带非空回调等待删除完成后再 `flush()` 收尾并释放门控、放行下次启动；页面失效只禁旧业务回调，清理完成信号仍须释放门控；`WebStorage` 维持尽力清理；补「延迟旧删除回调并立即重入」验收用例 |
+| **剩余阻断 6** | `yakult` 对照行写反 | §3.2(1) | 纠正对照对象：`yakult` 主字段仍为密文的注记与下表 `songId=496097762, crypt=0, qrc=1` 行一致，形态不同的是 `songId=100, crypt=0, qrc=0` 行；并明确 `songMID`、`type=0`、`qrc=0` 等条件不同，不得作同条件矛盾对比或因果推断 |
+| **非阻断建议** | 字符数与字节数不可等量换算 | §3.5（第 4 条） | 将解压流字节上限（如 `2 MiB`）与 UTF-8 解码后字符数上限（如 `2,000,000 chars`）分开标注与校验，明确不得等量换算 |
