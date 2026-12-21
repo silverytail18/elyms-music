@@ -18,9 +18,11 @@ internal object QrRequests {
         Request(Common(ct = 23, cv = 0), Call(module, "CreateQRCode", CreateQr(ct, cv)))
 
     fun exchange(id: String, receipt: QrCookies): Request<QrExchange> {
-        val account = receipt.qqmusic_uin.value.toLong()
+        val raw = receipt.qqmusic_uin.value
+        val account = requireNotNull(raw.toLongOrNull())
+        require(account > 0 && account.toString() == raw)
         val value = receipt.qqmusic_key.value
-        require(id.isNotBlank() && account > 0 && value.isNotBlank())
+        require(id.isNotBlank() && value.isNotBlank())
         return Request(Common(6), Call(module, "Login", QrExchange(account, id, value)))
     }
 

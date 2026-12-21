@@ -10,8 +10,8 @@ import my.elyms.music.domain.QrLoginState.*
 import org.junit.Assert.*
 import org.junit.Test
 
-private fun confirmation(id: String) = QrEvent(id, "cookies", wire.decodeFromString<QrPayload>(
-    """{"cookies":{"qqmusic_uin":{"value":"7"},"qqmusic_key":{"value":"fake"}},"extra":1}"""
+private fun confirmation(id: String, account: String = "7") = QrEvent(id, "cookies", wire.decodeFromString<QrPayload>(
+    """{"cookies":{"qqmusic_uin":{"value":"$account"},"qqmusic_key":{"value":"fake"}},"extra":1}"""
 ))
 
 private class FakeQrGateway(val clock: () -> Long) : QrGateway {
@@ -62,6 +62,17 @@ class QrLoginMachineTest {
         machine = QrLoginMachine(this, vault, gateway, CandidateVerifier(probe),
             PollSpec(10, 45), now = { testScheduler.currentTime })
         machine.submit(Start)
+    }
+
+    @Test fun invalidAccountStopsBeforeExchange() = runTest {
+        for (raw in listOf("07", "+7", "", "0", "-1", "9223372036854775808")) {
+            setup()
+            gateway.reply = { confirmation(it, raw) }
+            advanceUntilIdle()
+            assertEquals(Interrupted, machine.snapshot.state)
+            assertEquals(0, gateway.exchanges)
+            assertNull(vault.pointer().accountKey)
+        }
     }
 
     @Test fun commitsOnceAndRestores() = runTest {
