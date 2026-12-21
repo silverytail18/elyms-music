@@ -25,4 +25,5 @@ dependencies {
     implementation(project(":source-api"))
     implementation(project(":domain"))
     implementation(project(":data"))
+    testImplementation(libs.junit)
 }

@@ -25,6 +25,7 @@ android {
 dependencies {
     implementation(project(":domain"))
     implementation(libs.serialization.json)
+    implementation(libs.okhttp)
     implementation(libs.coroutines.android)
     testImplementation(libs.coroutines.test)
     testImplementation(libs.junit)

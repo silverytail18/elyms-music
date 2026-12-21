@@ -18,7 +18,7 @@ internal enum class Gateway(val url: String) {
 }
 
 @Serializable internal class Request<T>(val comm: Common, val req_0: Call<T>)
-@Serializable internal class Common(val tmeLoginType: Int? = null, val ct: Int? = null, val cv: Int? = null)
+@Serializable internal class Common(val tmeLoginType: Int? = null, val ct: Int? = null, val cv: Int? = null, val format: String? = null)
 @Serializable internal class Call<T>(val module: String, val method: String, val param: T)
 @Serializable internal class Response<T>(val code: Int, val req_0: Reply<T>? = null)
 @Serializable internal class Reply<T>(val code: Int, val data: T? = null)
