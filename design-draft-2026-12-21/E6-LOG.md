@@ -56,3 +56,6 @@
 - 2026-12-23 00:56 CST **W-T18F-FIX1 完成**（agy worker_done）：提交 2add59c——句柄接管/失效关闭前移至 IO 块内 + CancellationException 回收（阻断 1）；stateLock + 单调 observedFrameVersion 保护回空/回填不覆盖新帧（阻断 2）；未来时刻统一为严格未来显示完整日期；新增 5 项单测。
 - 2026-12-23 01:01 CST W-T18F-FIX1 已 bundle 拣入为 7fbc783 并推送；R-T18F-FIX1 复验已派发原复核人：task_1da8dbae0e23/ctx_44b96c5941ba（Codex medium）。W-T16、W-T17-FIX2 进行中。
 - 2026-12-23 01:05 CST **W-T18F-FIX1 集成 run 51115165595 回读 FAILURE（真实测试失败）**：:ui:testDebugUnitTest 155 项中 4 项失败，恰为本次新增竞态测试（HistoryUiControllerTest.kt:372/403/509/577——订阅泄漏两项、清空竞态两项）。返工未过 CI 证据门；已将失败明细补发 R-T18F-FIX1 复验人，修复须再返原作者（待复验意见合并处置）。
+- 2026-12-23 01:12 CST **W-T17-FIX2 完成**（agy worker_done）：提交 c9bcba1——双端口错误快照冲突判定（不可重试终态优先）+ 命令前即时快照核对，已拣入为 a81566a 并推送。
+- 2026-12-23 01:15 CST **R-T18F-FIX1 再退回**（Codex 复验意见 6c2d5b8，已拣入为 f7a6ff1）：生产修复静态覆盖两竞态，但 4 项新增竞态测试在 CI 失败（疑混用双 TestCoroutineScheduler 触发一致性检查、异常被 start() 兜底吞掉）、第 5 项可能空跑通过。
+- 2026-12-23 01:21 CST R-T17-FIX2 复验已派发：task_e7003ac1cee9/ctx_091a3e656d77（Codex medium）；W-T18F-FIX2 已派发原作者修测试：task_01e0f76176a5/ctx_5b31f139ed97（agy medium，通过前提含新集成 Actions 全绿）。W-T16 进行中。
