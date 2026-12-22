@@ -53,6 +53,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.UUID
 import my.elyms.music.domain.PlayerPort
@@ -293,12 +294,15 @@ fun PlayerContent(
 fun CoverSlot(
     coverKey: String?,
     modifier: Modifier = Modifier,
-    content: @Composable (coverKey: String?) -> Unit = { DefaultCoverPlaceholder(coverKey = it) },
+    cornerRadius: Dp = 20.dp,
+    content: @Composable (coverKey: String?) -> Unit = {
+        DefaultCoverPlaceholder(coverKey = it, cornerRadius = cornerRadius)
+    },
 ) {
     Box(
         modifier = modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(20.dp)),
+            .clip(RoundedCornerShape(cornerRadius)),
         contentAlignment = Alignment.Center,
     ) {
         content(coverKey)
@@ -309,6 +313,8 @@ fun CoverSlot(
 fun DefaultCoverPlaceholder(
     coverKey: String?,
     modifier: Modifier = Modifier,
+    cornerRadius: Dp = 20.dp,
+    iconSize: Dp = 64.dp,
 ) {
     val description = if (coverKey != null) "曲目封面占位" else "默认封面占位"
     val noteColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -316,7 +322,7 @@ fun DefaultCoverPlaceholder(
         modifier = modifier
             .fillMaxSize()
             .semantics { contentDescription = description },
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(cornerRadius),
         color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
         Box(
@@ -325,7 +331,7 @@ fun DefaultCoverPlaceholder(
         ) {
             MusicNoteGlyph(
                 color = noteColor,
-                modifier = Modifier.size(64.dp),
+                modifier = Modifier.size(iconSize),
             )
         }
     }
