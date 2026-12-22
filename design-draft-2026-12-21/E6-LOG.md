@@ -55,3 +55,4 @@
 - 2026-12-23 00:50 CST W-T17-FIX2 已派发：task_cf803536c7fb/ctx_d75dff65b2fd（agy medium）；W-T18F-FIX1 已派发：task_d6b4bc0ca790/ctx_a3a46da45fd5（agy medium）；复验均由原复核人 Codex。W-T16 进行中。
 - 2026-12-23 00:56 CST **W-T18F-FIX1 完成**（agy worker_done）：提交 2add59c——句柄接管/失效关闭前移至 IO 块内 + CancellationException 回收（阻断 1）；stateLock + 单调 observedFrameVersion 保护回空/回填不覆盖新帧（阻断 2）；未来时刻统一为严格未来显示完整日期；新增 5 项单测。
 - 2026-12-23 01:01 CST W-T18F-FIX1 已 bundle 拣入为 7fbc783 并推送；R-T18F-FIX1 复验已派发原复核人：task_1da8dbae0e23/ctx_44b96c5941ba（Codex medium）。W-T16、W-T17-FIX2 进行中。
+- 2026-12-23 01:05 CST **W-T18F-FIX1 集成 run 51115165595 回读 FAILURE（真实测试失败）**：:ui:testDebugUnitTest 155 项中 4 项失败，恰为本次新增竞态测试（HistoryUiControllerTest.kt:372/403/509/577——订阅泄漏两项、清空竞态两项）。返工未过 CI 证据门；已将失败明细补发 R-T18F-FIX1 复验人，修复须再返原作者（待复验意见合并处置）。
