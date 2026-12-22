@@ -59,3 +59,5 @@
 - 2026-12-23 01:12 CST **W-T17-FIX2 完成**（agy worker_done）：提交 c9bcba1——双端口错误快照冲突判定（不可重试终态优先）+ 命令前即时快照核对，已拣入为 a81566a 并推送。
 - 2026-12-23 01:15 CST **R-T18F-FIX1 再退回**（Codex 复验意见 6c2d5b8，已拣入为 f7a6ff1）：生产修复静态覆盖两竞态，但 4 项新增竞态测试在 CI 失败（疑混用双 TestCoroutineScheduler 触发一致性检查、异常被 start() 兜底吞掉）、第 5 项可能空跑通过。
 - 2026-12-23 01:21 CST R-T17-FIX2 复验已派发：task_e7003ac1cee9/ctx_091a3e656d77（Codex medium）；W-T18F-FIX2 已派发原作者修测试：task_01e0f76176a5/ctx_5b31f139ed97（agy medium，通过前提含新集成 Actions 全绿）。W-T16 进行中。
+- 2026-12-23 01:23 CST W-T17-FIX2 集成 run 51118325681 回读 failure，但 158 项仅 4 项失败且全部为 HistoryUiControllerTest 既有竞态测试（T18F-FIX2 并行修复中），queue 包全过；归因已补发复验人。
+- 2026-12-23 01:29 CST **R-T17-FIX2 通过**（Codex 复验意见 c020d87，已拣入为 0111887）：双端口冲突与命令前核对满足要求，阻断 1/3 与方案 A 无回归。**T17 全线关闭**（原单→FIX1→FIX2 共三轮）。剩余在飞：W-T16、W-T18F-FIX2。
