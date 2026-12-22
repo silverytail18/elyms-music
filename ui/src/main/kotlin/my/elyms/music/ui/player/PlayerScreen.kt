@@ -58,8 +58,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.UUID
+import my.elyms.music.domain.AccountScope
+import my.elyms.music.domain.LyricsPort
 import my.elyms.music.domain.PlayerPort
 import my.elyms.music.domain.QueuePort
+import my.elyms.music.ui.lyrics.DEFAULT_PUBLIC_LYRICS_SCOPE
+import my.elyms.music.ui.lyrics.LyricsScreen
 import my.elyms.music.ui.player.motion.AnimationLevel
 import my.elyms.music.ui.player.motion.DegradationPolicy
 import my.elyms.music.ui.player.motion.FrameBudgetSource
@@ -79,6 +83,8 @@ fun PlayerScreen(
     port: PlayerPort,
     modifier: Modifier = Modifier,
     queuePort: QueuePort? = null,
+    lyricsPort: LyricsPort? = null,
+    lyricsScope: AccountScope? = DEFAULT_PUBLIC_LYRICS_SCOPE,
     lyricsLines: List<String> = emptyList(),
     onBack: (() -> Unit)? = null,
     onOpenLyrics: (() -> Unit)? = null,
@@ -117,7 +123,9 @@ fun PlayerScreen(
 
     val uiState by controller.state.collectAsState()
     val activeGestureHolder = remember(controller) { ActiveSeekGestureHolder() }
-    var showInScreenQueue by remember(port, queuePort) { mutableStateOf(false) }
+    var activeOverlay by remember(port, queuePort, lyricsPort) {
+        mutableStateOf(PlayerInScreenOverlay.None)
+    }
 
     DisposableEffect(controller, uiState.entryId, uiState.progress.seekEnabled) {
         onDispose {
@@ -131,65 +139,83 @@ fun PlayerScreen(
     val queueEntryClick: (() -> Unit)? = when {
         onOpenQueue != null -> onOpenQueue
         queuePort != null -> {
-            { showInScreenQueue = true }
+            { activeOverlay = PlayerInScreenOverlay.Queue }
         }
         else -> null
     }
+    val hasLyricsScreenEntry = onOpenLyrics != null || lyricsPort != null
 
     Box(modifier = modifier.fillMaxSize()) {
-        if (showInScreenQueue && queuePort != null) {
-            QueueScreen(
-                queuePort = queuePort,
-                playerPort = port,
-                onBack = { showInScreenQueue = false },
-                coverSlot = coverSlot,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            PlayerContent(
-                uiState = uiState,
-                onTogglePlayPause = { controller.togglePlayPause() },
-                onSkipPrevious = { controller.previous() },
-                onSkipNext = { controller.next() },
-                onRetry = { controller.retry() },
-                onSeekChange = { entryId, fraction ->
-                    if (entryId != null) {
-                        val current = activeGestureHolder.gesture
-                        val gesture = if (current != null && current.entryId == entryId) {
-                            current
-                        } else {
-                            controller.beginSeekGesture(expectedEntryId = entryId)?.also {
-                                activeGestureHolder.gesture = it
+        when {
+            activeOverlay == PlayerInScreenOverlay.Queue && queuePort != null -> {
+                QueueScreen(
+                    queuePort = queuePort,
+                    playerPort = port,
+                    onBack = { activeOverlay = PlayerInScreenOverlay.None },
+                    coverSlot = coverSlot,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            activeOverlay == PlayerInScreenOverlay.Lyrics && lyricsPort != null -> {
+                LyricsScreen(
+                    playerPort = port,
+                    lyricsPort = lyricsPort,
+                    accountScope = lyricsScope,
+                    onBack = { activeOverlay = PlayerInScreenOverlay.None },
+                    animationLevel = effectiveAnimationLevel,
+                    enableHighRefresh = false,
+                    coverSlot = coverSlot,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            else -> {
+                PlayerContent(
+                    uiState = uiState,
+                    onTogglePlayPause = { controller.togglePlayPause() },
+                    onSkipPrevious = { controller.previous() },
+                    onSkipNext = { controller.next() },
+                    onRetry = { controller.retry() },
+                    onSeekChange = { entryId, fraction ->
+                        if (entryId != null) {
+                            val current = activeGestureHolder.gesture
+                            val gesture = if (current != null && current.entryId == entryId) {
+                                current
+                            } else {
+                                controller.beginSeekGesture(expectedEntryId = entryId)?.also {
+                                    activeGestureHolder.gesture = it
+                                }
+                            }
+                            if (gesture != null) {
+                                controller.updateSeekFraction(gesture, fraction)
                             }
                         }
-                        if (gesture != null) {
-                            controller.updateSeekFraction(gesture, fraction)
+                    },
+                    onSeekFinish = { entryId ->
+                        val gesture = activeGestureHolder.gesture
+                        if (entryId != null && gesture != null && gesture.entryId == entryId) {
+                            activeGestureHolder.gesture = null
+                            controller.finishSeek(gesture)
                         }
-                    }
-                },
-                onSeekFinish = { entryId ->
-                    val gesture = activeGestureHolder.gesture
-                    if (entryId != null && gesture != null && gesture.entryId == entryId) {
-                        activeGestureHolder.gesture = null
-                        controller.finishSeek(gesture)
-                    }
-                },
-                onCycleRepeatMode = { controller.cycleRepeatMode() },
-                onToggleShuffle = { controller.toggleShuffle() },
-                onLyricsEntryClick = {
-                    if (onOpenLyrics != null) {
-                        onOpenLyrics()
-                    } else {
-                        controller.toggleLyricsPreview()
-                    }
-                },
-                onQueueEntryClick = queueEntryClick,
-                hasExternalLyricsEntry = onOpenLyrics != null,
-                onBack = onBack,
-                animationLevel = effectiveAnimationLevel,
-                coverSlot = coverSlot,
-                modifier = Modifier.fillMaxSize(),
-            )
+                    },
+                    onCycleRepeatMode = { controller.cycleRepeatMode() },
+                    onToggleShuffle = { controller.toggleShuffle() },
+                    onLyricsEntryClick = {
+                        when {
+                            onOpenLyrics != null -> onOpenLyrics()
+                            lyricsPort != null -> activeOverlay = PlayerInScreenOverlay.Lyrics
+                            else -> controller.toggleLyricsPreview()
+                        }
+                    },
+                    onQueueEntryClick = queueEntryClick,
+                    hasExternalLyricsEntry = hasLyricsScreenEntry,
+                    onBack = onBack,
+                    animationLevel = effectiveAnimationLevel,
+                    coverSlot = coverSlot,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }
@@ -1005,6 +1031,12 @@ private fun PlayerLyricsPreviewSection(
             }
         }
     }
+}
+
+private enum class PlayerInScreenOverlay {
+    None,
+    Queue,
+    Lyrics,
 }
 
 private class ActiveSeekGestureHolder {
