@@ -64,3 +64,5 @@
 - 2026-12-23 01:38 CST **W-T16 完成**（agy worker_done）：提交 fb5cc7e——:ui/lyrics 新包（主题/时间轴/状态/控制器/FakeLyricsPort/LyricsScreen）+ 2 个 JVM 测试 + PlayerScreen 真歌词页入口（外部 onOpenLyrics 优先、屏内替换预览、高刷嵌套防回写处理）。
 - 2026-12-23 01:41 CST **W-T18F-FIX2 完成**（agy worker_done）：提交 74ec52b——仅改 HistoryUiControllerTest.kt，以 ManualIoDispatcher 手动出队重构五项竞态测试、补注册前提断言与仅取消回收场景，根因结论待复验核对。
 - 2026-12-23 01:44 CST 两单已 bundle 拣入（bce93a1、8995f3b）并推送，无冲突；R-T16 已派发：task_57877d05f025/ctx_f4f4f668b39f（Codex high）；R-T18F-FIX2 复验已派发：task_11b49bc1a6f1/ctx_ccc050221802（Codex medium，通过硬前提为新集成 run 的 :ui 测试全绿）。
+- 2026-12-23 01:47 CST **W-T16 集成 run 51124191766 回读 FAILURE（测试编译错误）**：LyricsUiControllerTest.kt:634/645/650 三处 'val' cannot be reassigned，:ui 测试源集编译失败——连带使同 run 的 T18F-FIX2 历史测试无法执行（与该单无关）。已通知 R-T16 与 R-T18F-FIX2 两位复核人归因与处置。
+- 2026-12-23 01:52 CST W-T16-FIX1 紧急修复已派发原作者：task_15c8dc344ffd/ctx_e2e3eab06754（agy medium，仅修三处编译错误、不断言语义）。
