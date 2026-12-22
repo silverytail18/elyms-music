@@ -13,7 +13,9 @@ internal sealed interface QrcLinesResult {
         val rawText: String,
         val isWordTimed: Boolean,
         val lines: Snapshot<LyricLine>
-    ) : QrcLinesResult
+    ) : QrcLinesResult {
+        override fun toString() = "Parsed(redacted)"
+    }
 
     data class Failed(val reason: QrcFailureReason, val kind: ResultKind) : QrcLinesResult
 }
@@ -55,10 +57,22 @@ internal object QrcLyricsMapper {
 
     internal fun decodePayload(payload: LyricPayload): DecodedLyricPayload = DecodedLyricPayload(
         songId = payload.songID,
-        lyric = decodeHexToLines(payload.lyric),
-        trans = payload.trans?.takeIf { it.isNotBlank() }?.let(::decodeHexToLines),
-        roma = payload.roma?.takeIf { it.isNotBlank() }?.let(::decodeHexToLines)
+        lyric = decodeField(payload.lyric),
+        trans = payload.trans?.takeIf { it.isNotBlank() }?.let(::decodeField),
+        roma = payload.roma?.takeIf { it.isNotBlank() }?.let(::decodeField)
     )
+
+    // Response flags do not determine the encoding of any individual field.
+    private fun decodeField(value: String): QrcLinesResult {
+        val input = value.trim()
+        if (input.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            return decodeHexToLines(input)
+        }
+        return when (val decoded = QrcDecoder.decodeBase64(input)) {
+            is QrcDecodeResult.Failed -> QrcLinesResult.Failed(decoded.reason, decoded.kind)
+            is QrcDecodeResult.Decoded -> parseDecodedText(decoded.text, counter = null, allowQrc = false)
+        }
+    }
 
     internal fun toLibraryOrThrow(
         scope: AccountScope,
@@ -72,13 +86,14 @@ internal object QrcLyricsMapper {
     internal fun parseDecodedText(text: String): QrcLinesResult =
         parseDecodedText(text, counter = null)
 
-    internal fun parseDecodedText(text: String, counter: ScanCounter?): QrcLinesResult {
+    internal fun parseDecodedText(text: String, counter: ScanCounter?, allowQrc: Boolean = true): QrcLinesResult {
         if (containsDisallowedXmlDeclaration(text)) {
             return formatFailure()
         }
         val looksLikeQrcXml = text.contains("<QrcInfos", ignoreCase = true) ||
             text.contains("<Lyric_1", ignoreCase = true)
         if (looksLikeQrcXml) {
+            if (!allowQrc) return formatFailure()
             val rawContent = extractLyricContentAttribute(text) ?: return formatFailure()
             val content = unescapeXmlEntities(rawContent, counter) ?: return formatFailure()
             val lines = parseQrcContentLines(content, counter)
