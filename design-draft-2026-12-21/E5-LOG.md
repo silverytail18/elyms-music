@@ -8,3 +8,6 @@
 - 2026-12-22 10:47 CST 开工：已读全部指定文档。main 合并 run 50957065091（push，sha ca4d961）回读时为 in_progress（verify 作业运行中，触发约 1 分钟），待其完成后补记结论；上一 main run 50848170376（b18f628）为 success，合并链本身无异常迹象。
 - 2026-12-22 10:49 CST 分支 impl/e5-player-ui 已从 main tip ca4d961 切出并推送 origin。
 - 2026-12-22 10:52 CST 额度门通过：agy 5h 窗剩余 100%（agy usage --json 实读，重置 2026-12-22 15:48 CST；周窗剩余 55%）；Codex 5h 窗已用 21.0%、剩余 79%（被动解析最新会话帧 rollout-2026-12-21T21-54-17，帧文件 mtime 06:38 CST、窗重置 09:19 CST，其后无新会话即无新消耗，未新开会话）。双方均 ≥20%，开工。
+- 2026-12-22 10:56 CST main 合并 run 50957065091 回读完成：**verify success，candidate/sign/publish skipped**（与预期一致），合并核验通过。
+- 2026-12-22 10:58 CST Orca run 已建：run_e6c299322435；协调者终端 coordinator-e5（term_da9e0308…，位于韩国机主仓 worktree）。简报在韩国机 /opt/orca-trial/brief-e5-{codex-fix,codex-contract,agy-player,agy-minibar,agy-motion}.md。
+- 2026-12-22 11:00 CST 第一批 worker 已派发（基线 impl/e5-player-ui@c0cae53）：W-FIX=task_bec7ebfd5c14/ctx_c490ab4f9120（Codex gpt-6.3-astra high，前置修复 2 项，工作区 e5-codex-fix）；W-CON=task_de345e0d1570/ctx_2e474d50eb75（Codex gpt-6.3-astra medium，PlayerPort 契约+引擎适配器，工作区 e5-codex-contract）。T12 待 W-CON 契约冻结后派发。
