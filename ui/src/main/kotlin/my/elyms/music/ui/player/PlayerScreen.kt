@@ -58,9 +58,13 @@ import androidx.compose.ui.unit.dp
 import java.util.UUID
 import my.elyms.music.domain.PlayerPort
 import my.elyms.music.ui.player.motion.AnimationLevel
+import my.elyms.music.ui.player.motion.DegradationPolicy
+import my.elyms.music.ui.player.motion.FrameBudgetSource
 import my.elyms.music.ui.player.motion.PlayerBackgroundLayer
 import my.elyms.music.ui.player.motion.PlayerHighRefreshEffect
 import my.elyms.music.ui.player.motion.RotatingCoverFrame
+import my.elyms.music.ui.player.motion.playerSharedCoverElement
+import my.elyms.music.ui.player.motion.rememberEffectiveAnimationLevel
 
 /**
  * Full-screen player page wired to [PlayerPort].
@@ -74,12 +78,20 @@ fun PlayerScreen(
     onBack: (() -> Unit)? = null,
     onOpenLyrics: (() -> Unit)? = null,
     animationLevel: AnimationLevel = AnimationLevel.LEVEL_0,
+    frameBudgetSource: FrameBudgetSource? = null,
+    degradationPolicy: DegradationPolicy = DegradationPolicy(),
     enableHighRefresh: Boolean = true,
     coverSlot: @Composable (coverKey: String?, modifier: Modifier) -> Unit = { coverKey, slotModifier ->
         CoverSlot(coverKey = coverKey, modifier = slotModifier)
     },
 ) {
     PlayerHighRefreshEffect(enabled = enableHighRefresh)
+
+    val effectiveAnimationLevel = rememberEffectiveAnimationLevel(
+        baseLevel = animationLevel,
+        frameBudgetSource = frameBudgetSource,
+        policy = degradationPolicy,
+    )
 
     val controller = remember(port) {
         PlayerUiController(
@@ -148,7 +160,7 @@ fun PlayerScreen(
         },
         hasExternalLyricsEntry = onOpenLyrics != null,
         onBack = onBack,
-        animationLevel = animationLevel,
+        animationLevel = effectiveAnimationLevel,
         coverSlot = coverSlot,
         modifier = modifier,
     )
@@ -465,7 +477,9 @@ private fun TrackHeroSection(
         ) {
             coverSlot(
                 track.coverKey,
-                Modifier.fillMaxWidth(),
+                Modifier
+                    .fillMaxWidth()
+                    .playerSharedCoverElement(track.coverKey),
             )
         }
 

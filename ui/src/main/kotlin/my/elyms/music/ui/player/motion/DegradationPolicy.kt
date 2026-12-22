@@ -3,17 +3,17 @@ package my.elyms.music.ui.player.motion
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 
 /**
  * Four-tier motion degradation levels aligned with SYNTHESIS §5.
  *
  * - [LEVEL_0]: Baseline tier (dynamic palette flow background, cover rotation while playing,
- *   340 ms expand / 260 ms collapse container transition with spring-like feel; AGSL shader
- *   implementation itself is deferred to E6).
- * - [LEVEL_1]: Static two-color radial gradient (`drawWithCache`), transition kept without spring.
- * - [LEVEL_2]: Static cover image (`CoverSlot`) + semantic scrim, shared/container transition off.
- * - [LEVEL_3]: Solid semantic surface background + 120 ms short fade-in.
+ *   340 ms expand / 260 ms collapse shared container transition with spring bounds feel; AGSL
+ *   shader implementation itself is deferred to E6).
+ * - [LEVEL_1]: Static two-color radial gradient (`drawWithCache`), shared transition kept without spring.
+ * - [LEVEL_2]: Static cover image (`CoverSlot`) + semantic scrim, shared/container transition and
+ *   size interpolation completely disabled (0 ms immediate switch).
+ * - [LEVEL_3]: Solid semantic surface background + 120 ms opacity-only fade (no size/offset motion).
  */
 enum class AnimationLevel {
     LEVEL_0,
@@ -23,9 +23,17 @@ enum class AnimationLevel {
 }
 
 /**
- * Immutable snapshot of runtime performance and accessibility signals fed into [DegradationPolicy].
+ * Immutable snapshot of runtime performance, power, and accessibility signals fed into
+ * [DegradationPolicy].
  *
  * Pure Kotlin value object with no Android runtime dependency.
+ *
+ * Power-save mapping (coordinator decision):
+ * - [powerSave] alone -> target [AnimationLevel.LEVEL_1] (does not push L1 further to L2).
+ * - [powerSave] combined with any frame-budget breach ([isFrameBudgetBreached]) or
+ *   [thermalRiseOverThreshold] -> target [AnimationLevel.LEVEL_2].
+ * - Priority is strictly below [reduceMotionEnabled] and [level2RetestFailed], which still force
+ *   or hold [AnimationLevel.LEVEL_3] immediately.
  */
 data class MotionSignalSnapshot(
     val overBudgetFrameRatio: Float = 0f,
@@ -35,6 +43,7 @@ data class MotionSignalSnapshot(
     val audioUnderrunDetected: Boolean = false,
     val reduceMotionEnabled: Boolean = false,
     val level2RetestFailed: Boolean = false,
+    val powerSave: Boolean = false,
 ) {
     /**
      * Returns true when any §5 Level 0 -> Level 1 frame-budget breach condition holds:
@@ -49,29 +58,97 @@ data class MotionSignalSnapshot(
 }
 
 /**
- * Abstraction supplying [MotionSignalSnapshot] updates to the degradation controller.
+ * Discrete sampling window event emitted by a [FrameBudgetSource].
  *
- * Real frame-metric collection is deferred to E6; E5 injects manual/fake implementations.
+ * Each independent sampling window receives a monotonically increasing [windowId] assigned by the
+ * source, ensuring two consecutive windows with equal [MotionSignalSnapshot] payloads are never
+ * conflated while repeated reads or re-deliveries of the same [windowId] are counted at most once.
+ */
+data class MotionSampleWindow(
+    val windowId: Long,
+    val snapshot: MotionSignalSnapshot,
+)
+
+/**
+ * Callback-based window event source supplying discrete [MotionSampleWindow] samples to the UI
+ * degradation connector.
+ *
+ * Real platform frame-metric collection (GPU P95 / thermal rise / audio underrun sampling) is
+ * deferred to E6; E5 delivers this injectable UI-layer connection point and
+ * [ManualFrameBudgetSource].
  */
 interface FrameBudgetSource {
-    val signals: StateFlow<MotionSignalSnapshot>
+    /**
+     * Most recently emitted sampling window, or `null` before any window has been emitted.
+     * Re-reading this property never creates a new window because [MotionSampleWindow.windowId]
+     * remains unchanged.
+     */
+    val latestWindow: MotionSampleWindow?
+
+    /**
+     * Registers [listener] to receive every discrete sampling window event.
+     * If a window has already been emitted ([latestWindow] != null), implementations may replay
+     * that latest window once on subscription; downstream consumers deduplicate by
+     * [MotionSampleWindow.windowId] so no window is counted twice.
+     */
+    fun observeWindows(listener: (MotionSampleWindow) -> Unit): AutoCloseable
 }
 
 /**
- * Manual / test implementation of [FrameBudgetSource] for E5 verification and JVM unit tests.
+ * Manual / test implementation of [FrameBudgetSource] for E5 UI wiring and JVM unit tests.
+ *
+ * Every call to [emitWindow] assigns a fresh monotonically increasing [MotionSampleWindow.windowId]
+ * and notifies all active observers without conflating equal snapshots.
  */
 class ManualFrameBudgetSource(
-    initial: MotionSignalSnapshot = MotionSignalSnapshot(),
+    initial: MotionSignalSnapshot? = null,
 ) : FrameBudgetSource {
-    private val _signals = MutableStateFlow(initial)
-    override val signals: StateFlow<MotionSignalSnapshot> = _signals.asStateFlow()
+    private val lock = Any()
+    private var nextWindowId: Long = 0L
+    private var _latestWindow: MotionSampleWindow? = null
+    private val listeners = LinkedHashSet<(MotionSampleWindow) -> Unit>()
 
-    fun emit(snapshot: MotionSignalSnapshot) {
-        _signals.value = snapshot
+    init {
+        if (initial != null) {
+            nextWindowId = 1L
+            _latestWindow = MotionSampleWindow(windowId = 1L, snapshot = initial)
+        }
     }
 
-    fun update(transform: (MotionSignalSnapshot) -> MotionSignalSnapshot) {
-        _signals.update(transform)
+    override val latestWindow: MotionSampleWindow?
+        get() = synchronized(lock) { _latestWindow }
+
+    override fun observeWindows(listener: (MotionSampleWindow) -> Unit): AutoCloseable {
+        val initialToDeliver: MotionSampleWindow?
+        synchronized(lock) {
+            listeners.add(listener)
+            initialToDeliver = _latestWindow
+        }
+        if (initialToDeliver != null) {
+            listener(initialToDeliver)
+        }
+        return AutoCloseable {
+            synchronized(lock) {
+                listeners.remove(listener)
+            }
+        }
+    }
+
+    /**
+     * Emits one new discrete sampling window. Consecutive calls with identical [snapshot] values
+     * still produce distinct [MotionSampleWindow.windowId] events.
+     */
+    fun emitWindow(snapshot: MotionSignalSnapshot): MotionSampleWindow {
+        val window: MotionSampleWindow
+        val snapshotListeners: List<(MotionSampleWindow) -> Unit>
+        synchronized(lock) {
+            nextWindowId += 1L
+            window = MotionSampleWindow(windowId = nextWindowId, snapshot = snapshot)
+            _latestWindow = window
+            snapshotListeners = listeners.toList()
+        }
+        snapshotListeners.forEach { it(window) }
+        return window
     }
 }
 
@@ -96,13 +173,18 @@ data class DegradationState(
  *    - `level2RetestFailed == true` -> immediate [AnimationLevel.LEVEL_3] from any level.
  *    - `audioUnderrunDetected == true` -> immediate downgrade to at least [AnimationLevel.LEVEL_2]
  *      (§5 requires zero audio underruns).
- * 3. **Debounced performance signals (hysteresis)**:
+ * 3. **Debounced performance & power signals (hysteresis)**:
  *    - Frame-budget breaches (`overBudgetFrameRatio >= 0.01f`, `gpuFrameTimeP95OverBudget`,
- *      `consecutiveOverBudgetFrames >= 3`) and `thermalRiseOverThreshold` require
- *      [debounceWindowCount] (default `2`) consecutive confirming samples before switching levels.
- *    - Any intervening clean sample resets `consecutiveConfirmations` to `0`, preventing
+ *      `consecutiveOverBudgetFrames >= 3`), `thermalRiseOverThreshold`, and `powerSave` require
+ *      [debounceWindowCount] (default `2`) consecutive confirming windows before switching levels.
+ *    - Power-save mapping:
+ *      - `powerSave` alone -> target [AnimationLevel.LEVEL_1] (at L1 it does not degrade further).
+ *      - `powerSave` combined with any frame-budget breach or `thermalRiseOverThreshold` ->
+ *        target [AnimationLevel.LEVEL_2].
+ *      - Strictly lower priority than `reduceMotionEnabled` / `level2RetestFailed` (L3 hard gates).
+ *    - Any intervening clean window resets `consecutiveConfirmations` to `0`, preventing
  *      single-frame or single-window jitter from causing false downgrades.
- *    - Frame-budget breaches degrade at most one tier per confirmed window (`L0 -> L1`, then
+ *    - Frame-budget breaches alone degrade at most one tier per confirmed window (`L0 -> L1`, then
  *      reset confirmation counter before evaluating `L1 -> L2`), preventing a single burst from
  *      cascading straight from `L0` to `L2`.
  */
@@ -120,6 +202,7 @@ class DegradationPolicy(
         signal: MotionSignalSnapshot,
     ): DegradationState {
         // Hard gate 1: system "reduce motion" or failed Level 2 retest -> immediate LEVEL_3.
+        // Takes priority over audio underrun, thermal rise, frame breaches, and powerSave.
         if (signal.reduceMotionEnabled || signal.level2RetestFailed) {
             return DegradationState(
                 level = AnimationLevel.LEVEL_3,
@@ -177,21 +260,29 @@ class DegradationPolicy(
     private fun computeDebouncedTarget(
         current: AnimationLevel,
         signal: MotionSignalSnapshot,
-    ): AnimationLevel? = when (current) {
-        AnimationLevel.LEVEL_0 -> when {
-            signal.thermalRiseOverThreshold -> AnimationLevel.LEVEL_2
-            signal.isFrameBudgetBreached() -> AnimationLevel.LEVEL_1
-            else -> null
-        }
+    ): AnimationLevel? {
+        val frameBreached = signal.isFrameBudgetBreached()
+        return when (current) {
+            AnimationLevel.LEVEL_0 -> when {
+                // Thermal rise, or powerSave paired with frame-budget breach/thermal rise -> L2.
+                signal.thermalRiseOverThreshold -> AnimationLevel.LEVEL_2
+                signal.powerSave && frameBreached -> AnimationLevel.LEVEL_2
+                // powerSave alone or frame-budget breach alone -> L1.
+                signal.powerSave || frameBreached -> AnimationLevel.LEVEL_1
+                else -> null
+            }
 
-        AnimationLevel.LEVEL_1 -> when {
-            signal.thermalRiseOverThreshold || signal.isFrameBudgetBreached() -> AnimationLevel.LEVEL_2
-            else -> null
-        }
+            AnimationLevel.LEVEL_1 -> when {
+                // Frame-budget breach or thermal rise (with or without powerSave) -> L2.
+                // powerSave alone targets L1, which is already met at L1.
+                signal.thermalRiseOverThreshold || frameBreached -> AnimationLevel.LEVEL_2
+                else -> null
+            }
 
-        AnimationLevel.LEVEL_2,
-        AnimationLevel.LEVEL_3,
-        -> null
+            AnimationLevel.LEVEL_2,
+            AnimationLevel.LEVEL_3,
+            -> null
+        }
     }
 
     companion object {
@@ -210,22 +301,116 @@ class DegradationTracker(
     private val policy: DegradationPolicy = DegradationPolicy(),
     initialLevel: AnimationLevel = AnimationLevel.LEVEL_0,
 ) {
+    private val lock = Any()
     private val _state = MutableStateFlow(DegradationState(level = initialLevel))
     val state: StateFlow<DegradationState> = _state.asStateFlow()
+
+    private var lastProcessedWindowId: Long? = null
 
     val currentLevel: AnimationLevel
         get() = _state.value.level
 
-    fun onSignal(signal: MotionSignalSnapshot): AnimationLevel {
+    fun onSignal(signal: MotionSignalSnapshot): AnimationLevel = synchronized(lock) {
         val next = policy.evaluate(_state.value, signal)
         _state.value = next
-        return next.level
+        next.level
+    }
+
+    /**
+     * Evaluates one discrete [MotionSampleWindow] at most once.
+     *
+     * Any duplicate delivery or re-read carrying a [MotionSampleWindow.windowId] less than or
+     * equal to the last processed window id is ignored without altering pending confirmations.
+     */
+    fun onWindow(window: MotionSampleWindow): AnimationLevel = synchronized(lock) {
+        val lastId = lastProcessedWindowId
+        if (lastId != null && window.windowId <= lastId) {
+            return _state.value.level
+        }
+        lastProcessedWindowId = window.windowId
+        val next = policy.evaluate(_state.value, window.snapshot)
+        _state.value = next
+        next.level
     }
 
     /**
      * Explicit reset for controlled retest sessions only; normal runtime never auto-upgrades.
+     *
+     * Preserves [lastProcessedWindowId] so stale windows emitted prior to the reset are not
+     * re-counted if the source replays [FrameBudgetSource.latestWindow] on resubscription.
      */
     fun resetForRetest(level: AnimationLevel = AnimationLevel.LEVEL_0) {
-        _state.value = DegradationState(level = level)
+        synchronized(lock) {
+            _state.value = DegradationState(level = level)
+        }
+    }
+}
+
+/**
+ * Injectable UI-layer connector bridging a [FrameBudgetSource] to a [DegradationTracker] and
+ * exposing [state] / [currentLevel] to Compose containers and screens.
+ *
+ * Guarantees:
+ * - Each independent sampling window from [FrameBudgetSource.observeWindows] is evaluated exactly
+ *   once (equal consecutive windows count twice; repeated reads or resubscriptions of the same
+ *   window count once; clean windows interrupt pending confirmations).
+ * - Never invokes playback commands or auto-upgrades after degradation.
+ */
+class MotionDegradationController(
+    private val source: FrameBudgetSource,
+    private val tracker: DegradationTracker = DegradationTracker(),
+) : AutoCloseable {
+    constructor(
+        source: FrameBudgetSource,
+        policy: DegradationPolicy,
+        initialLevel: AnimationLevel = AnimationLevel.LEVEL_0,
+    ) : this(
+        source = source,
+        tracker = DegradationTracker(policy = policy, initialLevel = initialLevel),
+    )
+
+    private val lock = Any()
+    private var subscription: AutoCloseable? = null
+
+    val state: StateFlow<DegradationState>
+        get() = tracker.state
+
+    val currentLevel: AnimationLevel
+        get() = tracker.currentLevel
+
+    /**
+     * Subscribes to [FrameBudgetSource.observeWindows] and feeds each window into [tracker].
+     * Idempotent when already started.
+     */
+    fun start() {
+        synchronized(lock) {
+            if (subscription != null) return
+            subscription = source.observeWindows { window ->
+                tracker.onWindow(window)
+            }
+        }
+    }
+
+    /**
+     * Unsubscribes from [FrameBudgetSource]. Safe to call multiple times.
+     */
+    fun stop() {
+        val handle = synchronized(lock) {
+            val existing = subscription
+            subscription = null
+            existing
+        }
+        handle?.close()
+    }
+
+    /**
+     * Explicit retest reset delegating to [DegradationTracker.resetForRetest].
+     */
+    fun resetForRetest(level: AnimationLevel = AnimationLevel.LEVEL_0) {
+        tracker.resetForRetest(level)
+    }
+
+    override fun close() {
+        stop()
     }
 }

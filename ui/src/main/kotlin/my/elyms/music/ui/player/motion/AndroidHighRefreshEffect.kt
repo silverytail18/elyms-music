@@ -22,7 +22,8 @@ class AndroidWindowHighRefreshSink(
     private val window: Window,
 ) : HighRefreshSink {
     override fun apply(request: RefreshRateRequest) {
-        val attrs = window.attributes ?: return
+        val attrs = window.attributes
+            ?: throw IllegalStateException("Window attributes unavailable for high-refresh update")
         when (request) {
             RefreshRateRequest.SystemDefault -> {
                 attrs.preferredDisplayModeId = 0
@@ -73,31 +74,52 @@ fun resolveWindowHighRefreshRequest(
 /**
  * Compose side-effect implementing P11 high-refresh policy on the player/lyrics screen.
  *
- * Visibility contract:
- * - Uses both [Lifecycle] (`ON_RESUME` / `ON_PAUSE`) and Compose [DisposableEffect] so high
- *   refresh is active strictly while the screen is both composed and resumed, and is immediately
- *   restored to system default when leaving the screen or backgrounding the activity.
+ * Visibility & failure-isolation contract:
+ * - Uses both [Lifecycle] (`ON_RESUME` / `ON_PAUSE` / `ON_STOP` / `ON_DESTROY`) and Compose
+ *   [DisposableEffect] so high refresh is active strictly while the screen is both composed and
+ *   resumed, and is restored to system default on exit or backgrounding.
+ * - Recoverable platform exceptions (window resolution, display mode query, attribute write,
+ *   restore write) are isolated inside the high-refresh boundary and never propagate into the
+ *   player screen lifecycle.
+ * - If restore fails on `ON_PAUSE`, [HighRefreshRequester.isHighRefreshActive] stays `true` so
+ *   subsequent `ON_STOP` / `ON_DESTROY` / `onDispose` events automatically retry restoration.
  * - Gracefully no-ops in Compose previews or non-Activity contexts where no [Window] exists.
  */
 @Composable
 fun PlayerHighRefreshEffect(
     enabled: Boolean = true,
+    requesterOverride: HighRefreshRequester? = null,
 ) {
     if (!enabled) return
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val window = remember(context) { findHostActivity(context)?.window } ?: return
-    val requester = remember(window) {
-        HighRefreshRequester(
-            sink = AndroidWindowHighRefreshSink(window),
-            targetRequestProvider = { resolveWindowHighRefreshRequest(window) },
-        )
+    val requester = if (requesterOverride != null) {
+        requesterOverride
+    } else {
+        val window = remember(context) {
+            try {
+                findHostActivity(context)?.window
+            } catch (_: Exception) {
+                null
+            }
+        } ?: return
+        remember(window) {
+            HighRefreshRequester(
+                sink = AndroidWindowHighRefreshSink(window),
+                targetRequestProvider = { resolveWindowHighRefreshRequest(window) },
+            )
+        }
     }
 
     DisposableEffect(lifecycleOwner, requester) {
         val lifecycle = lifecycleOwner.lifecycle
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+        val isResumed = try {
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        } catch (_: Exception) {
+            false
+        }
+        if (isResumed) {
             requester.onScreenVisible()
         }
         val observer = LifecycleEventObserver { _, event ->
@@ -111,9 +133,20 @@ fun PlayerHighRefreshEffect(
                 else -> Unit
             }
         }
-        lifecycle.addObserver(observer)
+        val observerAdded = try {
+            lifecycle.addObserver(observer)
+            true
+        } catch (_: Exception) {
+            false
+        }
         onDispose {
-            lifecycle.removeObserver(observer)
+            if (observerAdded) {
+                try {
+                    lifecycle.removeObserver(observer)
+                } catch (_: Exception) {
+                    // Isolate lifecycle teardown failure within high-refresh boundary.
+                }
+            }
             requester.onScreenHidden()
         }
     }

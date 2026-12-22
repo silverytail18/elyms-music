@@ -14,7 +14,13 @@ object PlayerMotionSpec {
     /** Player -> mini-bar collapse transition duration in milliseconds (§5). */
     const val COLLAPSE_DURATION_MS: Int = 260
 
-    /** Level 3 solid background short fade-in duration in milliseconds (§5). */
+    /** Auxiliary cross-fade duration paired with Level 0 container transition in milliseconds. */
+    const val LEVEL_0_AUXILIARY_FADE_DURATION_MS: Int = 160
+
+    /** Auxiliary cross-fade duration paired with Level 1 container transition in milliseconds. */
+    const val LEVEL_1_AUXILIARY_FADE_DURATION_MS: Int = 140
+
+    /** Level 3 solid background and container opacity-only fade duration in milliseconds (§5). */
     const val LEVEL_3_FADE_DURATION_MS: Int = 120
 
     /** Track-switch background palette crossfade duration in milliseconds (§5). */
@@ -25,6 +31,50 @@ object PlayerMotionSpec {
 
     /** Slow vinyl-like cover rotation angular velocity (18 deg/s => 20 s per full turn). */
     const val COVER_ROTATION_DEG_PER_SEC: Float = 18f
+
+    /** Damping ratio for Level 0 shared-element/bounds spring expand transition. */
+    const val LEVEL_0_SPRING_DAMPING_RATIO: Float = 0.82f
+
+    /** Stiffness for Level 0 shared-element/bounds spring expand transition. */
+    const val LEVEL_0_SPRING_STIFFNESS: Float = 400f
+
+    /** Stable shared-bounds key linking the mini-bar slot and full-screen player slot. */
+    const val SHARED_CONTAINER_KEY: String = "elyms_player_expandable_container"
+
+    /** Stable shared-element key prefix linking the mini-bar cover and full-screen hero cover. */
+    const val SHARED_COVER_KEY_PREFIX: String = "elyms_player_shared_cover:"
+}
+
+/**
+ * Deterministic shared-element key pairing the mini-bar cover and player hero cover for a track.
+ */
+fun resolveSharedCoverElementKey(coverKey: String?): String =
+    "${PlayerMotionSpec.SHARED_COVER_KEY_PREFIX}${coverKey?.trim().orEmpty()}"
+
+/**
+ * Result of converting a frame nanosecond delta into whole elapsed milliseconds plus carried
+ * sub-millisecond remainder so high-refresh frames (e.g. 120 Hz = 8.33 ms) do not lose time to
+ * per-frame integer truncation.
+ */
+data class FrameDeltaAccumulation(
+    val elapsedMs: Long,
+    val remainderNanos: Long,
+)
+
+/**
+ * Accumulates [deltaNanos] with [remainderNanos] into whole milliseconds and remaining nanoseconds.
+ */
+fun accumulateFrameMillis(
+    deltaNanos: Long,
+    remainderNanos: Long = 0L,
+): FrameDeltaAccumulation {
+    val safeDelta = deltaNanos.coerceAtLeast(0L)
+    val safeRemainder = remainderNanos.coerceAtLeast(0L)
+    val totalNanos = safeDelta + safeRemainder
+    return FrameDeltaAccumulation(
+        elapsedMs = totalNanos / 1_000_000L,
+        remainderNanos = totalNanos % 1_000_000L,
+    )
 }
 
 /**

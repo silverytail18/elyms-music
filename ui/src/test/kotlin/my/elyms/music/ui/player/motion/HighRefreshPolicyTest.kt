@@ -1,5 +1,9 @@
 package my.elyms.music.ui.player.motion
 
+import my.elyms.music.domain.PlayerPhase
+import my.elyms.music.ui.player.FakePlayerPort
+import my.elyms.music.ui.player.PlayerPortCommand
+import my.elyms.music.ui.player.PlayerUiController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -124,5 +128,174 @@ class HighRefreshPolicyTest {
                 supportedModes = emptyList(),
             ),
         )
+    }
+
+    @Test
+    fun modeQueryFailureIsIsolatedLeavesPlayerSubscriptionHealthyAndRetriesSuccessfully() {
+        val port = FakePlayerPort.samplePlaying()
+        val playerController = PlayerUiController(port = port)
+        playerController.start()
+        try {
+            var queryAttempts = 0
+            val recorded = mutableListOf<RefreshRateRequest>()
+            val failures = mutableListOf<HighRefreshFailurePhase>()
+            val target = RefreshRateRequest.PreferHighRefresh(
+                preferredModeId = 3,
+                preferredRefreshRateHz = 120f,
+            )
+
+            val requester = HighRefreshRequester(
+                sink = HighRefreshSink { recorded += it },
+                targetRequestProvider = {
+                    queryAttempts += 1
+                    if (queryAttempts == 1) {
+                        throw IllegalStateException("Display mode query failed")
+                    }
+                    target
+                },
+                onFailure = { phase, _ -> failures += phase },
+            )
+
+            // 1st attempt fails during mode query -> isolated, inactive, sink not touched.
+            assertFalse(requester.onScreenVisible())
+            assertFalse(requester.isHighRefreshActive)
+            assertTrue(recorded.isEmpty())
+            assertEquals(listOf(HighRefreshFailurePhase.QUERY_MODE), failures)
+
+            // Player subscription and commands remain completely unaffected.
+            assertEquals(1, port.activeObserverCount)
+            port.advancePosition(60_000L)
+            assertEquals(60_000L, playerController.state.value.progress.positionMs)
+            assertTrue(playerController.togglePlayPause())
+            assertEquals(listOf<PlayerPortCommand>(PlayerPortCommand.Pause), port.recordedCommands)
+
+            // Retry succeeds cleanly.
+            assertTrue(requester.onScreenVisible())
+            assertTrue(requester.isHighRefreshActive)
+            assertEquals(listOf<RefreshRateRequest>(target), recorded)
+        } finally {
+            playerController.close()
+        }
+    }
+
+    @Test
+    fun applyWriteFailureIsIsolatedKeepsInactiveStateLeavesPlayerHealthyAndRetriesSuccessfully() {
+        val port = FakePlayerPort.samplePlaying()
+        val playerController = PlayerUiController(port = port)
+        playerController.start()
+        try {
+            var applyAttempts = 0
+            val succeeded = mutableListOf<RefreshRateRequest>()
+            val failures = mutableListOf<HighRefreshFailurePhase>()
+            val target = RefreshRateRequest.PreferHighRefresh(
+                preferredModeId = 2,
+                preferredRefreshRateHz = 120f,
+            )
+
+            val requester = HighRefreshRequester(
+                sink = HighRefreshSink { request ->
+                    if (request is RefreshRateRequest.PreferHighRefresh) {
+                        applyAttempts += 1
+                        if (applyAttempts == 1) {
+                            throw SecurityException("Window attributes write rejected")
+                        }
+                    }
+                    succeeded += request
+                },
+                targetRequestProvider = { target },
+                onFailure = { phase, _ -> failures += phase },
+            )
+
+            // 1st apply fails -> exception isolated, state remains inactive so retry is possible.
+            assertFalse(requester.onScreenVisible())
+            assertFalse(requester.isHighRefreshActive)
+            assertTrue(succeeded.isEmpty())
+            assertEquals(listOf(HighRefreshFailurePhase.APPLY_HIGH_REFRESH), failures)
+
+            // Player subscription & state updates stay healthy.
+            assertEquals(1, port.activeObserverCount)
+            port.advancePhase(PlayerPhase.Paused)
+            assertFalse(playerController.state.value.controls.isPlaying)
+            assertTrue(playerController.togglePlayPause())
+            assertEquals(listOf<PlayerPortCommand>(PlayerPortCommand.Play), port.recordedCommands)
+
+            // Retry succeeds and marks active; subsequent hide restores default.
+            assertTrue(requester.onScreenVisible())
+            assertTrue(requester.isHighRefreshActive)
+            assertEquals(listOf<RefreshRateRequest>(target), succeeded)
+
+            assertTrue(requester.onScreenHidden())
+            assertFalse(requester.isHighRefreshActive)
+            assertEquals(listOf(target, RefreshRateRequest.SystemDefault), succeeded)
+        } finally {
+            playerController.close()
+        }
+    }
+
+    @Test
+    fun restoreWriteFailureIsIsolatedPreservesRetryOpportunityLeavesPlayerHealthyAndRetriesSuccessfully() {
+        val port = FakePlayerPort.samplePlaying()
+        val playerController = PlayerUiController(port = port)
+        playerController.start()
+        try {
+            var restoreAttempts = 0
+            val succeeded = mutableListOf<RefreshRateRequest>()
+            val failures = mutableListOf<HighRefreshFailurePhase>()
+            val target = RefreshRateRequest.PreferHighRefresh(
+                preferredModeId = 4,
+                preferredRefreshRateHz = 120f,
+            )
+
+            val requester = HighRefreshRequester(
+                sink = HighRefreshSink { request ->
+                    if (request is RefreshRateRequest.SystemDefault) {
+                        restoreAttempts += 1
+                        if (restoreAttempts == 1) {
+                            throw RuntimeException("Window restore failed on pause")
+                        }
+                    }
+                    succeeded += request
+                },
+                targetRequestProvider = { target },
+                onFailure = { phase, _ -> failures += phase },
+            )
+
+            assertTrue(requester.onScreenVisible())
+            assertTrue(requester.isHighRefreshActive)
+
+            // 1st restore fails -> exception isolated AND active stays true so retry is NOT swallowed.
+            assertFalse(requester.onScreenHidden())
+            assertTrue(requester.isHighRefreshActive)
+            assertEquals(listOf(HighRefreshFailurePhase.RESTORE_DEFAULT), failures)
+            assertEquals(listOf<RefreshRateRequest>(target), succeeded)
+
+            // Player subscription continues receiving updates without interruption.
+            assertEquals(1, port.activeObserverCount)
+            port.advancePosition(90_000L)
+            assertEquals(90_000L, playerController.state.value.progress.positionMs)
+
+            // Subsequent hide/stop/dispose retries restore and succeeds.
+            assertTrue(requester.onScreenHidden())
+            assertFalse(requester.isHighRefreshActive)
+            assertEquals(listOf(target, RefreshRateRequest.SystemDefault), succeeded)
+
+            // Once restored, further hide calls are idempotent no-ops.
+            assertTrue(requester.onScreenHidden())
+            assertEquals(2, succeeded.size)
+        } finally {
+            playerController.close()
+        }
+    }
+
+    @Test
+    fun onFailureCallbackExceptionDoesNotEscapeHighRefreshBoundary() {
+        val requester = HighRefreshRequester(
+            sink = HighRefreshSink { throw RuntimeException("Write failed") },
+            targetRequestProvider = { RefreshRateRequest.PreferHighRefresh(1, 120f) },
+            onFailure = { _, _ -> throw IllegalStateException("Logger failed") },
+        )
+
+        assertFalse(requester.onScreenVisible())
+        assertFalse(requester.isHighRefreshActive)
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.UUID
+import my.elyms.music.ui.player.motion.playerSharedCoverElement
 
 /**
  * Progress representation for the 2dp hairline bar at the bottom of [MiniPlayerBar].
@@ -135,7 +136,9 @@ fun MiniPlayerBar(
             ) {
                 coverSlot(
                     miniState.coverKey,
-                    Modifier.size(44.dp),
+                    Modifier
+                        .size(44.dp)
+                        .playerSharedCoverElement(miniState.coverKey),
                 )
 
                 Spacer(modifier = Modifier.width(12.dp))

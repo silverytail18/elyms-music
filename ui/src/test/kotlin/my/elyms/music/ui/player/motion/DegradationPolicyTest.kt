@@ -219,27 +219,289 @@ class DegradationPolicyTest {
     }
 
     @Test
-    fun manualFrameBudgetSourceAndTrackerDriveTransitionsAndExplicitRetestReset() {
+    fun targetSwitchFromFrameBreachToThermalResetsCountToOneAndReduceMotionClearsPending() {
+        var state = DegradationState(level = AnimationLevel.LEVEL_0)
+
+        // 1st window: frame breach -> pending L1, count = 1.
+        state = policy.evaluate(state, MotionSignalSnapshot(gpuFrameTimeP95OverBudget = true))
+        assertEquals(AnimationLevel.LEVEL_0, state.level)
+        assertEquals(AnimationLevel.LEVEL_1, state.pendingTarget)
+        assertEquals(1, state.consecutiveConfirmations)
+
+        // 2nd window: switches to thermal rise -> target changes L1 -> L2, count stays 1 (reset).
+        state = policy.evaluate(state, MotionSignalSnapshot(thermalRiseOverThreshold = true))
+        assertEquals(AnimationLevel.LEVEL_0, state.level)
+        assertEquals(AnimationLevel.LEVEL_2, state.pendingTarget)
+        assertEquals(1, state.consecutiveConfirmations)
+
+        // 3rd window: reduce motion interrupts immediately -> L3, pending cleared.
+        state = policy.evaluate(state, MotionSignalSnapshot(reduceMotionEnabled = true))
+        assertEquals(AnimationLevel.LEVEL_3, state.level)
+        assertNull(state.pendingTarget)
+        assertEquals(0, state.consecutiveConfirmations)
+    }
+
+    @Test
+    fun powerSaveAloneTargetsLevel1AndDoesNotDegradeFurtherFromLevel1() {
+        val powerSaveOnly = MotionSignalSnapshot(powerSave = true)
+
+        // From LEVEL_0: 2 confirming windows move to LEVEL_1.
+        var state = DegradationState(level = AnimationLevel.LEVEL_0)
+        state = policy.evaluate(state, powerSaveOnly)
+        assertEquals(AnimationLevel.LEVEL_0, state.level)
+        assertEquals(AnimationLevel.LEVEL_1, state.pendingTarget)
+        assertEquals(1, state.consecutiveConfirmations)
+
+        state = policy.evaluate(state, powerSaveOnly)
+        assertEquals(AnimationLevel.LEVEL_1, state.level)
+        assertNull(state.pendingTarget)
+        assertEquals(0, state.consecutiveConfirmations)
+
+        // Already at LEVEL_1: powerSave alone must stay at LEVEL_1 (never escalate to LEVEL_2).
+        repeat(4) {
+            state = policy.evaluate(state, powerSaveOnly)
+            assertEquals(AnimationLevel.LEVEL_1, state.level)
+            assertNull(state.pendingTarget)
+            assertEquals(0, state.consecutiveConfirmations)
+        }
+    }
+
+    @Test
+    fun powerSaveCombinedWithFrameBreachOrThermalRiseTargetsLevel2() {
+        val combinedSignals = listOf(
+            MotionSignalSnapshot(powerSave = true, overBudgetFrameRatio = 0.01f),
+            MotionSignalSnapshot(powerSave = true, gpuFrameTimeP95OverBudget = true),
+            MotionSignalSnapshot(powerSave = true, consecutiveOverBudgetFrames = 3),
+            MotionSignalSnapshot(powerSave = true, thermalRiseOverThreshold = true),
+        )
+
+        for (signal in combinedSignals) {
+            // From LEVEL_0 -> target L2 -> confirmed L2.
+            var fromL0 = DegradationState(level = AnimationLevel.LEVEL_0)
+            fromL0 = policy.evaluate(fromL0, signal)
+            assertEquals(AnimationLevel.LEVEL_0, fromL0.level)
+            assertEquals(AnimationLevel.LEVEL_2, fromL0.pendingTarget)
+            assertEquals(1, fromL0.consecutiveConfirmations)
+
+            fromL0 = policy.evaluate(fromL0, signal)
+            assertEquals(AnimationLevel.LEVEL_2, fromL0.level)
+            assertNull(fromL0.pendingTarget)
+            assertEquals(0, fromL0.consecutiveConfirmations)
+
+            // From LEVEL_1 -> target L2 -> confirmed L2.
+            var fromL1 = DegradationState(level = AnimationLevel.LEVEL_1)
+            fromL1 = policy.evaluate(fromL1, signal)
+            assertEquals(AnimationLevel.LEVEL_1, fromL1.level)
+            assertEquals(AnimationLevel.LEVEL_2, fromL1.pendingTarget)
+            assertEquals(1, fromL1.consecutiveConfirmations)
+
+            fromL1 = policy.evaluate(fromL1, signal)
+            assertEquals(AnimationLevel.LEVEL_2, fromL1.level)
+        }
+    }
+
+    @Test
+    fun powerSavePriorityStaysBelowReduceMotionLevel2RetestFailureAndUnderrun() {
+        // Reduce motion + powerSave -> immediate LEVEL_3 from any level.
+        val reduceAndPowerSave = MotionSignalSnapshot(
+            powerSave = true,
+            gpuFrameTimeP95OverBudget = true,
+            reduceMotionEnabled = true,
+        )
+        for (start in AnimationLevel.entries) {
+            val next = policy.evaluate(DegradationState(level = start), reduceAndPowerSave)
+            assertEquals(AnimationLevel.LEVEL_3, next.level)
+            assertNull(next.pendingTarget)
+            assertEquals(0, next.consecutiveConfirmations)
+        }
+
+        // Level 2 retest failure + powerSave -> immediate LEVEL_3.
+        val retestFailAndPowerSave = MotionSignalSnapshot(
+            powerSave = true,
+            level2RetestFailed = true,
+        )
+        assertEquals(
+            AnimationLevel.LEVEL_3,
+            policy.evaluate(DegradationState(level = AnimationLevel.LEVEL_2), retestFailAndPowerSave).level,
+        )
+
+        // Already at LEVEL_3 + powerSave -> holds LEVEL_3.
+        assertEquals(
+            AnimationLevel.LEVEL_3,
+            policy.evaluate(DegradationState(level = AnimationLevel.LEVEL_3), MotionSignalSnapshot(powerSave = true)).level,
+        )
+
+        // Audio underrun + powerSave -> immediate LEVEL_2 from LEVEL_0.
+        assertEquals(
+            AnimationLevel.LEVEL_2,
+            policy.evaluate(
+                DegradationState(level = AnimationLevel.LEVEL_0),
+                MotionSignalSnapshot(powerSave = true, audioUnderrunDetected = true),
+            ).level,
+        )
+    }
+
+    @Test
+    fun connectorCountsTwoEqualConsecutiveWindowsTwice() {
+        val source = ManualFrameBudgetSource()
+        val controller = MotionDegradationController(
+            source = source,
+            policy = DegradationPolicy(debounceWindowCount = 2),
+        )
+        controller.start()
+        try {
+            val gpuBreach = MotionSignalSnapshot(gpuFrameTimeP95OverBudget = true)
+
+            val first = source.emitWindow(gpuBreach)
+            assertEquals(1L, first.windowId)
+            assertEquals(AnimationLevel.LEVEL_0, controller.currentLevel)
+            assertEquals(AnimationLevel.LEVEL_1, controller.state.value.pendingTarget)
+            assertEquals(1, controller.state.value.consecutiveConfirmations)
+
+            // Identical snapshot in a second independent sampling window must NOT be conflated.
+            val second = source.emitWindow(gpuBreach)
+            assertEquals(2L, second.windowId)
+            assertEquals(AnimationLevel.LEVEL_1, controller.currentLevel)
+            assertNull(controller.state.value.pendingTarget)
+            assertEquals(0, controller.state.value.consecutiveConfirmations)
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
+    fun connectorCountsSingleWindowOnlyOnceAcrossRepeatedReadsAndResubscribe() {
         val source = ManualFrameBudgetSource()
         val tracker = DegradationTracker(policy = DegradationPolicy(debounceWindowCount = 2))
+        val controller = MotionDegradationController(source = source, tracker = tracker)
+        controller.start()
+        try {
+            val singleWindow = source.emitWindow(MotionSignalSnapshot(gpuFrameTimeP95OverBudget = true))
+            assertEquals(AnimationLevel.LEVEL_0, controller.currentLevel)
+            assertEquals(1, controller.state.value.consecutiveConfirmations)
 
-        assertEquals(AnimationLevel.LEVEL_0, tracker.currentLevel)
+            // Repeatedly reading latestWindow and feeding the same window again must NOT count twice.
+            repeat(3) {
+                val reread = source.latestWindow!!
+                assertEquals(singleWindow.windowId, reread.windowId)
+                tracker.onWindow(reread)
+            }
+            assertEquals(AnimationLevel.LEVEL_0, controller.currentLevel)
+            assertEquals(1, controller.state.value.consecutiveConfirmations)
 
-        source.emit(MotionSignalSnapshot(gpuFrameTimeP95OverBudget = true))
-        tracker.onSignal(source.signals.value)
-        assertEquals(AnimationLevel.LEVEL_0, tracker.currentLevel)
+            // Stopping and restarting replays latestWindow with the same windowId -> still counted once.
+            controller.stop()
+            controller.start()
+            assertEquals(AnimationLevel.LEVEL_0, controller.currentLevel)
+            assertEquals(1, controller.state.value.consecutiveConfirmations)
+        } finally {
+            controller.close()
+        }
+    }
 
-        tracker.onSignal(source.signals.value)
-        assertEquals(AnimationLevel.LEVEL_1, tracker.currentLevel)
+    @Test
+    fun connectorCleanWindowInterruptsPendingConfirmation() {
+        val source = ManualFrameBudgetSource()
+        val controller = MotionDegradationController(
+            source = source,
+            policy = DegradationPolicy(debounceWindowCount = 2),
+        )
+        controller.start()
+        try {
+            val gpuBreach = MotionSignalSnapshot(gpuFrameTimeP95OverBudget = true)
+            val clean = MotionSignalSnapshot()
 
-        // Clean signals do not auto-upgrade.
-        source.emit(MotionSignalSnapshot())
-        tracker.onSignal(source.signals.value)
-        tracker.onSignal(source.signals.value)
-        assertEquals(AnimationLevel.LEVEL_1, tracker.currentLevel)
+            source.emitWindow(gpuBreach)
+            assertEquals(AnimationLevel.LEVEL_0, controller.currentLevel)
+            assertEquals(1, controller.state.value.consecutiveConfirmations)
 
-        // Explicit retest reset restores LEVEL_0.
-        tracker.resetForRetest()
-        assertEquals(AnimationLevel.LEVEL_0, tracker.currentLevel)
+            // Intervening clean window clears pending target and count.
+            source.emitWindow(clean)
+            assertEquals(AnimationLevel.LEVEL_0, controller.currentLevel)
+            assertNull(controller.state.value.pendingTarget)
+            assertEquals(0, controller.state.value.consecutiveConfirmations)
+
+            // Next breach starts fresh at 1, does not degrade yet.
+            source.emitWindow(gpuBreach)
+            assertEquals(AnimationLevel.LEVEL_0, controller.currentLevel)
+            assertEquals(1, controller.state.value.consecutiveConfirmations)
+
+            // Second consecutive breach confirms LEVEL_1.
+            source.emitWindow(gpuBreach)
+            assertEquals(AnimationLevel.LEVEL_1, controller.currentLevel)
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
+    fun connectorReduceMotionImmediatelyForcesLevel3LiveAndOnInitialReplay() {
+        // Live emission while subscribed.
+        val liveSource = ManualFrameBudgetSource()
+        val liveController = MotionDegradationController(source = liveSource)
+        liveController.start()
+        try {
+            assertEquals(AnimationLevel.LEVEL_0, liveController.currentLevel)
+            liveSource.emitWindow(MotionSignalSnapshot(reduceMotionEnabled = true))
+            assertEquals(AnimationLevel.LEVEL_3, liveController.currentLevel)
+        } finally {
+            liveController.close()
+        }
+
+        // Pre-emitted window before subscription starts -> immediately lands on LEVEL_3 on start().
+        val preloadedSource = ManualFrameBudgetSource(
+            initial = MotionSignalSnapshot(reduceMotionEnabled = true),
+        )
+        val preloadedController = MotionDegradationController(source = preloadedSource)
+        assertEquals(AnimationLevel.LEVEL_0, preloadedController.currentLevel)
+        preloadedController.start()
+        try {
+            assertEquals(AnimationLevel.LEVEL_3, preloadedController.currentLevel)
+        } finally {
+            preloadedController.close()
+        }
+    }
+
+    @Test
+    fun connectorHoldsDegradedLevelAfterRecoveryAndRetestResetIgnoresStaleWindow() {
+        val source = ManualFrameBudgetSource()
+        val controller = MotionDegradationController(
+            source = source,
+            policy = DegradationPolicy(debounceWindowCount = 2),
+        )
+        controller.start()
+        try {
+            val powerSave = MotionSignalSnapshot(powerSave = true)
+            source.emitWindow(powerSave)
+            source.emitWindow(powerSave)
+            assertEquals(AnimationLevel.LEVEL_1, controller.currentLevel)
+
+            // Recovering clean windows never auto-upgrade.
+            repeat(5) {
+                source.emitWindow(MotionSignalSnapshot())
+                assertEquals(AnimationLevel.LEVEL_1, controller.currentLevel)
+            }
+
+            // Degrade again with a fresh breach window, then explicitly reset for retest.
+            source.emitWindow(MotionSignalSnapshot(reduceMotionEnabled = true))
+            assertEquals(AnimationLevel.LEVEL_3, controller.currentLevel)
+
+            controller.resetForRetest()
+            assertEquals(AnimationLevel.LEVEL_0, controller.currentLevel)
+
+            // Resubscribing must NOT re-apply the stale pre-reset reduceMotion window.
+            controller.stop()
+            controller.start()
+            assertEquals(AnimationLevel.LEVEL_0, controller.currentLevel)
+
+            // Fresh post-reset windows work normally.
+            source.emitWindow(powerSave)
+            assertEquals(AnimationLevel.LEVEL_0, controller.currentLevel)
+            assertEquals(1, controller.state.value.consecutiveConfirmations)
+            source.emitWindow(powerSave)
+            assertEquals(AnimationLevel.LEVEL_1, controller.currentLevel)
+        } finally {
+            controller.close()
+        }
     }
 }

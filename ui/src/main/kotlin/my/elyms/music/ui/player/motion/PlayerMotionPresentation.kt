@@ -1,27 +1,33 @@
 package my.elyms.music.ui.player.motion
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -41,7 +48,84 @@ import kotlin.math.cos
 import kotlin.math.sin
 import my.elyms.music.ui.player.CoverSlot
 
-private val L0_SPRING_EXPAND_EASING = CubicBezierEasing(0.22f, 1.08f, 0.36f, 1f)
+/**
+ * Compose connection point wiring an injectable [FrameBudgetSource] into
+ * [MotionDegradationController] and exposing the resulting [AnimationLevel] to UI containers
+ * and screens.
+ *
+ * - When [frameBudgetSource] is `null`, returns [baseLevel] directly.
+ * - When [frameBudgetSource] is non-null, subscribes to discrete [MotionSampleWindow] events
+ *   while composed, never auto-upgrades, and returns the stricter (more degraded) of [baseLevel]
+ *   and the controller's active level.
+ */
+@Composable
+fun rememberEffectiveAnimationLevel(
+    baseLevel: AnimationLevel = AnimationLevel.LEVEL_0,
+    frameBudgetSource: FrameBudgetSource? = null,
+    policy: DegradationPolicy = DegradationPolicy(),
+): AnimationLevel {
+    if (frameBudgetSource == null) return baseLevel
+
+    val controller = remember(frameBudgetSource, policy) {
+        MotionDegradationController(
+            source = frameBudgetSource,
+            policy = policy,
+            initialLevel = baseLevel,
+        )
+    }
+
+    DisposableEffect(controller) {
+        controller.start()
+        onDispose { controller.stop() }
+    }
+
+    val degradationState by controller.state.collectAsState()
+    return if (baseLevel > degradationState.level) baseLevel else degradationState.level
+}
+
+/**
+ * Shared-transition context provided inside [PlayerExpandableContainer] so nested slots
+ * (such as `MiniPlayerBar` and `PlayerScreen` hero covers) can attach real Compose
+ * `sharedElement` modifiers while remaining standalone-safe outside the container.
+ */
+@ExperimentalSharedTransitionApi
+internal data class PlayerSharedTransitionContext(
+    val sharedTransitionScope: SharedTransitionScope,
+    val animatedVisibilityScope: AnimatedVisibilityScope,
+    val level: AnimationLevel,
+    val expanding: Boolean,
+)
+
+@ExperimentalSharedTransitionApi
+internal val LocalPlayerSharedTransition = compositionLocalOf<PlayerSharedTransitionContext?> { null }
+
+/**
+ * Attaches Compose `sharedElement` association to a cover composable when hosted inside
+ * [PlayerExpandableContainer] at [AnimationLevel.LEVEL_0] or [AnimationLevel.LEVEL_1].
+ *
+ * Strictly a no-op outside [PlayerExpandableContainer] or at
+ * [AnimationLevel.LEVEL_2] / [AnimationLevel.LEVEL_3].
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun Modifier.playerSharedCoverElement(
+    coverKey: String?,
+): Modifier {
+    val sharedContext = LocalPlayerSharedTransition.current ?: return this
+    val boundsTransform = buildPlayerSharedBoundsTransform(
+        level = sharedContext.level,
+        expanding = sharedContext.expanding,
+    ) ?: return this
+
+    val elementKey = resolveSharedCoverElementKey(coverKey)
+    return with(sharedContext.sharedTransitionScope) {
+        this@playerSharedCoverElement.sharedElement(
+            rememberSharedContentState(key = elementKey),
+            sharedContext.animatedVisibilityScope,
+            boundsTransform = boundsTransform,
+        )
+    }
+}
 
 /**
  * Single-switch player background layer implementing all four SYNTHESIS §5 degradation tiers.
@@ -291,17 +375,24 @@ fun RotatingCoverFrame(
         }
         if (!isPlaying) return@LaunchedEffect
 
+        var remainderNanos = 0L
         var lastFrameNanos = withFrameNanos { it }
         while (true) {
             val nowNanos = withFrameNanos { it }
-            val deltaMs = ((nowNanos - lastFrameNanos).coerceAtLeast(0L)) / 1_000_000L
-            lastFrameNanos = nowNanos
-            rotationDegrees = advanceCoverRotation(
-                currentDegrees = rotationDegrees,
-                deltaMs = deltaMs,
-                isPlaying = true,
-                level = level,
+            val step = accumulateFrameMillis(
+                deltaNanos = nowNanos - lastFrameNanos,
+                remainderNanos = remainderNanos,
             )
+            lastFrameNanos = nowNanos
+            remainderNanos = step.remainderNanos
+            if (step.elapsedMs > 0L) {
+                rotationDegrees = advanceCoverRotation(
+                    currentDegrees = rotationDegrees,
+                    deltaMs = step.elapsedMs,
+                    isPlaying = true,
+                    level = level,
+                )
+            }
         }
     }
 
@@ -315,13 +406,151 @@ fun RotatingCoverFrame(
 }
 
 /**
- * Container transform between [MiniPlayerBar] and full-screen [PlayerScreen] governed by a single
- * [AnimationLevel] switch:
- * - [AnimationLevel.LEVEL_0]: 340 ms expand (with spring-like overshoot) / 260 ms collapse.
- * - [AnimationLevel.LEVEL_1]: 340 ms expand / 260 ms collapse without spring/scale bounce.
- * - [AnimationLevel.LEVEL_2]: Shared/container transition disabled (immediate cut, 0 ms).
- * - [AnimationLevel.LEVEL_3]: 120 ms short cross-fade only.
+ * Builds the [ContentTransform] (including explicit [SizeTransform] control) used by
+ * [PlayerExpandableContainer] for each [AnimationLevel]:
+ * - [AnimationLevel.LEVEL_0]: 340 ms expand / 260 ms collapse opacity & size interpolation paired
+ *   with [PlayerMotionSpec.LEVEL_0_AUXILIARY_FADE_DURATION_MS] (160 ms) auxiliary fade.
+ * - [AnimationLevel.LEVEL_1]: 340 ms expand / 260 ms collapse opacity & size interpolation paired
+ *   with [PlayerMotionSpec.LEVEL_1_AUXILIARY_FADE_DURATION_MS] (140 ms) auxiliary fade.
+ * - [AnimationLevel.LEVEL_2]: Truly immediate cut (`EnterTransition.None`, `ExitTransition.None`,
+ *   and `sizeTransform = null` so slots of different heights never interpolate size).
+ * - [AnimationLevel.LEVEL_3]: 120 ms opacity-only cross-fade (`LinearEasing`), no slide/scale,
+ *   and `sizeTransform = null` so slots of different heights never interpolate size.
  */
+fun buildPlayerContainerContentTransform(
+    level: AnimationLevel,
+    expanding: Boolean,
+): ContentTransform {
+    val config = motionConfigFor(level)
+    return when (level) {
+        AnimationLevel.LEVEL_0 -> {
+            val primaryDurationMs = if (expanding) config.expandDurationMs else config.collapseDurationMs
+            val auxFadeMs = PlayerMotionSpec.LEVEL_0_AUXILIARY_FADE_DURATION_MS
+            val enter = fadeIn(
+                animationSpec = tween(
+                    durationMillis = if (expanding) primaryDurationMs else auxFadeMs,
+                    easing = FastOutSlowInEasing,
+                ),
+            )
+            val exit = fadeOut(
+                animationSpec = tween(
+                    durationMillis = if (expanding) auxFadeMs else primaryDurationMs,
+                    easing = FastOutSlowInEasing,
+                ),
+            )
+            ContentTransform(
+                targetContentEnter = enter,
+                initialContentExit = exit,
+                sizeTransform = SizeTransform(clip = false) { _, _ ->
+                    tween(
+                        durationMillis = primaryDurationMs,
+                        easing = FastOutSlowInEasing,
+                    )
+                },
+            )
+        }
+
+        AnimationLevel.LEVEL_1 -> {
+            val primaryDurationMs = if (expanding) config.expandDurationMs else config.collapseDurationMs
+            val auxFadeMs = PlayerMotionSpec.LEVEL_1_AUXILIARY_FADE_DURATION_MS
+            val enter = fadeIn(
+                animationSpec = tween(
+                    durationMillis = if (expanding) primaryDurationMs else auxFadeMs,
+                    easing = FastOutSlowInEasing,
+                ),
+            )
+            val exit = fadeOut(
+                animationSpec = tween(
+                    durationMillis = if (expanding) auxFadeMs else primaryDurationMs,
+                    easing = FastOutSlowInEasing,
+                ),
+            )
+            ContentTransform(
+                targetContentEnter = enter,
+                initialContentExit = exit,
+                sizeTransform = SizeTransform(clip = false) { _, _ ->
+                    tween(
+                        durationMillis = primaryDurationMs,
+                        easing = FastOutSlowInEasing,
+                    )
+                },
+            )
+        }
+
+        AnimationLevel.LEVEL_2 -> {
+            ContentTransform(
+                targetContentEnter = EnterTransition.None,
+                initialContentExit = ExitTransition.None,
+                sizeTransform = null,
+            )
+        }
+
+        AnimationLevel.LEVEL_3 -> {
+            ContentTransform(
+                targetContentEnter = fadeIn(
+                    animationSpec = tween(
+                        durationMillis = PlayerMotionSpec.LEVEL_3_FADE_DURATION_MS,
+                        easing = LinearEasing,
+                    ),
+                ),
+                initialContentExit = fadeOut(
+                    animationSpec = tween(
+                        durationMillis = PlayerMotionSpec.LEVEL_3_FADE_DURATION_MS,
+                        easing = LinearEasing,
+                    ),
+                ),
+                sizeTransform = null,
+            )
+        }
+    }
+}
+
+/**
+ * Builds the [BoundsTransform] applied to Compose `sharedBounds` (container slot link) and
+ * `sharedElement` (cover link) inside [PlayerExpandableContainer]:
+ * - [AnimationLevel.LEVEL_0]: Genuine Compose `spring` on expand (`useSpringTransition == true`)
+ *   and 260 ms `tween` on collapse.
+ * - [AnimationLevel.LEVEL_1]: Deterministic `tween` (340 ms expand / 260 ms collapse, no spring).
+ * - [AnimationLevel.LEVEL_2] and [AnimationLevel.LEVEL_3]: `null` (shared transition disabled).
+ */
+@ExperimentalSharedTransitionApi
+fun buildPlayerSharedBoundsTransform(
+    level: AnimationLevel,
+    expanding: Boolean,
+): BoundsTransform? {
+    val config = motionConfigFor(level)
+    if (!config.sharedElementTransitionEnabled) return null
+
+    return if (config.useSpringTransition && expanding) {
+        BoundsTransform { _, _ ->
+            spring<Rect>(
+                dampingRatio = PlayerMotionSpec.LEVEL_0_SPRING_DAMPING_RATIO,
+                stiffness = PlayerMotionSpec.LEVEL_0_SPRING_STIFFNESS,
+            )
+        }
+    } else {
+        val durationMs = if (expanding) config.expandDurationMs else config.collapseDurationMs
+        BoundsTransform { _, _ ->
+            tween<Rect>(
+                durationMillis = durationMs,
+                easing = FastOutSlowInEasing,
+            )
+        }
+    }
+}
+
+/**
+ * Container transform between [MiniPlayerBar] and full-screen [PlayerScreen] governed by a single
+ * [AnimationLevel] switch (optionally driven by an injectable [FrameBudgetSource]):
+ * - [AnimationLevel.LEVEL_0]: Real Compose `SharedTransitionLayout` (`sharedBounds` between the
+ *   two container slots + `sharedElement` on covers via [playerSharedCoverElement]) with spring
+ *   expand bounds and 340 ms expand / 260 ms collapse container timing.
+ * - [AnimationLevel.LEVEL_1]: Shared bounds & cover shared element kept with 340 ms / 260 ms tween
+ *   (no spring).
+ * - [AnimationLevel.LEVEL_2]: Shared transition and `SizeTransform` completely disabled (0 ms cut).
+ * - [AnimationLevel.LEVEL_3]: 120 ms opacity-only cross-fade with `SizeTransform` disabled.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun PlayerExpandableContainer(
     expanded: Boolean,
@@ -329,117 +558,65 @@ fun PlayerExpandableContainer(
     miniBar: @Composable () -> Unit,
     playerPage: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    frameBudgetSource: FrameBudgetSource? = null,
+    degradationPolicy: DegradationPolicy = DegradationPolicy(),
+    sharedContainerKey: Any = PlayerMotionSpec.SHARED_CONTAINER_KEY,
 ) {
-    AnimatedContent(
-        targetState = expanded,
-        modifier = modifier,
-        label = "PlayerExpandableContainer",
-        transitionSpec = {
-            when (level) {
-                AnimationLevel.LEVEL_0 -> {
-                    if (targetState) {
-                        (slideInVertically(
-                            animationSpec = tween(
-                                durationMillis = PlayerMotionSpec.EXPAND_DURATION_MS,
-                                easing = L0_SPRING_EXPAND_EASING,
-                            ),
-                        ) { fullHeight -> fullHeight / 3 } +
-                            scaleIn(
-                                animationSpec = tween(
-                                    durationMillis = PlayerMotionSpec.EXPAND_DURATION_MS,
-                                    easing = L0_SPRING_EXPAND_EASING,
-                                ),
-                                initialScale = 0.94f,
-                            ) +
-                            fadeIn(
-                                animationSpec = tween(
-                                    durationMillis = PlayerMotionSpec.EXPAND_DURATION_MS,
-                                ),
-                            )) togetherWith fadeOut(
-                            animationSpec = tween(durationMillis = 160),
-                        )
-                    } else {
-                        fadeIn(
-                            animationSpec = tween(durationMillis = 160),
-                        ) togetherWith (slideOutVertically(
-                            animationSpec = tween(
-                                durationMillis = PlayerMotionSpec.COLLAPSE_DURATION_MS,
-                                easing = FastOutSlowInEasing,
-                            ),
-                        ) { fullHeight -> fullHeight / 3 } +
-                            scaleOut(
-                                animationSpec = tween(
-                                    durationMillis = PlayerMotionSpec.COLLAPSE_DURATION_MS,
-                                    easing = FastOutSlowInEasing,
-                                ),
-                                targetScale = 0.94f,
-                            ) +
-                            fadeOut(
-                                animationSpec = tween(
-                                    durationMillis = PlayerMotionSpec.COLLAPSE_DURATION_MS,
-                                ),
-                            ))
-                    }
-                }
+    val effectiveLevel = rememberEffectiveAnimationLevel(
+        baseLevel = level,
+        frameBudgetSource = frameBudgetSource,
+        policy = degradationPolicy,
+    )
+    val boundsTransform = buildPlayerSharedBoundsTransform(
+        level = effectiveLevel,
+        expanding = expanded,
+    )
 
-                AnimationLevel.LEVEL_1 -> {
-                    if (targetState) {
-                        (slideInVertically(
-                            animationSpec = tween(
-                                durationMillis = PlayerMotionSpec.EXPAND_DURATION_MS,
-                                easing = FastOutSlowInEasing,
-                            ),
-                        ) { fullHeight -> fullHeight / 4 } +
-                            fadeIn(
-                                animationSpec = tween(
-                                    durationMillis = PlayerMotionSpec.EXPAND_DURATION_MS,
-                                    easing = FastOutSlowInEasing,
-                                ),
-                            )) togetherWith fadeOut(
-                            animationSpec = tween(durationMillis = 140),
-                        )
-                    } else {
-                        fadeIn(
-                            animationSpec = tween(durationMillis = 140),
-                        ) togetherWith (slideOutVertically(
-                            animationSpec = tween(
-                                durationMillis = PlayerMotionSpec.COLLAPSE_DURATION_MS,
-                                easing = FastOutSlowInEasing,
-                            ),
-                        ) { fullHeight -> fullHeight / 4 } +
-                            fadeOut(
-                                animationSpec = tween(
-                                    durationMillis = PlayerMotionSpec.COLLAPSE_DURATION_MS,
-                                    easing = FastOutSlowInEasing,
-                                ),
-                            ))
-                    }
-                }
-
-                AnimationLevel.LEVEL_2 -> {
-                    EnterTransition.None togetherWith ExitTransition.None
-                }
-
-                AnimationLevel.LEVEL_3 -> {
-                    fadeIn(
-                        animationSpec = tween(
-                            durationMillis = PlayerMotionSpec.LEVEL_3_FADE_DURATION_MS,
-                            easing = LinearEasing,
-                        ),
-                    ) togetherWith fadeOut(
-                        animationSpec = tween(
-                            durationMillis = PlayerMotionSpec.LEVEL_3_FADE_DURATION_MS,
-                            easing = LinearEasing,
-                        ),
+    SharedTransitionLayout(modifier = modifier) {
+        val sharedTransitionScope = this
+        AnimatedContent(
+            targetState = expanded,
+            label = "PlayerExpandableContainer",
+            transitionSpec = {
+                buildPlayerContainerContentTransform(
+                    level = effectiveLevel,
+                    expanding = targetState,
+                )
+            },
+        ) { isExpanded ->
+            val animatedVisibilityScope = this
+            val slotModifier = if (boundsTransform != null) {
+                with(sharedTransitionScope) {
+                    Modifier.sharedBounds(
+                        sharedContentState = rememberSharedContentState(key = sharedContainerKey),
+                        animatedVisibilityScope = animatedVisibilityScope,
+                        enter = EnterTransition.None,
+                        exit = ExitTransition.None,
+                        boundsTransform = boundsTransform,
                     )
                 }
+            } else {
+                Modifier
             }
-        },
-    ) { isExpanded ->
-        if (isExpanded) {
-            playerPage()
-        } else {
-            miniBar()
+            val sharedContext = if (boundsTransform != null) {
+                PlayerSharedTransitionContext(
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    level = effectiveLevel,
+                    expanding = expanded,
+                )
+            } else {
+                null
+            }
+            CompositionLocalProvider(LocalPlayerSharedTransition provides sharedContext) {
+                Box(modifier = slotModifier) {
+                    if (isExpanded) {
+                        playerPage()
+                    } else {
+                        miniBar()
+                    }
+                }
+            }
         }
     }
 }
