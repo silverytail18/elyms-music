@@ -13,7 +13,6 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
-import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,6 +22,7 @@ import kotlinx.coroutines.launch
 import my.elyms.music.domain.PlaybackQueue
 import my.elyms.music.domain.PositionPort
 import my.elyms.music.domain.QueueItem
+import my.elyms.music.domain.SettingsPort
 import my.elyms.music.sourceapi.FailureKind
 import my.elyms.music.sourceapi.PlaybackSourcePort
 import my.elyms.music.sourceapi.PreparedPlayback
@@ -34,8 +34,9 @@ interface PlaybackOwner {
     val playbackSources: PlaybackSourcePort
     val positions: PositionPort
     val playbackHistory: PlaybackHistory
-    val cipherDirectory: File
-    val cachePolicy: CachePolicy get() = CachePolicy()
+    val settings: SettingsPort
+    val playbackCache: PlaybackCache
+    val cachePolicy: CachePolicy get() = CachePolicy(settings.cacheLimitBytes(playbackHistory.account))
     val previewAction: PreviewAction get() = PreviewAction.STOP
     fun onEngineChanged(engine: PlaybackEngine?)
 }
@@ -54,7 +55,7 @@ class PlaybackService : MediaSessionService() {
         setMediaNotificationProvider(notificationProvider)
 
         val owner = application as PlaybackOwner
-        val output = ExoOutput(this, MediaCache(this, owner.cipherDirectory, owner.cachePolicy))
+        val output = ExoOutput(this, owner.playbackCache.acquire { owner.cachePolicy })
         engine = PlaybackEngine(owner.playbackQueue, owner.playbackSources, owner.positions, output,
             scope, Dispatchers.IO, Dispatchers.IO.limitedParallelism(1), owner.previewAction,
             history = owner.playbackHistory)

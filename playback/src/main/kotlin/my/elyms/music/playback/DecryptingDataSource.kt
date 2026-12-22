@@ -1,5 +1,6 @@
 package my.elyms.music.playback
 
+import my.elyms.music.domain.SettingsPort
 import my.elyms.music.sourceapi.ByteStream
 import my.elyms.music.sourceapi.FailureKind
 import my.elyms.music.sourceapi.MediaBytes
@@ -10,8 +11,8 @@ class CachePolicy(val maxBytes: Long = DEFAULT_BYTES) {
     init { require(maxBytes in 1..MAX_BYTES) }
 
     companion object {
-        const val DEFAULT_BYTES = 2L shl 30
-        const val MAX_BYTES = 4L shl 30
+        const val DEFAULT_BYTES = SettingsPort.DEFAULT_BYTES
+        const val MAX_BYTES = SettingsPort.MAX_BYTES
     }
 }
 

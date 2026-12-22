@@ -14,6 +14,7 @@ import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
+import java.nio.file.Files
 import my.elyms.music.sourceapi.ByteStream
 import my.elyms.music.sourceapi.MediaBytes
 
@@ -79,11 +80,25 @@ internal class GenerationCache(
 internal class MediaCache(
     private val context: Context,
     private val directory: File,
-    private val policy: CachePolicy
+    private val policy: () -> CachePolicy,
+    private val gate: CacheGate,
+    private val onReleased: () -> Unit
 ) : CipherCache, AutoCloseable {
     private val database = StandaloneDatabaseProvider(context)
     private val storage = lazy {
-        SimpleCache(directory, LeastRecentlyUsedCacheEvictor(policy.maxBytes), database)
+        val limit = policy().maxBytes
+        gate.open { SimpleCache(directory, LeastRecentlyUsedCacheEvictor(limit), database) }
+    }
+
+    /** 仅在目录独占时由临时实例调用。Media3 索引移除后仍要检查文件删除是否成功。 */
+    fun clearExclusive() {
+        val cache = storage.value
+        cache.checkInitialization()
+        cache.keys.toList().forEach { cache.removeResource(it) }
+        check(cache.cacheSpace == 0L)
+        Files.walk(directory.toPath()).use { paths ->
+            check(paths.noneMatch { it.fileName.toString().endsWith(".exo") })
+        }
     }
 
     override val keys: Set<String> get() = storage.value.keys
@@ -145,5 +160,6 @@ internal class MediaCache(
         } finally {
             database.close()
         }
+        onReleased()
     }
 }
