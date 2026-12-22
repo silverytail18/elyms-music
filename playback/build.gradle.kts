@@ -24,4 +24,11 @@ android {
 dependencies {
     implementation(project(":domain"))
     implementation(project(":source-api"))
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.session)
+    implementation(libs.media3.datasource)
+    implementation(libs.media3.database)
+    implementation(libs.coroutines.android)
+    testImplementation(libs.coroutines.test)
+    testImplementation(libs.junit)
 }

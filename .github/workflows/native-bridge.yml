@@ -1,0 +1,166 @@
+name: Native Bridge
+
+"on":
+  workflow_dispatch:
+  push:
+    branches:
+      - impl/e4-playback
+    paths:
+      - 'rust-bridge/**'
+      - '.github/workflows/native-bridge.yml'
+  pull_request:
+    branches:
+      - impl/e4-playback
+    paths:
+      - 'rust-bridge/**'
+      - '.github/workflows/native-bridge.yml'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Rust toolchain (>= 1.88) and clippy
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+          cargo --version
+          cargo clippy --version
+          ver="$(rustc --version | awk '{print $2}')"
+          major="${ver%%.*}"
+          rest="${ver#*.}"
+          minor="${rest%%.*}"
+          if (( major < 1 || (major == 1 && minor < 88) )); then
+            echo "Rust version $ver is below required 1.88" >&2
+            exit 1
+          fi
+      - name: Verify lockfile and run clippy + host JNI tests
+        run: |
+          set -euo pipefail
+          git ls-files --error-unmatch -- rust-bridge/native/elyms-bridge/Cargo.lock >/dev/null
+          test -s rust-bridge/native/elyms-bridge/Cargo.lock
+          test -z "$(git ls-files '*.so')"
+          JVM_LIB="$(find -L "$JAVA_HOME" -name 'libjvm.so' | head -n 1)"
+          test -n "$JVM_LIB"
+          export LD_LIBRARY_PATH="$(dirname "$JVM_LIB"):${LD_LIBRARY_PATH:-}"
+          cd rust-bridge/native/elyms-bridge
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked -- --nocapture
+
+  android:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install Android SDK and NDK
+        run: |
+          set -euo pipefail
+          NDK_VERSION="27.2.12479018"
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;${NDK_VERSION}"
+          test -d "${ANDROID_HOME}/ndk/${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      - name: Install Rust toolchain (>= 1.88) and aarch64-linux-android target
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --target aarch64-linux-android
+          rustup default stable
+          rustc --version
+          cargo --version
+          ver="$(rustc --version | awk '{print $2}')"
+          major="${ver%%.*}"
+          rest="${ver#*.}"
+          minor="${rest%%.*}"
+          if (( major < 1 || (major == 1 && minor < 88) )); then
+            echo "Rust version $ver is below required 1.88" >&2
+            exit 1
+          fi
+      - name: Cross-compile libelyms_bridge.so (arm64-v8a) and stage into jniLibs
+        run: |
+          set -euo pipefail
+          git ls-files --error-unmatch -- rust-bridge/native/elyms-bridge/Cargo.lock >/dev/null
+          test -s rust-bridge/native/elyms-bridge/Cargo.lock
+          test -z "$(git ls-files '*.so')"
+
+          TOOLCHAIN_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "${TOOLCHAIN_BIN}/aarch64-linux-android29-clang"
+          test -x "${TOOLCHAIN_BIN}/llvm-ar"
+
+          export PATH="${TOOLCHAIN_BIN}:${PATH}"
+          export CC_aarch64_linux_android="${TOOLCHAIN_BIN}/aarch64-linux-android29-clang"
+          export AR_aarch64_linux_android="${TOOLCHAIN_BIN}/llvm-ar"
+          export RANLIB_aarch64_linux_android="${TOOLCHAIN_BIN}/llvm-ranlib"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${TOOLCHAIN_BIN}/aarch64-linux-android29-clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+
+          cargo build \
+            --manifest-path rust-bridge/native/elyms-bridge/Cargo.toml \
+            --locked \
+            --release \
+            --target aarch64-linux-android
+
+          SO_SRC="rust-bridge/native/elyms-bridge/target/aarch64-linux-android/release/libelyms_bridge.so"
+          test -s "$SO_SRC"
+
+          "${TOOLCHAIN_BIN}/llvm-readelf" -h "$SO_SRC" | grep -q 'AArch64'
+          SYMBOLS="$("${TOOLCHAIN_BIN}/llvm-nm" -D --defined-only "$SO_SRC")"
+          for sym in \
+            Java_my_elyms_music_rustbridge_NativeBindings_create \
+            Java_my_elyms_music_rustbridge_NativeBindings_process \
+            Java_my_elyms_music_rustbridge_NativeBindings_destroy; do
+            grep -qE "[[:space:]]${sym}$" <<< "$SYMBOLS"
+          done
+
+          install -Dm644 "$SO_SRC" "rust-bridge/src/main/jniLibs/arm64-v8a/libelyms_bridge.so"
+      - name: Require committed locks and strict dependency verification
+        run: |
+          set -euo pipefail
+          for file in gradle/verification-metadata.xml {app,domain,ui,playback,source-api,source,data,rust-bridge}/gradle.lockfile; do
+            git ls-files --error-unmatch -- "$file" >/dev/null
+            test -s "$file"
+          done
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/strict-locks.gradle" <<'GRADLE'
+          allprojects {
+              dependencyLocking {
+                  lockMode = org.gradle.api.artifacts.dsl.LockMode.STRICT
+              }
+          }
+          GRADLE
+      - name: Run rust-bridge JVM checks and assembleDebug
+        run: |
+          chmod +x gradlew
+          ./gradlew :rust-bridge:testDebugUnitTest assembleDebug --dependency-verification strict
+      - name: Assert debug APK contains libelyms_bridge.so (arm64-v8a)
+        run: |
+          set -euo pipefail
+          APK="$(ls -1 app/build/outputs/apk/debug/*.apk | head -n 1)"
+          test -s "$APK"
+          unzip -Z1 "$APK" | grep -qx 'lib/arm64-v8a/libelyms_bridge.so'
+          unzip -l "$APK" 'lib/arm64-v8a/libelyms_bridge.so'
