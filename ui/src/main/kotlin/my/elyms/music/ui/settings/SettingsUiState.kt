@@ -158,8 +158,12 @@ fun formatCacheLimitGiB(bytes: Long): String {
     return String.format(Locale.US, "%.2f GiB", gib)
 }
 
+val GUEST_ACCOUNT_SCOPE: AccountScope = AccountScope("guest", 0L)
+
+fun isGuestAccountScope(scope: AccountScope): Boolean = scope == GUEST_ACCOUNT_SCOPE
+
 fun mapAccountSnapshot(snapshot: AccountSnapshot?): AccountUiState =
-    if (snapshot == null) {
+    if (snapshot == null || isGuestAccountScope(snapshot.scope)) {
         AccountUiState.LoggedOut
     } else {
         AccountUiState.LoggedIn(snapshot = snapshot)

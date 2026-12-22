@@ -1,6 +1,7 @@
 package my.elyms.music.ui.settings
 
 import my.elyms.music.domain.AccountScope
+import my.elyms.music.domain.AccountSnapshot
 import my.elyms.music.domain.SettingsPort
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -89,5 +90,23 @@ class SettingsUiStateTest {
 
         val okhttp = items.first { it.name.contains("OkHttp") }
         assertEquals("4.12.0", okhttp.version)
+    }
+
+    @Test
+    fun mapAccountSnapshotTreatsNullAndGuestScopeAsLoggedOut() {
+        assertEquals(AccountUiState.LoggedOut, mapAccountSnapshot(null))
+        assertEquals(
+            AccountUiState.LoggedOut,
+            mapAccountSnapshot(AccountSnapshot(GUEST_ACCOUNT_SCOPE, "访客")),
+        )
+        assertEquals(
+            AccountUiState.LoggedOut,
+            mapAccountSnapshot(AccountSnapshot(AccountScope("guest", 0L), "任意访客名")),
+        )
+
+        val realSnapshot = AccountSnapshot(AccountScope("user-1", 1L), "银拾")
+        val mapped = mapAccountSnapshot(realSnapshot) as AccountUiState.LoggedIn
+        assertEquals(realSnapshot, mapped.snapshot)
+        assertEquals("银拾", mapped.displayNickname)
     }
 }

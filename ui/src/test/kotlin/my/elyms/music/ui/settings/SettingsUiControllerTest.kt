@@ -80,6 +80,49 @@ class SettingsUiControllerTest {
     }
 
     @Test
+    fun nonNullGuestSnapshotMapsToLoggedOutAndBlocksLogout() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val guestSnapshot = AccountSnapshot(scope = guestScope, nickname = "访客")
+
+        // 1. 访客页面收到非空访客快照：一律未登录、不可请求退出、logout 零调用。
+        val guestPageAccountPort = FakeAccountPort(initialSnapshot = guestSnapshot)
+        val guestPageController = SettingsUiController(
+            settingsPort = FakeSettingsPort(),
+            accountPort = guestPageAccountPort,
+            initialScope = guestScope,
+            ioDispatcher = dispatcher,
+        )
+        guestPageController.load()
+
+        val guestPageReady = guestPageController.state.value.content as SettingsContentState.Ready
+        assertEquals(AccountUiState.LoggedOut, guestPageReady.account)
+        assertFalse(guestPageController.state.value.canLogout)
+        assertFalse(guestPageController.requestLogout())
+        assertFalse(guestPageController.state.value.isLogoutDialogVisible)
+        assertFalse(guestPageController.confirmLogout())
+        assertTrue(guestPageAccountPort.recordedLogoutScopes.isEmpty())
+        guestPageController.close()
+
+        // 2. 非访客页面收到非空访客快照：判断针对快照本身，同样映射为未登录且禁止退出。
+        val scopedPageAccountPort = FakeAccountPort(initialSnapshot = guestSnapshot)
+        val scopedPageController = SettingsUiController(
+            settingsPort = FakeSettingsPort(),
+            accountPort = scopedPageAccountPort,
+            initialScope = scopeA1,
+            ioDispatcher = dispatcher,
+        )
+        scopedPageController.load()
+
+        val scopedPageReady = scopedPageController.state.value.content as SettingsContentState.Ready
+        assertEquals(AccountUiState.LoggedOut, scopedPageReady.account)
+        assertFalse(scopedPageController.state.value.canLogout)
+        assertFalse(scopedPageController.requestLogout())
+        assertFalse(scopedPageController.confirmLogout())
+        assertTrue(scopedPageAccountPort.recordedLogoutScopes.isEmpty())
+        scopedPageController.close()
+    }
+
+    @Test
     fun loadFailureTransitionsToErrorWithSafeCopyAndRetryRecovers() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val settingsPort = FakeSettingsPort().apply {
@@ -310,6 +353,57 @@ class SettingsUiControllerTest {
     }
 
     @Test
+    fun logoutRefreshFailureEntersRetryableErrorStateAndRetryRecoversWithoutSecondLogout() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val settingsPort = FakeSettingsPort()
+        val loggedInScope = AccountScope("real-user-456", 3L)
+        val snapshot = AccountSnapshot(scope = loggedInScope, nickname = "旧实名昵称")
+        val accountPort = FakeAccountPort(initialSnapshot = snapshot)
+        val controller = SettingsUiController(
+            settingsPort = settingsPort,
+            accountPort = accountPort,
+            initialScope = scopeA1,
+            ioDispatcher = dispatcher,
+        )
+        controller.load()
+
+        val initialReady = controller.state.value.content as SettingsContentState.Ready
+        assertEquals("旧实名昵称", (initialReady.account as AccountUiState.LoggedIn).displayNickname)
+        assertTrue(controller.requestLogout())
+        assertTrue(controller.state.value.isLogoutDialogVisible)
+
+        // 确认退出前令 current() 抛错：logout 正常执行并清空替身快照，但随后的重读失败。
+        accountPort.currentError = IllegalStateException("musickey=secret_refresh_err")
+        assertFalse(controller.confirmLogout())
+
+        // 必须进入可重试的加载错误态：隐藏旧昵称、禁止再次退出、文案脱敏。
+        val error = controller.state.value.content as SettingsContentState.Error
+        assertEquals(scopeA1, error.scope)
+        assertEquals(SettingsUiController.SAFE_LOGOUT_REFRESH_ERROR_MESSAGE, error.message)
+        assertFalse(error.message.contains("secret_refresh_err"))
+        assertNull(controller.state.value.ready)
+        assertFalse(controller.state.value.canLogout)
+        assertFalse(controller.state.value.isLogoutDialogVisible)
+        assertFalse(controller.state.value.isLoggingOut)
+        assertFalse(controller.requestLogout())
+        assertFalse(controller.confirmLogout())
+        assertEquals(listOf(loggedInScope), accountPort.recordedLogoutScopes)
+
+        // 恢复重读后点击重试（load）：仅重读状态，不重复调用 logout，最终落为未登录。
+        accountPort.currentError = null
+        controller.load()
+
+        val recoveredReady = controller.state.value.content as SettingsContentState.Ready
+        assertEquals(AccountUiState.LoggedOut, recoveredReady.account)
+        assertFalse(controller.state.value.canLogout)
+        assertFalse(controller.state.value.isLogoutDialogVisible)
+        assertNull(recoveredReady.accountErrorMessage)
+        assertEquals(listOf(loggedInScope), accountPort.recordedLogoutScopes)
+
+        controller.close()
+    }
+
+    @Test
     fun staleGenerationLoadResultIsDiscardedOnScopeChange() = runTest {
         val ioDispatcher = ManualIoDispatcher()
         val settingsPort = FakeSettingsPort(
@@ -468,7 +562,7 @@ class SettingsUiControllerTest {
     }
 
     @Test
-    fun outOfOrderSetLimitRequestsDiscardSupersededResult() = runTest {
+    fun concurrentSetLimitRequestIsRejectedAndStoredValueMatchesUi() = runTest {
         val ioDispatcher = ManualIoDispatcher()
         val settingsPort = FakeSettingsPort()
         val accountPort = FakeAccountPort()
@@ -489,28 +583,39 @@ class SettingsUiControllerTest {
         var secondResult: Boolean? = null
         val firstJob = launch { firstResult = controller.selectCacheLimitGiB(1) }
         runCurrent()
+        // 首次写入在途期间，控制器直接拒绝并发写入，避免晚完成的写入覆盖落盘值。
         val secondJob = launch { secondResult = controller.selectCacheLimitGiB(4) }
         runCurrent()
-        assertEquals(2, ioDispatcher.pendingTaskCount)
+        assertTrue(secondJob.isCompleted)
+        assertEquals(false, secondResult)
+        assertEquals(1, ioDispatcher.pendingTaskCount)
 
-        // 先执行第 1 个请求（1 GiB）：因其已被第 2 个请求序号覆盖，落盘返回后不写回 UI。
+        // 放行首次写入（1 GiB）：页面展示值与 FakeSettingsPort 读回值完全一致。
         ioDispatcher.runNext()
         runCurrent()
         assertTrue(firstJob.isCompleted)
-        assertEquals(false, firstResult)
+        assertEquals(true, firstResult)
         val midReady = controller.state.value.content as SettingsContentState.Ready
-        assertEquals(SettingsPort.DEFAULT_BYTES, midReady.cache.limitBytes)
-        assertTrue(midReady.cache.isUpdatingLimit)
+        assertEquals(1L * BYTES_PER_GIB, midReady.cache.limitBytes)
+        assertEquals(1, midReady.cache.selectedOptionGiB)
+        assertFalse(midReady.cache.isUpdatingLimit)
+        assertEquals(midReady.cache.limitBytes, settingsPort.cacheLimitBytes(scopeA1))
+        assertEquals(listOf(scopeA1 to 1L * BYTES_PER_GIB), settingsPort.recordedSetLimits)
 
-        // 再执行第 2 个请求（4 GiB）：最新序号生效。
+        // 首次写入结束后再发起新的上限修改（4 GiB），可正常落盘并与页面值一致。
+        var thirdResult: Boolean? = null
+        val thirdJob = launch { thirdResult = controller.selectCacheLimitGiB(4) }
+        runCurrent()
+        assertEquals(1, ioDispatcher.pendingTaskCount)
         ioDispatcher.runNext()
         runCurrent()
-        assertTrue(secondJob.isCompleted)
-        assertEquals(true, secondResult)
+        assertTrue(thirdJob.isCompleted)
+        assertEquals(true, thirdResult)
         val finalReady = controller.state.value.content as SettingsContentState.Ready
         assertEquals(4L * BYTES_PER_GIB, finalReady.cache.limitBytes)
         assertEquals(4, finalReady.cache.selectedOptionGiB)
         assertFalse(finalReady.cache.isUpdatingLimit)
+        assertEquals(finalReady.cache.limitBytes, settingsPort.cacheLimitBytes(scopeA1))
 
         controller.close()
     }

@@ -135,6 +135,7 @@ class SettingsUiController(
         val seq: Long
         synchronized(stateLock) {
             val ready = _state.value.ready ?: return false
+            if (ready.cache.isUpdatingLimit) return false
             targetScope = _state.value.activeScope
             epoch = lifecycleEpoch
             seq = ++limitRequestSeq
@@ -308,6 +309,7 @@ class SettingsUiController(
             logoutSucceeded = false
         }
 
+        var refreshFailed = false
         val refreshedAccount: AccountUiState? = try {
             withContext(ioDispatcher) {
                 mapAccountSnapshot(accountPort.current())
@@ -315,6 +317,7 @@ class SettingsUiController(
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
+            refreshFailed = true
             null
         }
 
@@ -322,10 +325,20 @@ class SettingsUiController(
             if (lifecycleEpoch != epoch || _state.value.activeScope != targetScope) {
                 return false
             }
+            if (refreshFailed || refreshedAccount == null) {
+                _state.value = SettingsUiState(
+                    activeScope = targetScope,
+                    content = SettingsContentState.Error(
+                        scope = targetScope,
+                        message = SAFE_LOGOUT_REFRESH_ERROR_MESSAGE,
+                    ),
+                )
+                return false
+            }
             val ready = _state.value.ready ?: return false
             _state.value = _state.value.copy(
                 content = ready.copy(
-                    account = refreshedAccount ?: ready.account,
+                    account = refreshedAccount,
                     logoutConfirmState = LogoutConfirmState.Hidden,
                     accountErrorMessage = if (logoutSucceeded) null else SAFE_LOGOUT_ERROR_MESSAGE,
                 ),
@@ -365,5 +378,6 @@ class SettingsUiController(
         const val SAFE_LOAD_ERROR_MESSAGE = "设置加载失败，请稍后重试"
         const val SAFE_SET_LIMIT_ERROR_MESSAGE = "缓存上限保存失败，请稍后重试"
         const val SAFE_LOGOUT_ERROR_MESSAGE = "退出登录失败，请稍后重试"
+        const val SAFE_LOGOUT_REFRESH_ERROR_MESSAGE = "账号状态刷新失败，请稍后重试"
     }
 }
