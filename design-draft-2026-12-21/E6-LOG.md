@@ -32,3 +32,6 @@
 - 2026-12-22 20:24 CST W-T17B 已 bundle 拣入为 a00830c 并推送，集成 run 51057218746 回读 **verify success**。
 - 2026-12-22 20:31 CST **R-T18B 通过**（agy 复核意见 ad958fd，已拣入为 f1749e3）：无阻断项，历史契约可冻结；复核意见落盘时 CI 运行号未及补录（其 ask 协调者回复晚于其落盘），运行号 51051043072/success 以本日志为准补记。
 - 2026-12-22 20:36 CST R-T17B 已派发：task_56e63ccd597e/ctx_72a21172c19c（agy gemini-4-neon-high）；W-T18F 已派发：task_ed97c4b573f6/ctx_2b2d79afaeb6（agy gemini-4-neon-medium，历史 UI）。R-T15（agy）仍在复核中（耗时较长，持续监控）。
+- 2026-12-22 20:52 CST **R-T17B 通过**（agy 复核意见 bdc5298，已拣入为 af39a25）：阻断项 0，QueuePort 契约可冻结。
+- 2026-12-22 20:55 CST W-T17 已派发：task_cd15673267b8/ctx_815b765755b8（agy gemini-4-neon-medium，队列 UI）。W-T18F 进行中；R-T15 仍在复核（耗时显著长于其他复核，worker 存活、持续监控中）。
+- 2026-12-22 21:17 CST 协调者运行时重启一次：known_hosts 丢失已用 accept-new 恢复；重启时在飞的审批命令已核对生效（R-T17B 提交审批通过），无重复执行。
