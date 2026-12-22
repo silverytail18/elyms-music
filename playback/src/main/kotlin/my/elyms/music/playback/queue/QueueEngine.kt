@@ -10,6 +10,16 @@ import my.elyms.music.domain.QueueSnapshot
 import my.elyms.music.domain.RepeatMode
 import my.elyms.music.domain.Snapshot
 
+internal fun QueueSnapshot.jumpingTo(entryId: UUID): QueueSnapshot? {
+    val old = currentEntryId ?: return null
+    if (old == entryId) return this
+    if (entryId !in order) return null
+    return copy(
+        currentEntryId = entryId,
+        history = Snapshot((history + old).takeLast(QueueSnapshot.HISTORY_LIMIT))
+    )
+}
+
 class QueueEngine : PlaybackQueue {
     private val lock = Any()
     @Volatile private var state = QueueSnapshot()
@@ -93,6 +103,13 @@ class QueueEngine : PlaybackQueue {
         val next = order.getOrNull(order.indexOf(id) + 1)
             ?: if (repeatMode == RepeatMode.ALL) order.first() else return null
         item(next)
+    }
+
+    // 在同一事务中读写，避免用旧快照覆盖其他线程刚提交的编辑。
+    internal fun jumpTo(entryId: UUID): Boolean = transaction {
+        val next = state.jumpingTo(entryId) ?: return@transaction false
+        if (next !== state) publish(next)
+        true
     }
 
     override fun moveNext(auto: Boolean): QueueItem? = transaction {

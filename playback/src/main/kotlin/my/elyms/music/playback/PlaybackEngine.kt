@@ -98,11 +98,11 @@ class PlaybackHistory internal constructor(
 
 /** 调用与回执都在同一串行 scope。storeIo 也须串行，确保切回时先写后读。 */
 class PlaybackEngine internal constructor(
-    private val queue: PlaybackQueue,
+    internal val queue: PlaybackQueue,
     private val sources: PlaybackSourcePort,
     private val positions: PositionPort,
     private val output: Output,
-    private val scope: CoroutineScope,
+    internal val scope: CoroutineScope,
     private val io: CoroutineDispatcher,
     private val storeIo: CoroutineDispatcher,
     private val previewAction: PreviewAction = PreviewAction.STOP,
@@ -152,7 +152,8 @@ class PlaybackEngine internal constructor(
         else -> Availability.Blocked(if (phase == Phase.Error) refusal ?: Refusal.UNKNOWN else Refusal.UNCONFIRMED)
     }
 
-    private fun reconcile() {
+    // 队列命令提交后可在引擎线程立即跟进，随后到达的队列通知按当前项去重。
+    internal fun reconcile() {
         if (closed) return
         val selected = queue.current()
         if (selected != item) select(selected)
