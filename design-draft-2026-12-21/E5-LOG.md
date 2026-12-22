@@ -11,3 +11,10 @@
 - 2026-12-22 10:56 CST main 合并 run 50957065091 回读完成：**verify success，candidate/sign/publish skipped**（与预期一致），合并核验通过。
 - 2026-12-22 10:58 CST Orca run 已建：run_e6c299322435；协调者终端 coordinator-e5（term_da9e0308…，位于韩国机主仓 worktree）。简报在韩国机 /opt/orca-trial/brief-e5-{codex-fix,codex-contract,agy-player,agy-minibar,agy-motion}.md。
 - 2026-12-22 11:00 CST 第一批 worker 已派发（基线 impl/e5-player-ui@c0cae53）：W-FIX=task_bec7ebfd5c14/ctx_c490ab4f9120（Codex gpt-6.3-astra high，前置修复 2 项，工作区 e5-codex-fix）；W-CON=task_de345e0d1570/ctx_2e474d50eb75（Codex gpt-6.3-astra medium，PlayerPort 契约+引擎适配器，工作区 e5-codex-contract）。T12 待 W-CON 契约冻结后派发。
+- 2026-12-22 11:13 CST **W-CON 完成**：worker 提交 cfaa6c9（PlayerPort/PlayerTrackInfo/PlayerSnapshot/PlayerError 契约、EnginePlayerPort 适配器、引擎内部只读属性、六组 JVM 测试、docs/t12-player-contract.md；coverKey 限 ASCII 字母数字/下划线/连字符以排除地址形态；试听位置相对窗口口径）。协调者 bundle 拣入 impl/e5-player-ui 为 290c8ac 并推送。
+- 2026-12-22 11:16 CST R-CON 已派发：task_0af9a26b784e/ctx_f0cb1444a2a8（agy gemini-4-neon-medium 复核 W-CON，工作区 e5-agy-review-contract，简报 brief-e5-agy-review-contract.md）。
+- 2026-12-22 11:20 CST 协调者 VM 重启一次（SSH known_hosts 丢失，已用 accept-new 重新建立信任恢复；韩国机与仓库无损）。
+- 2026-12-22 11:24 CST W-CON 集成 run 50961133446（290c8ac）回读 **verify success**。
+- 2026-12-22 11:26 CST **W-FIX 两项修复已提交（worker 侧）**：0905e0d（修复 1：每次装载分配独立读取代次 ReadGeneration，releaseSource 先撤销旧代、等单块变换退出、停输出后再销毁会话；迟到 open/close 不得清新代缓存；失败清理先复核代次）+ 6b0c5cc（修复 2：抽出 SessionPlayer 拦截 seekBack/seekForward/seekToDefaultPosition/prepare，四命令全走引擎钳制合并，命令集隐藏 prepare 与任意索引跳转）。注：其 worker_done 发送时遇模型容量上限（GPT-6.3-Astra at capacity）中断，协调者以 worktree git 实况为准集成，报告要点已由其终端自述与提交信息留痕。
+- 2026-12-22 11:29 CST W-FIX 拣入出现一处冲突：PlaybackEngineTest.kt 的 FakeOutput 夹具（W-CON 把 durationMs 改 var Long?，W-FIX 把 token 改 generation 派生 getter 并加 released）。协调者手工合并（保留 var durationMs: Long? + generation/token getter + released），拣入为 64df264 + cb3a11b 并推送，run 50961913441 已触发。此合并点已列为 R-FIX 必查项。
+- 2026-12-22 11:31 CST R-CON 的 agy 在本机不存在的 gh 命令上卡住约 20 分钟（韩国机无 gh CLI），协调者中断并直接提供运行号（50961133446 success），其已继续复核。此事记入协作坑：复核简报默认由协调者提供 run 号，worker 不要在本机跑 gh。
