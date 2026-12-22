@@ -7,7 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import my.elyms.music.domain.AccountScope
 import my.elyms.music.domain.HistoryPort
@@ -21,9 +21,10 @@ import my.elyms.music.domain.HistorySnapshot
  *   run on [ioDispatcher].
  * - Observer callbacks stay non-blocking and re-verify [AccountScope] before committing UI state.
  * - Switching [AccountScope] or closing the controller immediately releases the prior subscription
- *   and discards stale frames.
+ *   and discards stale frames, including cancellation during subscription establishment.
  * - Clearing history requires explicit two-step confirmation ([requestClear] -> [confirmClear]);
  *   unconfirmed or cancelled flows never invoke [HistoryPort.clear].
+ * - Clear completion and failure reload never overwrite newer ordered observer frames.
  * - Clear failure preserves/re-reads the real snapshot and shows fixed safe user copy.
  */
 class HistoryUiController(
@@ -35,10 +36,12 @@ class HistoryUiController(
     private val zoneId: ZoneId = ZoneId.systemDefault(),
 ) : AutoCloseable {
 
+    private val stateLock = Any()
     private val subscriptionLock = Any()
     private var subscription: AutoCloseable? = null
     private var subscribedScope: AccountScope? = null
     private var lifecycleEpoch: Long = 0L
+    private var observedFrameVersion: Long = 0L
 
     private val _state = MutableStateFlow(HistoryUiState(activeScope = initialScope))
     val state: StateFlow<HistoryUiState> = _state.asStateFlow()
@@ -50,46 +53,64 @@ class HistoryUiController(
     suspend fun start() {
         val targetScope = _state.value.activeScope
         val epoch: Long
+        val previousSubscription: AutoCloseable?
         synchronized(subscriptionLock) {
             if (subscription != null && subscribedScope == targetScope) return
-            subscription?.close()
+            previousSubscription = subscription
             subscription = null
             subscribedScope = null
             epoch = ++lifecycleEpoch
         }
+        previousSubscription?.close()
 
-        val handle = try {
+        try {
             withContext(ioDispatcher) {
-                historyPort.observe(targetScope) { snapshot ->
+                val stillValid = isActive && synchronized(subscriptionLock) {
+                    lifecycleEpoch == epoch && _state.value.activeScope == targetScope
+                }
+                if (!stillValid) return@withContext
+
+                val handle = historyPort.observe(targetScope) { snapshot ->
                     onSnapshot(expectedScope = targetScope, expectedEpoch = epoch, snapshot = snapshot)
                 }
+
+                // Take ownership or immediately release inside the IO block so cancellation
+                // before returning to the caller dispatcher can never leak the handle.
+                var staleHandle: AutoCloseable? = null
+                synchronized(subscriptionLock) {
+                    if (!isActive || lifecycleEpoch != epoch || _state.value.activeScope != targetScope) {
+                        staleHandle = handle
+                    } else {
+                        subscription = handle
+                        subscribedScope = targetScope
+                    }
+                }
+                staleHandle?.close()
             }
         } catch (ce: CancellationException) {
+            var handleToClose: AutoCloseable? = null
+            synchronized(subscriptionLock) {
+                if (lifecycleEpoch == epoch) {
+                    lifecycleEpoch++
+                    handleToClose = subscription
+                    subscription = null
+                    subscribedScope = null
+                }
+            }
+            handleToClose?.close()
             throw ce
         } catch (_: Throwable) {
-            _state.update { current ->
-                if (current.activeScope != targetScope) {
-                    current
-                } else {
-                    current.copy(
+            synchronized(stateLock) {
+                val isEpochValid = synchronized(subscriptionLock) { lifecycleEpoch == epoch }
+                val current = _state.value
+                if (isEpochValid && current.activeScope == targetScope) {
+                    _state.value = current.copy(
                         content = HistoryContentState.Empty(scope = targetScope),
                         feedbackMessage = SAFE_LOAD_ERROR_MESSAGE,
                     )
                 }
             }
-            return
         }
-
-        var staleHandle: AutoCloseable? = null
-        synchronized(subscriptionLock) {
-            if (lifecycleEpoch != epoch || _state.value.activeScope != targetScope) {
-                staleHandle = handle
-            } else {
-                subscription = handle
-                subscribedScope = targetScope
-            }
-        }
-        staleHandle?.close()
     }
 
     /**
@@ -115,61 +136,64 @@ class HistoryUiController(
      * Caller should invoke [start] to observe the new [AccountScope].
      */
     fun onScopeChanged(newScope: AccountScope) {
-        if (_state.value.activeScope == newScope) return
+        synchronized(stateLock) {
+            if (_state.value.activeScope == newScope) return
+        }
         stop()
-        _state.value = HistoryUiState(activeScope = newScope)
+        synchronized(stateLock) {
+            if (_state.value.activeScope == newScope) return
+            observedFrameVersion++
+            _state.value = HistoryUiState(activeScope = newScope)
+        }
     }
 
     /**
      * Requests the confirmation dialog before clearing all local playback history.
      * Does not call [HistoryPort.clear].
      */
-    fun requestClear(): Boolean {
-        var opened = false
-        _state.update { current ->
-            if (current.canRequestClear) {
-                opened = true
-                current.copy(
-                    clearConfirmState = ClearHistoryConfirmState.AwaitingConfirmation,
-                    feedbackMessage = null,
-                )
-            } else {
-                opened = false
-                current
-            }
+    fun requestClear(): Boolean = synchronized(stateLock) {
+        val current = _state.value
+        if (current.canRequestClear) {
+            _state.value = current.copy(
+                clearConfirmState = ClearHistoryConfirmState.AwaitingConfirmation,
+                feedbackMessage = null,
+            )
+            true
+        } else {
+            false
         }
-        return opened
     }
 
     /**
      * Dismisses the confirmation dialog without calling [HistoryPort.clear].
      */
     fun cancelClear() {
-        _state.update { current ->
+        synchronized(stateLock) {
+            val current = _state.value
             if (current.clearConfirmState == ClearHistoryConfirmState.AwaitingConfirmation) {
-                current.copy(clearConfirmState = ClearHistoryConfirmState.Hidden)
-            } else {
-                current
+                _state.value = current.copy(clearConfirmState = ClearHistoryConfirmState.Hidden)
             }
         }
     }
 
     /**
      * Executes [HistoryPort.clear] on [ioDispatcher] only when currently awaiting confirmation.
-     * On failure, re-reads [HistoryPort.snapshot] and surfaces fixed safe copy without assuming empty.
+     * On success, relies on ordered observer frames and only forces Empty if no observer frame
+     * arrived during clear. On failure, re-reads [HistoryPort.snapshot] without overwriting newer
+     * observer frames and surfaces fixed safe copy.
      */
     suspend fun confirmClear(): Boolean {
         var targetScope: AccountScope? = null
-        _state.update { current ->
+        var versionBeforeClear = 0L
+        synchronized(stateLock) {
+            val current = _state.value
             if (current.clearConfirmState == ClearHistoryConfirmState.AwaitingConfirmation) {
                 targetScope = current.activeScope
-                current.copy(
+                versionBeforeClear = observedFrameVersion
+                _state.value = current.copy(
                     clearConfirmState = ClearHistoryConfirmState.Clearing,
                     feedbackMessage = null,
                 )
-            } else {
-                targetScope = null
-                current
             }
         }
         val scope = targetScope ?: return false
@@ -185,12 +209,16 @@ class HistoryUiController(
         }
 
         if (cleared) {
-            _state.update { current ->
-                if (current.activeScope != scope) {
-                    current
-                } else {
-                    current.copy(
-                        content = HistoryContentState.Empty(scope = scope),
+            synchronized(stateLock) {
+                val current = _state.value
+                if (current.activeScope == scope) {
+                    val nextContent = if (observedFrameVersion == versionBeforeClear) {
+                        HistoryContentState.Empty(scope = scope)
+                    } else {
+                        current.content
+                    }
+                    _state.value = current.copy(
+                        content = nextContent,
                         clearConfirmState = ClearHistoryConfirmState.Hidden,
                         feedbackMessage = null,
                     )
@@ -199,6 +227,7 @@ class HistoryUiController(
             return true
         }
 
+        val versionBeforeReload = synchronized(stateLock) { observedFrameVersion }
         val reloadedSnapshot = try {
             withContext(ioDispatcher) {
                 historyPort.snapshot(scope)
@@ -218,12 +247,16 @@ class HistoryUiController(
             )
         }
 
-        _state.update { current ->
-            if (current.activeScope != scope) {
-                current
-            } else {
-                current.copy(
-                    content = mappedContent ?: current.content,
+        synchronized(stateLock) {
+            val current = _state.value
+            if (current.activeScope == scope) {
+                val nextContent = if (observedFrameVersion == versionBeforeReload) {
+                    mappedContent ?: current.content
+                } else {
+                    current.content
+                }
+                _state.value = current.copy(
+                    content = nextContent,
                     clearConfirmState = ClearHistoryConfirmState.Hidden,
                     feedbackMessage = SAFE_CLEAR_ERROR_MESSAGE,
                 )
@@ -241,7 +274,12 @@ class HistoryUiController(
         val target = content.items.firstOrNull { it.trackId == trackId } ?: return false
         val command = replayCommand
         if (command == null) {
-            _state.update { it.copy(feedbackMessage = SAFE_REPLAY_UNAVAILABLE_MESSAGE) }
+            synchronized(stateLock) {
+                val current = _state.value
+                if (current.activeScope == currentState.activeScope) {
+                    _state.value = current.copy(feedbackMessage = SAFE_REPLAY_UNAVAILABLE_MESSAGE)
+                }
+            }
             return false
         }
         val accepted = try {
@@ -249,20 +287,23 @@ class HistoryUiController(
         } catch (_: Exception) {
             false
         }
-        _state.update { state ->
-            if (state.activeScope != currentState.activeScope) {
-                state
-            } else if (accepted) {
-                state.copy(feedbackMessage = null)
-            } else {
-                state.copy(feedbackMessage = SAFE_REPLAY_ERROR_MESSAGE)
+        synchronized(stateLock) {
+            val state = _state.value
+            if (state.activeScope == currentState.activeScope) {
+                _state.value = if (accepted) {
+                    state.copy(feedbackMessage = null)
+                } else {
+                    state.copy(feedbackMessage = SAFE_REPLAY_ERROR_MESSAGE)
+                }
             }
         }
         return accepted
     }
 
     fun dismissFeedback() {
-        _state.update { it.copy(feedbackMessage = null) }
+        synchronized(stateLock) {
+            _state.value = _state.value.copy(feedbackMessage = null)
+        }
     }
 
     private fun onSnapshot(
@@ -279,21 +320,21 @@ class HistoryUiController(
             nowMs = nowMsProvider(),
             zoneId = zoneId,
         ) ?: return
-        _state.update { current ->
-            if (current.activeScope != expectedScope) {
-                current
-            } else {
-                current.copy(
-                    content = mapped,
-                    clearConfirmState = if (mapped is HistoryContentState.Empty &&
-                        current.clearConfirmState == ClearHistoryConfirmState.AwaitingConfirmation
-                    ) {
-                        ClearHistoryConfirmState.Hidden
-                    } else {
-                        current.clearConfirmState
-                    },
-                )
-            }
+        synchronized(stateLock) {
+            val current = _state.value
+            val stillCurrentEpoch = synchronized(subscriptionLock) { lifecycleEpoch == expectedEpoch }
+            if (!stillCurrentEpoch || current.activeScope != expectedScope) return
+            observedFrameVersion++
+            _state.value = current.copy(
+                content = mapped,
+                clearConfirmState = if (mapped is HistoryContentState.Empty &&
+                    current.clearConfirmState == ClearHistoryConfirmState.AwaitingConfirmation
+                ) {
+                    ClearHistoryConfirmState.Hidden
+                } else {
+                    current.clearConfirmState
+                },
+            )
         }
     }
 

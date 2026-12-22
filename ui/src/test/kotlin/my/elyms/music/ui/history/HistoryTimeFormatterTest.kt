@@ -103,10 +103,16 @@ class HistoryTimeFormatterTest {
 
     @Test
     fun handlesClockRollbackFutureDateSafely() {
-        val nowMs = epochMs(2026, 6, 10, 12, 0)
+        val nowMs = epochMs(2026, 6, 10, 14, 0)
+        val sameInstant = epochMs(2026, 6, 10, 14, 0)
+        val sameDayOneMsAhead = nowMs + 1L
+        val sameDayFuture = epochMs(2026, 6, 10, 15, 0)
         val futureDay = epochMs(2026, 6, 12, 9, 30)
         val nextYear = epochMs(2027, 1, 1, 0, 0)
 
+        assertEquals("今天 14:00", formatHistoryPlayedAt(sameInstant, nowMs, shanghai))
+        assertEquals("2026-06-10", formatHistoryPlayedAt(sameDayOneMsAhead, nowMs, shanghai))
+        assertEquals("2026-06-10", formatHistoryPlayedAt(sameDayFuture, nowMs, shanghai))
         assertEquals("2026-06-12", formatHistoryPlayedAt(futureDay, nowMs, shanghai))
         assertEquals("2027-01-01", formatHistoryPlayedAt(nextYear, nowMs, shanghai))
     }
