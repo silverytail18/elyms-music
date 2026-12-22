@@ -11,3 +11,4 @@
 - 2026-12-22 18:07 CST 额度门通过：agy 5h 窗剩余 89%（agy usage --json 实读，重置 2026-12-22T13:14:16Z；周窗剩余 45%）；Codex 5h 窗已用 18.0%、剩余 82%（被动解析最新会话帧 rollout-2026-12-22T09-43-38，帧时间 2026-12-22T09:51:55Z、窗重置 2026-12-22T13:19:23Z，其后无新会话即无新消耗，未新开会话）。双方均 ≥20%，开工。
 - 2026-12-22 18:08 CST 分支 impl/e6-lyrics-queue 已从 main tip 23cd219 切出，本日志为首个提交，随后推送 origin。
 - 2026-12-22 18:08 CST 韩国机进程基线（收尾对照）：orca/agy/codex 相关进程约 60（ps 匹配口径），其中 agy/codex 匹配 32；收尾时同口径复核并记录。
+- 2026-12-22 18:10 CST main 合并 run 51028944329 回读完成：**completed success**（verify success、candidate/sign/publish 按 push 口径 skipped，与预期一致），合并核验通过。
