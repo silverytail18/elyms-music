@@ -38,3 +38,6 @@
 - 2026-12-22 21:47 CST **撤销路径裁决**：W-T17 worker 经 Orca ask 请示——已冻结 QueuePort 无恢复路径（仅 observe/snapshot/jumpTo/move/remove）。协调者裁决采用方案 A「延迟提交式撤销」（不扩契约）：撤销窗口内不调 remove、撤销零副作用、超时/离页/下一次编辑才提交；挂起项 jumpTo 先取消挂起；挂起当前项提交前播放不受影响；进程死亡未提交视为未删除；窗口时钟可注入以便单测。裁决全文经 orchestration reply 发回（msg_2b2d1cd72109）。
 - 2026-12-22 22:08 CST **W-T17 完成**（agy worker_done）：提交 6b3b77c——:ui/queue 新包（状态/控制器/QueueScreen 819 行/FakeQueuePort）、延迟提交撤销按裁决实现、播放页队列入口接线、状态层测试 2 文件。
 - 2026-12-22 22:12 CST W-T17 已 bundle 拣入为 cce551f 并推送（集成 run 待回读）；R-T17 已派发：task_f88e6e349682/ctx_2e499220fea6（Codex gpt-6.3-astra medium，简报含撤销裁决背景）。
+- 2026-12-22 22:14 CST W-T17 集成 run 51078588680 回读 **verify success**。
+- 2026-12-22 22:26 CST **R-T17 退回**（Codex 复核意见 877b5f0，已拣入为 9f75170）：三项阻断——(1) 滚动冷却被界面绕过（下标变化在冷却期抢定位、拖动跨行触发滚动）；(2) 点当前错误行可绕过 retryable 判断重试 REGION/REFUSED 等不可重试错误；(3) 试听范围未展示、降档原因被压成布尔丢失。方案 A 控制器路径经复核确认成立。
+- 2026-12-22 22:31 CST W-T17-FIX1 已派发原作者返工：task_a6e11d326c4c/ctx_62c0d943a0f0（agy gemini-4-neon-medium），复验仍由 Codex。R-T15、W-T18F 仍在进行。
