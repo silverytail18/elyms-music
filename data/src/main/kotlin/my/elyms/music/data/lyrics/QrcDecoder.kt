@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
+import java.util.Base64
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
 import my.elyms.music.data.protocol.Layer
@@ -16,6 +17,7 @@ internal enum class QrcFailureReason {
     EMPTY_INPUT,
     INPUT_TOO_LARGE,
     INVALID_HEX,
+    INVALID_BASE64,
     ZLIB_CORRUPT,
     OUTPUT_TOO_LARGE,
     INVALID_UTF8,
@@ -24,7 +26,9 @@ internal enum class QrcFailureReason {
 }
 
 internal sealed interface QrcDecodeResult {
-    data class Decoded(val text: String) : QrcDecodeResult
+    data class Decoded(val text: String) : QrcDecodeResult {
+        override fun toString() = "Decoded(redacted)"
+    }
     data class Failed(val reason: QrcFailureReason, val kind: ResultKind) : QrcDecodeResult
 }
 
@@ -77,9 +81,31 @@ internal object QrcDecoder {
             is InflateOutcome.Bytes -> outcome.bytes
             is InflateOutcome.Error -> return fail(outcome.reason)
         }
-        if (inflated.isEmpty()) return fail(QrcFailureReason.UNREADABLE_TEXT)
+        return decodeText(inflated, maxDecodedChars)
+    }
 
-        val decodedText = decodeStrictUtf8(inflated) ?: return fail(QrcFailureReason.INVALID_UTF8)
+    /** Base64 LRC shares the Hex path's byte, character and text validation limits. */
+    internal fun decodeBase64(input: String): QrcDecodeResult {
+        if (input.length > DEFAULT_MAX_HEX_CHARS) return fail(QrcFailureReason.INPUT_TOO_LARGE)
+        if (input.length % 4 != 0) return fail(QrcFailureReason.INVALID_BASE64)
+        val padding = when {
+            input.endsWith("==") -> 2
+            input.endsWith("=") -> 1
+            else -> 0
+        }
+        if (input.length / 4 * 3 - padding > DEFAULT_MAX_INFLATED_BYTES) {
+            return fail(QrcFailureReason.OUTPUT_TOO_LARGE)
+        }
+        val bytes = try {
+            Base64.getDecoder().decode(input)
+        } catch (_: IllegalArgumentException) {
+            return fail(QrcFailureReason.INVALID_BASE64)
+        }
+        return decodeText(bytes, DEFAULT_MAX_DECODED_CHARS)
+    }
+
+    private fun decodeText(bytes: ByteArray, maxDecodedChars: Int): QrcDecodeResult {
+        val decodedText = decodeStrictUtf8(bytes) ?: return fail(QrcFailureReason.INVALID_UTF8)
         if (decodedText.length > maxDecodedChars) return fail(QrcFailureReason.OUTPUT_TOO_LARGE)
 
         val text = decodedText.removePrefix("\uFEFF")

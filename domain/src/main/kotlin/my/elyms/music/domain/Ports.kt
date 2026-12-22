@@ -6,8 +6,16 @@ data class AccountScope(val accountKey: String, val generation: Long)
 data class AccountSnapshot(val scope: AccountScope, val nickname: String)
 data class Playlist(val id: Long, val title: String, val count: Int)
 data class Track(val id: Long, val title: String)
-data class TimedWord(val startMs: Long, val endMs: Long, val text: String)
-data class LyricLine(val startMs: Long, val text: String, val words: Snapshot<TimedWord>)
+
+/** 主轨字片段。startMs 含、endMs 不含，均为整曲绝对毫秒，text 保留片段原文。 */
+data class TimedWord(val startMs: Long, val endMs: Long, val text: String) {
+    override fun toString() = "TimedWord(redacted)"
+}
+
+/** 主轨行。startMs 为整曲绝对毫秒，text 为完整行。words 为空时只做行级高亮，否则按原序拼成 text。 */
+data class LyricLine(val startMs: Long, val text: String, val words: Snapshot<TimedWord>) {
+    override fun toString() = "LyricLine(redacted)"
+}
 
 class Snapshot<T>(items: Collection<T>) : List<T> by Collections.unmodifiableList(ArrayList(items)) {
     override fun equals(other: Any?) = other is List<*> && size == other.size &&
@@ -28,6 +36,10 @@ interface CatalogPort {
     suspend fun tracks(scope: AccountScope, playlistId: Long): Library<Track>
 }
 
-interface LyricsPort {
-    suspend fun lyrics(scope: AccountScope, trackId: Long): Library<LyricLine>?
+fun interface LyricsPort {
+    /**
+     * 按当前账号代次 [scope] 与数值歌曲 ID [trackId] 取整曲歌词。切代后丢弃旧结果，取消向上传播。
+     * 主轨损坏返回 Failed，缺失则保留可用附轨。翻译与罗马音独立降级，三轨皆空返回 NoLyrics。
+     */
+    suspend fun lyrics(scope: AccountScope, trackId: Long): LyricsResult
 }
