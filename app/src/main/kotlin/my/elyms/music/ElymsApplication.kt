@@ -17,6 +17,11 @@ class ElymsApplication : Application(), PlaybackOwner {
     var playback: PlaybackEngine? = null
         private set
 
+    override fun onCreate() {
+        super.onCreate()
+        ensurePlaybackNotificationChannel(this)
+    }
+
     override fun onEngineChanged(engine: PlaybackEngine?) {
         playback = engine
     }
