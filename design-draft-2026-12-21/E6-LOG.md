@@ -53,3 +53,5 @@
 - 2026-12-23 00:38 CST **R-T17-FIX1 再退回**（Codex 复验意见 4f49e76，已拣入为 230d82c）：阻断 1/3 与两项建议关闭；阻断 2 残余路径——双端口 200ms 独立采样下队列侧旧 NETWORK 帧覆盖同 ID 播放器侧 REFUSED 终态，仍可误发 play() 重选。返工集成 run 51104901052 为 success。
 - 2026-12-23 00:44 CST **R-T18F 退回**（Codex 复核意见 67747d5，已拣入为 71b73dd）：两项阻断——(1) 订阅建立期间离页可永久遗留监听器（句柄赋值竞态）；(2) 清空确认协程无条件回空可覆盖其间新起播记录。重播路径定性「状态层已验、生产接线待 E7」（并入第 21 项口径）；时间格式化同日未来时刻注释/行为不一致为非阻断建议。集成 run 51106643496 为 success（复核人按 SHA 查得）。
 - 2026-12-23 00:50 CST W-T17-FIX2 已派发：task_cf803536c7fb/ctx_d75dff65b2fd（agy medium）；W-T18F-FIX1 已派发：task_d6b4bc0ca790/ctx_a3a46da45fd5（agy medium）；复验均由原复核人 Codex。W-T16 进行中。
+- 2026-12-23 00:56 CST **W-T18F-FIX1 完成**（agy worker_done）：提交 2add59c——句柄接管/失效关闭前移至 IO 块内 + CancellationException 回收（阻断 1）；stateLock + 单调 observedFrameVersion 保护回空/回填不覆盖新帧（阻断 2）；未来时刻统一为严格未来显示完整日期；新增 5 项单测。
+- 2026-12-23 01:01 CST W-T18F-FIX1 已 bundle 拣入为 7fbc783 并推送；R-T18F-FIX1 复验已派发原复核人：task_1da8dbae0e23/ctx_44b96c5941ba（Codex medium）。W-T16、W-T17-FIX2 进行中。
