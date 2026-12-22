@@ -602,7 +602,7 @@ class LyricsUiControllerTest {
 
     @Test
     fun userScrollPausesAutoFollowAndResumesAfterCooldownOrExplicitRecenter() = runTest {
-        val nowMs = 1_000L
+        var nowMs = 1_000L
         val lyricsPort = FakeLyricsPort().apply {
             setResult(trackA.trackId, LyricsResult.Available(threeTrackDoc(scopeGen1, trackA.trackId)))
         }
