@@ -73,6 +73,20 @@ data class MotionSampleWindow(
  * Callback-based window event source supplying discrete [MotionSampleWindow] samples to the UI
  * degradation connector.
  *
+ * Serial delivery contract:
+ * 1. **Delivery ordering**: Sampling windows are enqueued in strictly increasing
+ *    [MotionSampleWindow.windowId] order. The currently dispatching window finishes notifying all
+ *    of its active listeners before the next queued window starts dispatching, so no listener
+ *    observes a smaller `windowId` after a larger one.
+ * 2. **Reentrancy semantics**: Emitting a new window (or subscribing) reentrantly from inside a
+ *    listener callback only appends the new delivery to the FIFO queue without nested dispatch;
+ *    the outer dispatch loop drains queued deliveries sequentially once the current window
+ *    completes.
+ * 3. **Replay interleaving semantics**: Initial replay of [latestWindow] during [observeWindows]
+ *    is enqueued into the same serial FIFO queue at the point of subscription, ordered by
+ *    `windowId` alongside live emissions so interleaved replay and new windows never arrive out
+ *    of order or get dropped.
+ *
  * Real platform frame-metric collection (GPU P95 / thermal rise / audio underrun sampling) is
  * deferred to E6; E5 delivers this injectable UI-layer connection point and
  * [ManualFrameBudgetSource].
@@ -86,10 +100,11 @@ interface FrameBudgetSource {
     val latestWindow: MotionSampleWindow?
 
     /**
-     * Registers [listener] to receive every discrete sampling window event.
-     * If a window has already been emitted ([latestWindow] != null), implementations may replay
-     * that latest window once on subscription; downstream consumers deduplicate by
-     * [MotionSampleWindow.windowId] so no window is counted twice.
+     * Registers [listener] to receive every discrete sampling window event in serial `windowId`
+     * order. If a window has already been emitted ([latestWindow] != null), implementations replay
+     * that latest window once through the same serial queue before any window emitted after
+     * subscription; downstream consumers deduplicate by [MotionSampleWindow.windowId] so no window
+     * is counted twice.
      */
     fun observeWindows(listener: (MotionSampleWindow) -> Unit): AutoCloseable
 }
@@ -97,16 +112,38 @@ interface FrameBudgetSource {
 /**
  * Manual / test implementation of [FrameBudgetSource] for E5 UI wiring and JVM unit tests.
  *
- * Every call to [emitWindow] assigns a fresh monotonically increasing [MotionSampleWindow.windowId]
- * and notifies all active observers without conflating equal snapshots.
+ * Implements the [FrameBudgetSource] serial delivery contract via an internal FIFO queue drained
+ * by a single non-reentrant dispatcher (callbacks are never invoked while holding the internal
+ * state lock):
+ * - **Delivery ordering**: Every [emitWindow] assigns a fresh monotonically increasing
+ *   [MotionSampleWindow.windowId], enqueues one broadcast delivery, and finishes notifying all
+ *   listeners captured for that window before the next queued window begins dispatching.
+ * - **Reentrancy semantics**: Calling [emitWindow] or [observeWindows] from inside a listener
+ *   callback only enqueues the delivery and returns immediately without nested dispatch; the outer
+ *   drain loop dispatches it after the current window completes.
+ * - **Replay interleaving semantics**: [observeWindows] enqueues initial replay of [latestWindow]
+ *   into the same FIFO queue under the state lock, guaranteeing strictly monotonic `windowId`
+ *   delivery when replay interleaves with reentrant or concurrent emissions.
  */
 class ManualFrameBudgetSource(
     initial: MotionSignalSnapshot? = null,
 ) : FrameBudgetSource {
+    private class Subscription(
+        val listener: (MotionSampleWindow) -> Unit,
+        var active: Boolean = true,
+    )
+
+    private data class PendingDelivery(
+        val window: MotionSampleWindow,
+        val recipients: List<Subscription>,
+    )
+
     private val lock = Any()
     private var nextWindowId: Long = 0L
     private var _latestWindow: MotionSampleWindow? = null
-    private val listeners = LinkedHashSet<(MotionSampleWindow) -> Unit>()
+    private val subscriptions = LinkedHashSet<Subscription>()
+    private val pendingDeliveries = ArrayDeque<PendingDelivery>()
+    private var isDispatching: Boolean = false
 
     init {
         if (initial != null) {
@@ -119,17 +156,33 @@ class ManualFrameBudgetSource(
         get() = synchronized(lock) { _latestWindow }
 
     override fun observeWindows(listener: (MotionSampleWindow) -> Unit): AutoCloseable {
-        val initialToDeliver: MotionSampleWindow?
+        val subscription = Subscription(listener)
+        val shouldDrain: Boolean
         synchronized(lock) {
-            listeners.add(listener)
-            initialToDeliver = _latestWindow
+            subscriptions.add(subscription)
+            val currentLatest = _latestWindow
+            if (currentLatest != null) {
+                pendingDeliveries.addLast(
+                    PendingDelivery(
+                        window = currentLatest,
+                        recipients = listOf(subscription),
+                    ),
+                )
+                shouldDrain = !isDispatching
+                if (shouldDrain) {
+                    isDispatching = true
+                }
+            } else {
+                shouldDrain = false
+            }
         }
-        if (initialToDeliver != null) {
-            listener(initialToDeliver)
+        if (shouldDrain) {
+            drainQueue()
         }
         return AutoCloseable {
             synchronized(lock) {
-                listeners.remove(listener)
+                subscription.active = false
+                subscriptions.remove(subscription)
             }
         }
     }
@@ -137,18 +190,64 @@ class ManualFrameBudgetSource(
     /**
      * Emits one new discrete sampling window. Consecutive calls with identical [snapshot] values
      * still produce distinct [MotionSampleWindow.windowId] events.
+     *
+     * When called reentrantly from a listener callback (or concurrently while another window is
+     * dispatching), the new window is enqueued in `windowId` order and returned immediately; it is
+     * dispatched after the current window finishes notifying all of its listeners.
      */
     fun emitWindow(snapshot: MotionSignalSnapshot): MotionSampleWindow {
         val window: MotionSampleWindow
-        val snapshotListeners: List<(MotionSampleWindow) -> Unit>
+        val shouldDrain: Boolean
         synchronized(lock) {
             nextWindowId += 1L
             window = MotionSampleWindow(windowId = nextWindowId, snapshot = snapshot)
             _latestWindow = window
-            snapshotListeners = listeners.toList()
+            val recipients = subscriptions.toList()
+            if (recipients.isNotEmpty()) {
+                pendingDeliveries.addLast(
+                    PendingDelivery(
+                        window = window,
+                        recipients = recipients,
+                    ),
+                )
+                shouldDrain = !isDispatching
+                if (shouldDrain) {
+                    isDispatching = true
+                }
+            } else {
+                shouldDrain = false
+            }
         }
-        snapshotListeners.forEach { it(window) }
+        if (shouldDrain) {
+            drainQueue()
+        }
         return window
+    }
+
+    private fun drainQueue() {
+        while (true) {
+            val delivery = synchronized(lock) {
+                val next = pendingDeliveries.removeFirstOrNull()
+                if (next == null) {
+                    isDispatching = false
+                    return
+                }
+                next
+            }
+            try {
+                for (subscription in delivery.recipients) {
+                    val isActive = synchronized(lock) { subscription.active }
+                    if (isActive) {
+                        subscription.listener(delivery.window)
+                    }
+                }
+            } catch (t: Throwable) {
+                synchronized(lock) {
+                    isDispatching = false
+                }
+                throw t
+            }
+        }
     }
 }
 

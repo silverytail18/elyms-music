@@ -504,4 +504,179 @@ class DegradationPolicyTest {
             controller.close()
         }
     }
+
+    @Test
+    fun connectorReentrantEmitDuringReduceMotionDeliversInOrderAndKeepsLevel3() {
+        val source = ManualFrameBudgetSource()
+        val deliveryTrace = mutableListOf<String>()
+        var reentrantEmitted: MotionSampleWindow? = null
+
+        val listenerA = source.observeWindows { window ->
+            deliveryTrace.add("A:${window.windowId}")
+            if (window.windowId == 1L) {
+                reentrantEmitted = source.emitWindow(MotionSignalSnapshot())
+            }
+        }
+        val controller = MotionDegradationController(source = source)
+        controller.start()
+        val listenerB = source.observeWindows { window ->
+            deliveryTrace.add("B:${window.windowId}")
+        }
+        try {
+            assertEquals(AnimationLevel.LEVEL_0, controller.currentLevel)
+
+            val first = source.emitWindow(MotionSignalSnapshot(reduceMotionEnabled = true))
+            assertEquals(1L, first.windowId)
+            assertEquals(2L, reentrantEmitted?.windowId)
+
+            // Window 1 must finish notifying all listeners before window 2 starts dispatching.
+            assertEquals(listOf("A:1", "B:1", "A:2", "B:2"), deliveryTrace)
+            assertEquals(AnimationLevel.LEVEL_3, controller.currentLevel)
+            assertNull(controller.state.value.pendingTarget)
+            assertEquals(0, controller.state.value.consecutiveConfirmations)
+
+            // Subsequent clean window still holds LEVEL_3.
+            val third = source.emitWindow(MotionSignalSnapshot())
+            assertEquals(3L, third.windowId)
+            assertEquals(AnimationLevel.LEVEL_3, controller.currentLevel)
+        } finally {
+            listenerB.close()
+            controller.close()
+            listenerA.close()
+        }
+    }
+
+    @Test
+    fun connectorReentrantEmitBothGpuBreachConfirmsTwiceAndDegradesToLevel1() {
+        val source = ManualFrameBudgetSource()
+        val gpuBreach = MotionSignalSnapshot(gpuFrameTimeP95OverBudget = true)
+        val deliveryTrace = mutableListOf<String>()
+        var reentrantEmitted: MotionSampleWindow? = null
+
+        val listenerA = source.observeWindows { window ->
+            deliveryTrace.add("A:${window.windowId}")
+            if (window.windowId == 1L) {
+                reentrantEmitted = source.emitWindow(gpuBreach)
+            }
+        }
+        val controller = MotionDegradationController(
+            source = source,
+            policy = DegradationPolicy(debounceWindowCount = 2),
+        )
+        controller.start()
+        val listenerB = source.observeWindows { window ->
+            deliveryTrace.add("B:${window.windowId}")
+        }
+        try {
+            val first = source.emitWindow(gpuBreach)
+            assertEquals(1L, first.windowId)
+            assertEquals(2L, reentrantEmitted?.windowId)
+
+            assertEquals(listOf("A:1", "B:1", "A:2", "B:2"), deliveryTrace)
+            assertEquals(AnimationLevel.LEVEL_1, controller.currentLevel)
+            assertNull(controller.state.value.pendingTarget)
+            assertEquals(0, controller.state.value.consecutiveConfirmations)
+        } finally {
+            listenerB.close()
+            controller.close()
+            listenerA.close()
+        }
+    }
+
+    @Test
+    fun connectorInitialReplayInterleavedWithReentrantEmitPreservesOrderAndCount() {
+        // Case 1: During replay of ID 1 (GPU breach), listener A starts controller and then
+        // reentrantly emits ID 2 (GPU breach). Controller must receive ID 1 then ID 2 and reach L1.
+        val gpuBreach = MotionSignalSnapshot(gpuFrameTimeP95OverBudget = true)
+        val gpuSource = ManualFrameBudgetSource(initial = gpuBreach)
+        val gpuController = MotionDegradationController(
+            source = gpuSource,
+            policy = DegradationPolicy(debounceWindowCount = 2),
+        )
+        val gpuTrace = mutableListOf<String>()
+        var gpuObserver: AutoCloseable? = null
+
+        val gpuListenerA = gpuSource.observeWindows { window ->
+            gpuTrace.add("A:${window.windowId}")
+            if (window.windowId == 1L) {
+                gpuController.start()
+                gpuObserver = gpuSource.observeWindows { observed ->
+                    gpuTrace.add("O:${observed.windowId}")
+                }
+                gpuSource.emitWindow(gpuBreach)
+            }
+        }
+        try {
+            assertEquals(listOf("A:1", "O:1", "A:2", "O:2"), gpuTrace)
+            assertEquals(AnimationLevel.LEVEL_1, gpuController.currentLevel)
+            assertNull(gpuController.state.value.pendingTarget)
+            assertEquals(0, gpuController.state.value.consecutiveConfirmations)
+        } finally {
+            gpuObserver?.close()
+            gpuController.close()
+            gpuListenerA.close()
+        }
+
+        // Case 2: During replay of ID 1 (reduceMotion), listener A starts controller and then
+        // reentrantly emits ID 2 (clean). Controller must still receive ID 1 before ID 2 -> L3.
+        val reduceSource = ManualFrameBudgetSource(
+            initial = MotionSignalSnapshot(reduceMotionEnabled = true),
+        )
+        val reduceController = MotionDegradationController(source = reduceSource)
+        val reduceTrace = mutableListOf<String>()
+        var reduceObserver: AutoCloseable? = null
+
+        val reduceListenerA = reduceSource.observeWindows { window ->
+            reduceTrace.add("A:${window.windowId}")
+            if (window.windowId == 1L) {
+                reduceController.start()
+                reduceObserver = reduceSource.observeWindows { observed ->
+                    reduceTrace.add("O:${observed.windowId}")
+                }
+                reduceSource.emitWindow(MotionSignalSnapshot())
+            }
+        }
+        try {
+            assertEquals(listOf("A:1", "O:1", "A:2", "O:2"), reduceTrace)
+            assertEquals(AnimationLevel.LEVEL_3, reduceController.currentLevel)
+        } finally {
+            reduceObserver?.close()
+            reduceController.close()
+            reduceListenerA.close()
+        }
+
+        // Case 3: During replay of ID 1 (GPU breach), listener A emits ID 2 BEFORE controller
+        // subscribes. Controller replays latestWindow (ID 2) once with count = 1 (never receives
+        // stale ID 1 after ID 2), then ID 3 confirms degradation to L1.
+        val lateSubSource = ManualFrameBudgetSource(initial = gpuBreach)
+        val lateSubController = MotionDegradationController(
+            source = lateSubSource,
+            policy = DegradationPolicy(debounceWindowCount = 2),
+        )
+        val lateObservedIds = mutableListOf<Long>()
+        var lateObserver: AutoCloseable? = null
+
+        val lateListenerA = lateSubSource.observeWindows { window ->
+            if (window.windowId == 1L) {
+                lateSubSource.emitWindow(gpuBreach)
+                lateSubController.start()
+                lateObserver = lateSubSource.observeWindows { observed ->
+                    lateObservedIds.add(observed.windowId)
+                }
+            }
+        }
+        try {
+            assertEquals(listOf(2L), lateObservedIds)
+            assertEquals(AnimationLevel.LEVEL_0, lateSubController.currentLevel)
+            assertEquals(1, lateSubController.state.value.consecutiveConfirmations)
+
+            lateSubSource.emitWindow(gpuBreach)
+            assertEquals(listOf(2L, 3L), lateObservedIds)
+            assertEquals(AnimationLevel.LEVEL_1, lateSubController.currentLevel)
+        } finally {
+            lateObserver?.close()
+            lateSubController.close()
+            lateListenerA.close()
+        }
+    }
 }
