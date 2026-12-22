@@ -1,11 +1,45 @@
 package my.elyms.music.playback
 
+import androidx.media3.datasource.cache.Cache
+import androidx.media3.datasource.cache.ContentMetadataMutations
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.lang.reflect.Proxy
 import my.elyms.music.domain.Availability
 import my.elyms.music.domain.Quality
 import my.elyms.music.sourceapi.*
 import org.junit.Assert.*
 import org.junit.Test
+
+internal class TestCipherCache : CipherCache {
+    val captured = ByteArrayOutputStream()
+    override val keys = mutableSetOf<String>()
+    val removals = mutableListOf<String>()
+    val commits = mutableListOf<Long>()
+    var beforeClose: () -> Unit = {}
+
+    override fun remove(key: String) {
+        removals += key
+        keys.remove(key)
+    }
+
+    override fun wrap(key: String, upstream: MediaBytes, generation: ReadGeneration) = MediaBytes { start, length ->
+        assertFalse(keys.any { it.startsWith(key.substringBeforeLast(':') + ":") && it != key })
+        val input = upstream.open(start, length)
+        object : ByteStream by input {
+            override fun read(target: ByteArray, start: Int, count: Int): Int =
+                input.read(target, start, count).also { if (it > 0) captured.write(target, start, it) }
+            override fun close() {
+                beforeClose()
+                if (generation.readable) {
+                    keys.add(key)
+                    commits += generation.token
+                }
+                input.close()
+            }
+        }
+    }
+}
 
 class DecryptingDataSourceTest {
     private val cipher = ByteArray(37) { (it * 3).toByte() }
@@ -24,23 +58,9 @@ class DecryptingDataSourceTest {
         }
     }
 
-    private val captured = ByteArrayOutputStream()
-    private val cache = object : CipherCache {
-        override val keys = mutableSetOf<String>()
-        override fun remove(key: String) { keys.remove(key) }
-        override fun wrap(key: String, upstream: MediaBytes): MediaBytes = MediaBytes { start, length ->
-            assertFalse(keys.any { it.startsWith("v1:9:SQ:") && it != key })
-            val input = upstream.open(start, length)
-            object : ByteStream by input {
-                override fun read(target: ByteArray, start: Int, count: Int): Int =
-                    input.read(target, start, count).also { if (it > 0) captured.write(target, start, it) }
-                override fun close() {
-                    keys.add(key) // 模拟写入尾块
-                    input.close()
-                }
-            }
-        }
-    }
+    private val cache = TestCipherCache()
+    private val captured = cache.captured
+    private val key = "v1:9:SQ:" + "b".repeat(64)
 
     private val offsets = mutableListOf<Long>()
     private var closed = false
@@ -56,8 +76,9 @@ class DecryptingDataSourceTest {
         override fun close() { closed = true }
     }
 
-    private fun reader(version: String? = "b".repeat(64)) = DecryptingDataSource(9,
-        PreparedPlayback.Encrypted(Availability.Full(Quality.SQ, null), source, transformer, version), cache)
+    private fun reader(version: String? = "b".repeat(64), generation: ReadGeneration = ReadGeneration(1)) =
+        DecryptingDataSource(9, PreparedPlayback.Encrypted(
+            Availability.Full(Quality.SQ, null), source, transformer, version), cache, generation)
 
     @Test fun ciphertextOnlyAndSeekReopensAtAbsoluteOffset() {
         val output = ByteArray(cipher.size)
@@ -80,6 +101,9 @@ class DecryptingDataSourceTest {
     @Test fun failureNeverCopiesAndEvictsAfterClosingSink() {
         val output = ByteArray(8) { 77 }
         val reader = reader()
+        cache.keys.add(key)
+        var sinkClosed = false
+        cache.beforeClose = { sinkClosed = cache.removals.isEmpty() }
         failBlock = true
         reader.open(1, null).use { input ->
             val error = assertThrows(StreamFailure::class.java) { input.read(output, 1, 7) }
@@ -90,7 +114,61 @@ class DecryptingDataSourceTest {
         assertTrue(lastBlock.all { it == 0.toByte() })
         assertArrayEquals(ByteArray(8) { 77 }, output)
         assertTrue(cache.keys.isEmpty())
+        assertTrue(sinkClosed)
+        assertEquals(listOf(key), cache.removals)
         assertThrows(StreamFailure::class.java) { reader.open(0, null) }
+    }
+
+    @Test fun replacementDuringFailedSinkCloseProtectsSameKey() {
+        val old = ReadGeneration(1)
+        val input = reader(generation = old).open(0, null)
+        failBlock = true
+        cache.beforeClose = {
+            old.detach()
+            cache.beforeClose = {}
+            reader(generation = ReadGeneration(2)).open(0, null).close()
+        }
+        assertThrows(StreamFailure::class.java) { input.read(ByteArray(1), 0, 1) }
+        assertEquals(setOf(key), cache.keys)
+        assertEquals(listOf(2L), cache.commits)
+        assertTrue(cache.removals.isEmpty())
+    }
+
+    @Test fun staleReopenCannotPruneNewVersion() {
+        val old = ReadGeneration(1)
+        val stale = reader("a".repeat(64), old)
+        old.detach()
+        reader(generation = ReadGeneration(2)).open(0, null).close()
+        assertThrows(StreamFailure::class.java) { stale.open(0, null) }
+        assertTrue(cache.removals.isEmpty())
+        assertEquals(setOf(key), cache.keys)
+    }
+
+    @Test fun retiredSinkDiscardsOnlyItsUncommittedFileAndMetadata() {
+        val writes = mutableListOf<String>()
+        val storage = Proxy.newProxyInstance(Cache::class.java.classLoader, arrayOf(Cache::class.java)) { _, method, _ ->
+            writes.add(method.name)
+            null
+        } as Cache
+        val old = ReadGeneration(1)
+        val sink = GenerationCache(storage, cache, old)
+        val current = GenerationCache(storage, cache, ReadGeneration(2))
+        val tail = File.createTempFile("tail", ".tmp")
+        val fresh = File.createTempFile("fresh", ".tmp")
+        try {
+            old.detach()
+            current.applyContentMetadataMutations(key, ContentMetadataMutations())
+            current.commitFile(fresh, 1)
+            sink.applyContentMetadataMutations(key, ContentMetadataMutations())
+            sink.commitFile(tail, 1)
+            assertFalse(tail.exists())
+            assertTrue(fresh.exists())
+            assertEquals(listOf("applyContentMetadataMutations", "commitFile"), writes)
+            assertThrows(StreamFailure::class.java) { sink.startFile(key, 0, 1) }
+        } finally {
+            tail.delete()
+            fresh.delete()
+        }
     }
 
     @Test fun invalidateOnlyOlderVersionsOfSameTierBeforeOpening() {

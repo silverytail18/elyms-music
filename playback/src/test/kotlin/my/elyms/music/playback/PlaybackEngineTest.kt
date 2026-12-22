@@ -31,14 +31,16 @@ class PlaybackEngineTest {
     internal class Player : Output {
         override var positionMs = 0L
         override var durationMs: Long? = 80_000L
-        var token = 0L
+        lateinit var generation: ReadGeneration
+        val token get() = generation.token
+        var released = false
         var play = false
         var current: PreparedPlayback? = null
         var loads = 0
         val seeks = mutableListOf<Long>()
 
-        override fun load(token: Long, item: QueueItem, prepared: PreparedPlayback, startMs: Long, play: Boolean) {
-            this.token = token
+        override fun load(generation: ReadGeneration, item: QueueItem, prepared: PreparedPlayback, startMs: Long, play: Boolean) {
+            this.generation = generation
             positionMs = startMs
             this.play = play
             current = prepared
@@ -46,8 +48,11 @@ class PlaybackEngineTest {
         }
         override fun playWhenReady(play: Boolean) { this.play = play }
         override fun seekTo(positionMs: Long) { seeks += positionMs }
-        override fun clear() { current = null }
-        override fun close() = Unit
+        override fun clear() {
+            if (current != null) assertTrue(generation.detached)
+            current = null
+        }
+        override fun close() { released = true }
     }
 
     private val player = Player()
@@ -279,6 +284,96 @@ class PlaybackEngineTest {
         engine.close()
     }
 
+    private fun encrypted(onRead: () -> Unit = {}): PreparedPlayback.Encrypted {
+        val upstream = MediaBytes { _, _ ->
+            object : ByteStream {
+                override val length = 1L
+                override fun read(target: ByteArray, start: Int, count: Int): Int {
+                    target[start] = 1
+                    onRead()
+                    return 1
+                }
+                override fun close() = Unit
+            }
+        }
+        return PreparedPlayback.Encrypted(Availability.Full(Quality.STANDARD, null), upstream,
+            object : BlockTransformer {
+                var closed = false
+                override fun transform(offset: Long, block: ByteArray) { check(!closed) }
+                override fun close() { closed = true }
+            }, "b".repeat(64))
+    }
+
+    @Test fun stopBetweenUpstreamReadAndTransformPreservesHealthyCache() = runTest {
+        queue.enqueueLast(first)
+        val cache = TestCipherCache()
+        val key = "v1:7:STANDARD:" + "b".repeat(64)
+        cache.keys.add(key)
+        lateinit var engine: PlaybackEngine
+        val source = encrypted { engine.stop() }
+        engine = create { _, _ -> source }
+        engine.play()
+        runCurrent()
+        val old = player.generation
+        val output = byteArrayOf(42)
+        DecryptingDataSource(7, source, cache, old).open(0, null).use {
+            assertThrows(StreamFailure::class.java) { it.read(output, 0, 1) }
+        }
+        engine.failed(old.token, FailureKind.DECRYPTION)
+        assertEquals(Phase.Idle, engine.phase)
+        assertNull(engine.error)
+        assertArrayEquals(byteArrayOf(42), output)
+        assertEquals(setOf(key), cache.keys)
+        assertTrue(cache.removals.isEmpty())
+        engine.close()
+    }
+
+    @Test fun lateCloseAfterNextDoesNotOverwriteSameKeyOrFailNewEntry() = runTest {
+        queue.enqueueLast(first)
+        queue.enqueueLast(second)
+        val cache = TestCipherCache()
+        val engine = create { _, _ -> encrypted() }
+        engine.play()
+        runCurrent()
+        fun open() = DecryptingDataSource(7, player.current as PreparedPlayback.Encrypted,
+            cache, player.generation).open(0, null)
+        val old = player.generation
+        val pending = open()
+        pending.read(ByteArray(1), 0, 1)
+        engine.next()
+        runCurrent()
+        open().use { it.read(ByteArray(1), 0, 1) }
+        pending.close()
+        engine.failed(old.token, FailureKind.DECRYPTION)
+        assertEquals(Phase.Buffering, engine.phase)
+        assertNull(engine.error)
+        assertEquals(listOf(player.token), cache.commits)
+        assertTrue(cache.removals.isEmpty())
+        assertEquals(setOf("v1:7:STANDARD:" + "b".repeat(64)), cache.keys)
+        engine.close()
+    }
+
+    @Test fun rollbackReusesSessionWithFreshGeneration() = runTest {
+        queue.enqueueLast(first)
+        val original = encrypted()
+        val candidate = PreparedPlayback.Plain(Availability.Full(Quality.HQ, null), bytes)
+        val engine = create { _, tier -> if (tier == Quality.HQ) candidate else original }
+        engine.play()
+        runCurrent()
+        val old = player.generation
+        engine.ready(old.token)
+        engine.switchQuality(Quality.HQ)
+        runCurrent()
+        val attempt = player.generation
+        assertTrue(old.detached)
+        engine.failed(attempt.token, FailureKind.DECODE)
+        assertTrue(attempt.detached)
+        assertSame(original, player.current)
+        assertTrue(player.generation.readable)
+        assertNotSame(old, player.generation)
+        engine.close()
+    }
+
     @Test fun stopClosesSessionAndPlayReauthorizesAtSavedPosition() = runTest {
         queue.enqueueLast(first)
         var closed = 0
@@ -288,7 +383,11 @@ class PlaybackEngineTest {
             PreparedPlayback.Encrypted(Availability.Full(Quality.STANDARD, null), bytes,
                 object : BlockTransformer {
                     override fun transform(offset: Long, block: ByteArray) = Unit
-                    override fun close() { closed++ }
+                    override fun close() {
+                        assertNull(player.current)
+                        assertEquals(prepared == 2, player.released)
+                        closed++
+                    }
                 }, null)
         }
         engine.play()

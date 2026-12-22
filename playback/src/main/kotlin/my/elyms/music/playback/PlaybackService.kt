@@ -105,11 +105,12 @@ private class ExoOutput(context: Context, private val cache: MediaCache) : Outpu
         }
     }
 
-    override fun load(token: Long, item: QueueItem, prepared: PreparedPlayback, startMs: Long, play: Boolean) {
+    override fun load(generation: ReadGeneration, item: QueueItem, prepared: PreparedPlayback, startMs: Long, play: Boolean) {
+        val token = generation.token
         val bytes = when (prepared) {
             is PreparedPlayback.Plain -> prepared.bytes
             is PreparedPlayback.Preview -> prepared.bytes
-            is PreparedPlayback.Encrypted -> DecryptingDataSource(item.trackId, prepared, cache)
+            is PreparedPlayback.Encrypted -> DecryptingDataSource(item.trackId, prepared, cache, generation)
             is PreparedPlayback.Rejected -> throw StreamFailure(FailureKind.REFUSED)
         }
         val media = MediaItem.Builder().setMediaId(item.entryId.toString())

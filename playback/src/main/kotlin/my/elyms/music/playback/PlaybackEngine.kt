@@ -25,7 +25,7 @@ import my.elyms.music.sourceapi.StreamFailure
 internal interface Output : AutoCloseable {
     val positionMs: Long
     val durationMs: Long?
-    fun load(token: Long, item: QueueItem, prepared: PreparedPlayback, startMs: Long, play: Boolean)
+    fun load(generation: ReadGeneration, item: QueueItem, prepared: PreparedPlayback, startMs: Long, play: Boolean)
     fun playWhenReady(play: Boolean)
     fun seekTo(positionMs: Long)
     fun clear()
@@ -66,6 +66,7 @@ class PlaybackEngine internal constructor(
     private var rollback: PreparedPlayback? = null
     private var resumeAt = 0L
     private var token = 0L
+    private var generation: ReadGeneration? = null
     private var intent = false
     private var closed = false
     private var request: Job? = null
@@ -218,7 +219,10 @@ class PlaybackEngine internal constructor(
     private fun load(current: QueueItem, source: PreparedPlayback, start: Long) {
         cancelSeek()
         phase = Phase.Buffering
-        output.load(++token, current, source, start, intent)
+        generation?.detach()
+        val next = ReadGeneration(++token)
+        generation = next
+        output.load(next, current, source, start, intent)
     }
 
     private fun accepts(id: Long) = !closed && id == token && item == queue.current()
@@ -254,6 +258,7 @@ class PlaybackEngine internal constructor(
             timeout?.cancel()
             switchError = kind
             rollback = null
+            clearOutput()
             active?.close()
             active = old
             try {
@@ -323,16 +328,26 @@ class PlaybackEngine internal constructor(
         writes.launch { positions.save(current.entryId, position) }
     }
 
-    private fun releaseSource() {
+    private fun clearOutput() {
         ++token
+        generation?.detach()
+        generation = null
+        output.clear()
+    }
+
+    private fun releaseSource() {
         request?.cancel()
         timeout?.cancel()
         cancelSeek()
-        output.clear()
-        active?.close()
-        rollback?.close()
-        active = null
-        rollback = null
+        try {
+            clearOutput()
+            if (closed) output.close()
+        } finally {
+            active?.close()
+            rollback?.close()
+            active = null
+            rollback = null
+        }
     }
 
     override fun close() {
@@ -341,7 +356,6 @@ class PlaybackEngine internal constructor(
         subscription.close()
         checkpoint()
         releaseSource()
-        output.close()
         phase = Phase.Idle
     }
 }

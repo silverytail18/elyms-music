@@ -7,7 +7,10 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheSpan
+import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
@@ -41,6 +44,38 @@ internal class StreamAdapter(private val bytes: MediaBytes) : BaseDataSource(tru
     }
 }
 
+/** CacheDataSource 在 open/read/close 内部都可能写盘。退场后仍须让它释放已占用的写入区间。 */
+internal class GenerationCache(
+    private val storage: Cache,
+    private val owner: CipherCache,
+    private val generation: ReadGeneration
+) : Cache by storage {
+    // 默认的非阻塞读取也会更新 LRU 和占用写入区间。
+    override fun startReadWriteNonBlocking(key: String, position: Long, length: Long): CacheSpan? =
+        synchronized(owner) {
+            generation.checkReadable()
+            storage.startReadWriteNonBlocking(key, position, length)
+        }
+
+    override fun startFile(key: String, position: Long, length: Long): File = synchronized(owner) {
+        generation.checkReadable()
+        storage.startFile(key, position, length)
+    }
+
+    override fun commitFile(file: File, length: Long) {
+        synchronized(owner) {
+            if (generation.readable) storage.commitFile(file, length)
+            else file.delete() // 仅丢弃该游标未提交的文件，不删除整键。
+        }
+    }
+
+    override fun applyContentMetadataMutations(key: String, mutations: ContentMetadataMutations) {
+        synchronized(owner) {
+            if (generation.readable) storage.applyContentMetadataMutations(key, mutations)
+        }
+    }
+}
+
 internal class MediaCache(
     private val context: Context,
     private val directory: File,
@@ -54,33 +89,61 @@ internal class MediaCache(
     override val keys: Set<String> get() = storage.value.keys
     override fun remove(key: String) = storage.value.removeResource(key)
 
-    override fun wrap(key: String, upstream: MediaBytes): MediaBytes = MediaBytes { offset, length ->
+    private var users = 0
+    private var closing = false
+
+    override fun wrap(key: String, upstream: MediaBytes, generation: ReadGeneration) = MediaBytes { offset, length ->
+        generation.checkReadable()
         if (directory.usableSpace < (512L shl 20)) {
             upstream.open(offset, length)
         } else {
-            val data = CacheDataSource.Factory()
-                .setCache(storage.value)
-                .setCacheKeyFactory { key }
-                .setUpstreamDataSourceFactory(DataSource.Factory { StreamAdapter(upstream) })
-                .createDataSource()
             val spec = DataSpec.Builder().setUri("elyms://cipher").setKey(key)
                 .setPosition(offset).setLength(length ?: C.LENGTH_UNSET.toLong()).build()
+            val data = synchronized(this) {
+                generation.checkReadable()
+                check(!closing)
+                CacheDataSource.Factory()
+                    .setCache(GenerationCache(storage.value, this, generation))
+                    .setCacheKeyFactory { key }
+                    .setUpstreamDataSourceFactory(DataSource.Factory { StreamAdapter(upstream) })
+                    .createDataSource().also { users++ }
+            }
             val size = try {
                 data.open(spec)
             } catch (error: Exception) {
                 runCatching { data.close() }
+                releaseUser()
                 throw error
             }
             object : ByteStream {
                 override val length = size
                 override fun read(target: ByteArray, start: Int, count: Int) = data.read(target, start, count)
-                override fun close() = data.close()
+                override fun close() {
+                    try { data.close() } finally { releaseUser() }
+                }
             }
         }
     }
 
+    // player.release 返回后仍可能有 Loader 在关闭游标，最后一个游标负责归还目录。
+    @Synchronized
+    private fun releaseUser() {
+        users--
+        if (closing && users == 0) releaseStorage()
+    }
+
+    @Synchronized
     override fun close() {
-        if (storage.isInitialized()) storage.value.release()
-        database.close()
+        if (closing) return
+        closing = true
+        if (users == 0) releaseStorage()
+    }
+
+    private fun releaseStorage() {
+        try {
+            if (storage.isInitialized()) storage.value.release()
+        } finally {
+            database.close()
+        }
     }
 }
