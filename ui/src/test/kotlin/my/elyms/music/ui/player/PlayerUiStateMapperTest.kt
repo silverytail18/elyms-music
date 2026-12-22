@@ -414,6 +414,34 @@ class PlayerUiStateMapperTest {
         assertNull(zeroDuration.progress.durationMs)
         assertEquals(0f, zeroDuration.progress.progressFraction, 0.0001f)
         assertEquals(UNKNOWN_DURATION_LABEL, zeroDuration.progress.formattedDuration)
+
+        // Preview with unknown clip duration stays in preview mode but disables seeking.
+        val previewUnknownDuration = mapPlayerUiState(
+            PlayerSnapshot(
+                entryId = entryId,
+                trackInfo = trackInfo,
+                phase = PlayerPhase.Playing,
+                availability = Availability.Preview(startMs = 20_000L, endMs = 50_000L),
+                positionMs = 3_000L,
+                durationMs = null,
+            ),
+        )
+        assertTrue(previewUnknownDuration.progress.isPreview)
+        assertFalse(previewUnknownDuration.progress.seekEnabled)
+
+        // Error phase disables seeking even when snapshot carries a positive durationMs.
+        val errorWithPositiveDuration = mapPlayerUiState(
+            PlayerSnapshot(
+                entryId = entryId,
+                trackInfo = trackInfo,
+                phase = PlayerPhase.Error,
+                positionMs = 10_000L,
+                durationMs = 120_000L,
+                error = PlayerError.NETWORK,
+            ),
+        )
+        assertFalse(errorWithPositiveDuration.progress.seekEnabled)
+        assertEquals(120_000L, errorWithPositiveDuration.progress.durationMs)
     }
 
     @Test

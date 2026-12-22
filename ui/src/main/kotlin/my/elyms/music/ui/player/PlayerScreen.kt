@@ -35,6 +35,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.UUID
 import my.elyms.music.domain.PlayerPort
 
 /**
@@ -87,6 +89,16 @@ fun PlayerScreen(
     }
 
     val uiState by controller.state.collectAsState()
+    val activeGestureHolder = remember(controller) { ActiveSeekGestureHolder() }
+
+    DisposableEffect(controller, uiState.entryId, uiState.progress.seekEnabled) {
+        onDispose {
+            activeGestureHolder.gesture?.let { stale ->
+                controller.cancelSeek(stale)
+            }
+            activeGestureHolder.gesture = null
+        }
+    }
 
     PlayerContent(
         uiState = uiState,
@@ -94,8 +106,28 @@ fun PlayerScreen(
         onSkipPrevious = { controller.previous() },
         onSkipNext = { controller.next() },
         onRetry = { controller.retry() },
-        onSeekChange = { fraction -> controller.updateSeekFraction(fraction) },
-        onSeekFinish = { controller.finishSeek() },
+        onSeekChange = { entryId, fraction ->
+            if (entryId != null) {
+                val current = activeGestureHolder.gesture
+                val gesture = if (current != null && current.entryId == entryId) {
+                    current
+                } else {
+                    controller.beginSeekGesture(expectedEntryId = entryId)?.also {
+                        activeGestureHolder.gesture = it
+                    }
+                }
+                if (gesture != null) {
+                    controller.updateSeekFraction(gesture, fraction)
+                }
+            }
+        },
+        onSeekFinish = { entryId ->
+            val gesture = activeGestureHolder.gesture
+            if (entryId != null && gesture != null && gesture.entryId == entryId) {
+                activeGestureHolder.gesture = null
+                controller.finishSeek(gesture)
+            }
+        },
         onCycleRepeatMode = { controller.cycleRepeatMode() },
         onToggleShuffle = { controller.toggleShuffle() },
         onLyricsEntryClick = {
@@ -122,8 +154,8 @@ fun PlayerContent(
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
     onRetry: () -> Unit,
-    onSeekChange: (Float) -> Unit,
-    onSeekFinish: () -> Unit,
+    onSeekChange: (UUID?, Float) -> Unit,
+    onSeekFinish: (UUID?) -> Unit,
     onCycleRepeatMode: () -> Unit,
     onToggleShuffle: () -> Unit,
     onLyricsEntryClick: () -> Unit,
@@ -214,6 +246,7 @@ fun PlayerContent(
             Spacer(modifier = Modifier.height(20.dp))
 
             PlayerProgressSection(
+                entryId = uiState.entryId,
                 progress = uiState.progress,
                 onSeekChange = onSeekChange,
                 onSeekFinish = onSeekFinish,
@@ -588,9 +621,10 @@ private fun PlayerErrorCard(
 
 @Composable
 private fun PlayerProgressSection(
+    entryId: UUID?,
     progress: PlayerProgressUiState,
-    onSeekChange: (Float) -> Unit,
-    onSeekFinish: () -> Unit,
+    onSeekChange: (UUID?, Float) -> Unit,
+    onSeekFinish: (UUID?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val preview = progress.previewWindow
@@ -646,24 +680,27 @@ private fun PlayerProgressSection(
                 }
             }
 
-            Slider(
-                value = progress.sliderFraction,
-                onValueChange = onSeekChange,
-                onValueChangeFinished = onSeekFinish,
-                enabled = progress.seekEnabled,
-                valueRange = 0f..1f,
-                colors = if (preview != null) {
-                    SliderDefaults.colors(
-                        thumbColor = previewHighlightColor,
-                        activeTrackColor = previewHighlightColor,
-                        inactiveTrackColor = Color.Transparent,
-                        disabledInactiveTrackColor = Color.Transparent,
-                    )
-                } else {
-                    SliderDefaults.colors()
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            key(entryId, progress.seekEnabled) {
+                val boundEntryId = entryId
+                Slider(
+                    value = progress.sliderFraction,
+                    onValueChange = { fraction -> onSeekChange(boundEntryId, fraction) },
+                    onValueChangeFinished = { onSeekFinish(boundEntryId) },
+                    enabled = progress.seekEnabled,
+                    valueRange = 0f..1f,
+                    colors = if (preview != null) {
+                        SliderDefaults.colors(
+                            thumbColor = previewHighlightColor,
+                            activeTrackColor = previewHighlightColor,
+                            inactiveTrackColor = Color.Transparent,
+                            disabledInactiveTrackColor = Color.Transparent,
+                        )
+                    } else {
+                        SliderDefaults.colors()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
 
         Row(
@@ -839,4 +876,8 @@ private fun PlayerLyricsPreviewSection(
             }
         }
     }
+}
+
+private class ActiveSeekGestureHolder {
+    var gesture: SeekGesture? = null
 }

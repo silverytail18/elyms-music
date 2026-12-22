@@ -1,5 +1,6 @@
 package my.elyms.music.ui.player
 
+import java.util.UUID
 import kotlin.math.roundToLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,18 +12,31 @@ import my.elyms.music.domain.PlayerPort
 import my.elyms.music.domain.PlayerSnapshot
 
 /**
+ * Opaque handle binding one slider drag gesture to the queue entry and gesture sequence in which
+ * it started. Once invalidated by an entry switch, loss of seekability, cancel, or commit, all
+ * subsequent update/finish callbacks carrying this handle are rejected with zero port dispatch.
+ */
+class SeekGesture internal constructor(
+    val entryId: UUID,
+    internal val id: Long,
+    internal val owner: PlayerUiController,
+)
+
+/**
  * Pure Kotlin presentation controller bridging [PlayerPort] snapshots and UI commands.
  *
  * Guarantees:
  * - Never extrapolates playback position; all position updates originate from [PlayerPort] snapshots
  *   except while the user is actively dragging the seek bar.
- * - During an active seek drag, incoming snapshot position updates do not overwrite the dragged
- *   position. Releasing the drag dispatches [PlayerPort.seekTo] exactly once with a duration-clamped
- *   window-relative value; cancelling restores the latest snapshot position without dispatching.
- * - Changing entryId, losing valid duration, or entering a non-seekable phase cancels any in-flight
- *   drag so stale seeks are never sent to a newly selected track.
+ * - Each drag gesture is bound to its starting entryId; incoming snapshot position updates for that
+ *   same entry do not overwrite the dragged position. Changing entryId, losing valid duration, or
+ *   entering a non-seekable phase immediately invalidates the active gesture so stale updates or
+ *   releases are rejected. Before dispatching [PlayerPort.seekTo], [finishSeek] re-verifies the
+ *   live [PlayerPort.snapshot] for matching entryId and seekability.
  * - Transport commands are both state-gated and per-command throttled against accidental rapid
- *   double-taps; snapshot state transitions clear stale throttle locks immediately.
+ *   double-taps. Same-direction skip throttles ([next]/[previous]) persist across entry transitions
+ *   while opposite directions time independently; play/pause/retry throttles reset on entry or
+ *   phase transitions.
  */
 class PlayerUiController(
     private val port: PlayerPort,
@@ -41,8 +55,15 @@ class PlayerUiController(
         RETRY,
     }
 
+    private data class ActiveSeekGesture(
+        val id: Long,
+        val entryId: UUID,
+        val positionMs: Long? = null,
+    )
+
     private var latestSnapshot: PlayerSnapshot = port.snapshot()
-    private var scrubPositionMs: Long? = null
+    private var nextGestureId: Long = 0L
+    private var activeSeek: ActiveSeekGesture? = null
     private var lyricsState: PlayerLyricsPreviewUiState = buildLyricsState(
         lines = initialLyricsLines,
         isExpanded = false,
@@ -141,78 +162,175 @@ class PlayerUiController(
     }
 
     /**
-     * Begins or updates a seek drag using a window-relative millisecond value.
-     * Ignored when seeking is disabled (e.g. unknown/zero duration or non-seekable phase).
+     * Starts a seek drag gesture bound to the current seekable queue entry.
+     * Returns null when seeking is disabled or [expectedEntryId] does not match the live entry.
      */
-    fun startSeek(positionMs: Long): Boolean {
-        val durationMs = activeSeekDurationMs() ?: return false
-        scrubPositionMs = positionMs.coerceIn(0L, durationMs)
-        publishState()
-        return true
-    }
-
-    /**
-     * Updates the in-flight seek drag position in window-relative milliseconds.
-     * Also enters scrubbing mode if called directly by a slider drag callback.
-     */
-    fun updateSeekPosition(positionMs: Long): Boolean {
-        val durationMs = activeSeekDurationMs() ?: return false
-        scrubPositionMs = positionMs.coerceIn(0L, durationMs)
-        publishState()
-        return true
-    }
-
-    /**
-     * Updates the in-flight seek drag position from a normalized slider fraction in `[0f, 1f]`.
-     * When whole-track preview projection is active, maps the whole-track fraction back into
-     * clamped window-relative milliseconds (`0..durationMs`).
-     */
-    fun updateSeekFraction(fraction: Float): Boolean {
-        val durationMs = activeSeekDurationMs() ?: return false
-        val clampedFraction = if (fraction.isNaN()) 0f else fraction.coerceIn(0f, 1f)
-        val preview = latestSnapshot.availability as? Availability.Preview
-        val fullTrackDurationMs = if (preview != null) {
-            val safeEnd = preview.endMs.coerceAtLeast(preview.startMs.coerceAtLeast(0L))
-            fullTrackDurationMsProvider()?.takeIf { it > 0L && it >= safeEnd }
-        } else {
-            null
+    fun beginSeekGesture(expectedEntryId: UUID? = null): SeekGesture? {
+        syncLiveSnapshotBeforeSeek()
+        val entryId = latestSnapshot.entryId ?: return null
+        if (expectedEntryId != null && expectedEntryId != entryId) return null
+        if (activeSeekDurationMs(latestSnapshot) == null) return null
+        val hadScrubPosition = activeSeek?.positionMs != null
+        val gestureId = ++nextGestureId
+        activeSeek = ActiveSeekGesture(
+            id = gestureId,
+            entryId = entryId,
+            positionMs = null,
+        )
+        if (hadScrubPosition) {
+            publishState()
         }
-        val targetMs = if (preview != null && fullTrackDurationMs != null) {
-            val safeStart = preview.startMs.coerceAtLeast(0L)
-            val rawTrackMs = (clampedFraction.toDouble() * fullTrackDurationMs.toDouble()).roundToLong()
-            (rawTrackMs - safeStart).coerceIn(0L, durationMs)
-        } else {
-            (clampedFraction.toDouble() * durationMs.toDouble()).roundToLong()
-        }
-        return updateSeekPosition(targetMs)
+        return SeekGesture(
+            entryId = entryId,
+            id = gestureId,
+            owner = this,
+        )
     }
 
     /**
-     * Commits the active drag by dispatching [PlayerPort.seekTo] exactly once with the clamped
-     * target position, then exits scrubbing mode. No-op when not currently scrubbing.
+     * Updates an active [gesture] using a window-relative millisecond value.
+     * Rejected once the gesture is invalidated by entry switch, loss of seekability, cancel, or commit.
      */
-    fun finishSeek(): Boolean {
-        val targetMs = scrubPositionMs ?: return false
-        val durationMs = activeSeekDurationMs()
-        scrubPositionMs = null
-        if (durationMs == null) {
+    fun updateSeekPosition(gesture: SeekGesture, positionMs: Long): Boolean {
+        if (gesture.owner !== this) return false
+        syncLiveSnapshotBeforeSeek()
+        val current = activeSeek ?: return false
+        if (current.id != gesture.id || current.entryId != gesture.entryId) return false
+        if (latestSnapshot.entryId != gesture.entryId) {
+            activeSeek = null
             publishState()
             return false
         }
-        val clampedMs = targetMs.coerceIn(0L, durationMs)
+        val durationMs = activeSeekDurationMs(latestSnapshot)
+        if (durationMs == null) {
+            activeSeek = null
+            publishState()
+            return false
+        }
+        activeSeek = current.copy(positionMs = positionMs.coerceIn(0L, durationMs))
         publishState()
-        port.seekTo(clampedMs)
-        syncSnapshotAfterCommand()
         return true
     }
+
+    /**
+     * Updates an active [gesture] from a normalized slider fraction in `[0f, 1f]`.
+     * Rejected once the gesture is invalidated by entry switch, loss of seekability, cancel, or commit.
+     */
+    fun updateSeekFraction(gesture: SeekGesture, fraction: Float): Boolean {
+        if (gesture.owner !== this) return false
+        syncLiveSnapshotBeforeSeek()
+        val current = activeSeek ?: return false
+        if (current.id != gesture.id || current.entryId != gesture.entryId) return false
+        if (latestSnapshot.entryId != gesture.entryId) {
+            activeSeek = null
+            publishState()
+            return false
+        }
+        val targetMs = fractionToWindowPositionMs(fraction, latestSnapshot)
+        if (targetMs == null) {
+            activeSeek = null
+            publishState()
+            return false
+        }
+        activeSeek = current.copy(positionMs = targetMs)
+        publishState()
+        return true
+    }
+
+    /**
+     * Commits [gesture] by re-verifying live [PlayerPort.snapshot] entryId and seekability before
+     * dispatching [PlayerPort.seekTo] at most once. Returns false with zero dispatch if stale.
+     */
+    fun finishSeek(gesture: SeekGesture): Boolean {
+        if (gesture.owner !== this) return false
+        return commitActiveSeek(
+            expectedEntryId = gesture.entryId,
+            expectedGestureId = gesture.id,
+        )
+    }
+
+    /**
+     * Cancels [gesture] without affecting any newer gesture that may already be active.
+     */
+    fun cancelSeek(gesture: SeekGesture): Boolean {
+        if (gesture.owner !== this) return false
+        val current = activeSeek ?: return false
+        if (current.id != gesture.id || current.entryId != gesture.entryId) return false
+        activeSeek = null
+        publishState()
+        return true
+    }
+
+    /**
+     * Begins a seek drag using a window-relative millisecond value, optionally constrained to
+     * [expectedEntryId]. Ignored when seeking is disabled or the entry does not match.
+     */
+    fun startSeek(positionMs: Long, expectedEntryId: UUID? = null): Boolean {
+        syncLiveSnapshotBeforeSeek()
+        val entryId = latestSnapshot.entryId ?: return false
+        if (expectedEntryId != null && expectedEntryId != entryId) return false
+        val durationMs = activeSeekDurationMs(latestSnapshot) ?: return false
+        activeSeek = ActiveSeekGesture(
+            id = ++nextGestureId,
+            entryId = entryId,
+            positionMs = positionMs.coerceIn(0L, durationMs),
+        )
+        publishState()
+        return true
+    }
+
+    /**
+     * Updates the in-flight seek drag position in window-relative milliseconds, optionally
+     * constrained to [expectedEntryId].
+     */
+    fun updateSeekPosition(positionMs: Long, expectedEntryId: UUID? = null): Boolean {
+        syncLiveSnapshotBeforeSeek()
+        val entryId = latestSnapshot.entryId ?: return false
+        if (expectedEntryId != null && expectedEntryId != entryId) return false
+        val durationMs = activeSeekDurationMs(latestSnapshot) ?: return false
+        val clamped = positionMs.coerceIn(0L, durationMs)
+        val current = activeSeek
+        activeSeek = if (current != null && current.entryId == entryId) {
+            current.copy(positionMs = clamped)
+        } else {
+            ActiveSeekGesture(
+                id = ++nextGestureId,
+                entryId = entryId,
+                positionMs = clamped,
+            )
+        }
+        publishState()
+        return true
+    }
+
+    /**
+     * Updates the in-flight seek drag position from a normalized slider fraction in `[0f, 1f]`,
+     * optionally constrained to [expectedEntryId]. When whole-track preview projection is active,
+     * maps the whole-track fraction back into clamped window-relative milliseconds (`0..durationMs`).
+     */
+    fun updateSeekFraction(fraction: Float, expectedEntryId: UUID? = null): Boolean {
+        syncLiveSnapshotBeforeSeek()
+        val entryId = latestSnapshot.entryId ?: return false
+        if (expectedEntryId != null && expectedEntryId != entryId) return false
+        val targetMs = fractionToWindowPositionMs(fraction, latestSnapshot) ?: return false
+        return updateSeekPosition(targetMs, expectedEntryId = entryId)
+    }
+
+    /**
+     * Commits the active drag after re-verifying live [PlayerPort.snapshot] entryId and seekability,
+     * dispatching [PlayerPort.seekTo] at most once. No-op when not scrubbing or stale.
+     */
+    fun finishSeek(expectedEntryId: UUID? = null): Boolean =
+        commitActiveSeek(expectedEntryId = expectedEntryId)
 
     /**
      * Aborts the active drag and immediately restores the latest snapshot position without
      * calling [PlayerPort.seekTo].
      */
-    fun cancelSeek(): Boolean {
-        if (scrubPositionMs == null) return false
-        scrubPositionMs = null
+    fun cancelSeek(expectedEntryId: UUID? = null): Boolean {
+        val current = activeSeek ?: return false
+        if (expectedEntryId != null && current.entryId != expectedEntryId) return false
+        activeSeek = null
         publishState()
         return true
     }
@@ -234,24 +352,97 @@ class PlayerUiController(
         publishState()
     }
 
+    private fun commitActiveSeek(
+        expectedEntryId: UUID? = null,
+        expectedGestureId: Long? = null,
+    ): Boolean {
+        val current = activeSeek ?: return false
+        if (expectedGestureId != null && current.id != expectedGestureId) return false
+        if (expectedEntryId != null && current.entryId != expectedEntryId) return false
+
+        val targetMs = current.positionMs
+        if (targetMs == null) {
+            activeSeek = null
+            publishState()
+            return false
+        }
+
+        val liveSnapshot = port.snapshot()
+        if (liveSnapshot != latestSnapshot) {
+            onSnapshot(liveSnapshot)
+        }
+        val liveDurationMs = activeSeekDurationMs(liveSnapshot)
+        if (
+            liveSnapshot.entryId != current.entryId ||
+            (expectedEntryId != null && liveSnapshot.entryId != expectedEntryId) ||
+            liveDurationMs == null
+        ) {
+            if (activeSeek?.id == current.id) {
+                activeSeek = null
+                publishState()
+            }
+            return false
+        }
+
+        val clampedMs = targetMs.coerceIn(0L, liveDurationMs)
+        activeSeek = null
+        publishState()
+        port.seekTo(clampedMs)
+        syncSnapshotAfterCommand()
+        return true
+    }
+
+    private fun fractionToWindowPositionMs(
+        fraction: Float,
+        snapshot: PlayerSnapshot,
+    ): Long? {
+        val durationMs = activeSeekDurationMs(snapshot) ?: return null
+        val clampedFraction = if (fraction.isNaN()) 0f else fraction.coerceIn(0f, 1f)
+        val preview = snapshot.availability as? Availability.Preview
+        val fullTrackDurationMs = if (preview != null) {
+            val safeEnd = preview.endMs.coerceAtLeast(preview.startMs.coerceAtLeast(0L))
+            fullTrackDurationMsProvider()?.takeIf { it > 0L && it >= safeEnd }
+        } else {
+            null
+        }
+        return if (preview != null && fullTrackDurationMs != null) {
+            val safeStart = preview.startMs.coerceAtLeast(0L)
+            val rawTrackMs = (clampedFraction.toDouble() * fullTrackDurationMs.toDouble()).roundToLong()
+            (rawTrackMs - safeStart).coerceIn(0L, durationMs)
+        } else {
+            (clampedFraction.toDouble() * durationMs.toDouble()).roundToLong()
+        }
+    }
+
     private fun onSnapshot(next: PlayerSnapshot) {
         val previous = latestSnapshot
         latestSnapshot = next
 
         if (previous.entryId != next.entryId) {
-            scrubPositionMs = null
-            lastCommandAtMs.clear()
+            activeSeek = null
+            clearPlaybackCommandThrottles()
         } else {
             if (previous.phase != next.phase) {
-                lastCommandAtMs.remove(ThrottledCommand.PLAY)
-                lastCommandAtMs.remove(ThrottledCommand.PAUSE)
-                lastCommandAtMs.remove(ThrottledCommand.RETRY)
+                clearPlaybackCommandThrottles()
             }
-            if (scrubPositionMs != null && activeSeekDurationMs(next) == null) {
-                scrubPositionMs = null
+            if (activeSeek != null && activeSeekDurationMs(next) == null) {
+                activeSeek = null
             }
         }
         publishState()
+    }
+
+    private fun clearPlaybackCommandThrottles() {
+        lastCommandAtMs.remove(ThrottledCommand.PLAY)
+        lastCommandAtMs.remove(ThrottledCommand.PAUSE)
+        lastCommandAtMs.remove(ThrottledCommand.RETRY)
+    }
+
+    private fun syncLiveSnapshotBeforeSeek() {
+        val live = port.snapshot()
+        if (live != latestSnapshot) {
+            onSnapshot(live)
+        }
     }
 
     private fun syncSnapshotAfterCommand() {
@@ -283,7 +474,7 @@ class PlayerUiController(
 
     private fun buildUiState(): PlayerUiState = mapPlayerUiState(
         snapshot = latestSnapshot,
-        scrubPositionMs = scrubPositionMs,
+        scrubPositionMs = activeSeek?.positionMs,
         lyrics = lyricsState,
         hasPendingQueue = hasPendingQueue(),
         fullTrackDurationMs = fullTrackDurationMsProvider(),

@@ -5,6 +5,7 @@ import my.elyms.music.domain.Availability
 import my.elyms.music.domain.LyricLine
 import my.elyms.music.domain.PlayerError
 import my.elyms.music.domain.PlayerPhase
+import my.elyms.music.domain.PlayerPort
 import my.elyms.music.domain.PlayerSnapshot
 import my.elyms.music.domain.PlayerTrackInfo
 import my.elyms.music.domain.Quality
@@ -13,6 +14,8 @@ import my.elyms.music.domain.RepeatMode
 import my.elyms.music.domain.Snapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -377,6 +380,335 @@ class PlayerUiControllerTest {
         assertFalse(controller.retry())
         assertTrue(port.recordedCommands.isEmpty())
 
+        controller.close()
+    }
+
+    private class DelayedNotifyPlayerPort(
+        initialSnapshot: PlayerSnapshot,
+    ) : PlayerPort {
+        private var currentSnapshot: PlayerSnapshot = initialSnapshot
+        private val listeners = mutableListOf<(PlayerSnapshot) -> Unit>()
+        private val commands = mutableListOf<PlayerPortCommand>()
+
+        var onNext: (() -> Unit)? = null
+        var onPrevious: (() -> Unit)? = null
+
+        val recordedCommands: List<PlayerPortCommand>
+            get() = commands.toList()
+
+        override fun snapshot(): PlayerSnapshot = currentSnapshot
+
+        override fun observe(listener: (PlayerSnapshot) -> Unit): AutoCloseable {
+            listeners += listener
+            listener(currentSnapshot)
+            return AutoCloseable { listeners.remove(listener) }
+        }
+
+        override fun play() {
+            commands += PlayerPortCommand.Play
+        }
+
+        override fun pause() {
+            commands += PlayerPortCommand.Pause
+        }
+
+        override fun next() {
+            commands += PlayerPortCommand.Next
+            onNext?.invoke()
+        }
+
+        override fun previous() {
+            commands += PlayerPortCommand.Previous
+            onPrevious?.invoke()
+        }
+
+        override fun seekTo(positionMs: Long) {
+            commands += PlayerPortCommand.SeekTo(positionMs)
+        }
+
+        override fun setRepeatMode(mode: RepeatMode) {
+            commands += PlayerPortCommand.SetRepeatMode(mode)
+        }
+
+        override fun setShuffle(enabled: Boolean) {
+            commands += PlayerPortCommand.SetShuffle(enabled)
+        }
+
+        fun setSnapshotSilently(snapshot: PlayerSnapshot) {
+            currentSnapshot = snapshot
+        }
+
+        fun emit(snapshot: PlayerSnapshot) {
+            if (snapshot == currentSnapshot) return
+            currentSnapshot = snapshot
+            listeners.toList().forEach { it(snapshot) }
+        }
+    }
+
+    @Test
+    fun staleGestureContinuedAfterTrackSwitchDispatchesZeroSeeksAndNewGestureOnBWorks() {
+        val port = FakePlayerPort(playingSnapshot(entryId = entryA, trackInfo = trackA, positionMs = 10_000L, durationMs = 100_000L))
+        val controller = PlayerUiController(port)
+        controller.start()
+
+        // Start gesture on track A (100s) and drag to 0.6 -> 60s.
+        val gestureA = controller.beginSeekGesture(expectedEntryId = entryA)
+        assertNotNull(gestureA)
+        assertTrue(controller.updateSeekFraction(gestureA!!, 0.6f))
+        assertTrue(controller.state.value.progress.isScrubbing)
+        assertEquals(60_000L, controller.state.value.progress.positionMs)
+
+        // Track switches directly to seekable B (90s, Playing), skipping/merging Preparing.
+        port.emit(playingSnapshot(entryId = entryB, trackInfo = trackB, positionMs = 5_000L, durationMs = 90_000L))
+        assertFalse(controller.state.value.progress.isScrubbing)
+        assertEquals(entryB, controller.state.value.entryId)
+        assertEquals(5_000L, controller.state.value.progress.positionMs)
+
+        // Same gesture from A keeps moving to 0.7 and releases -> must be rejected with zero dispatch.
+        assertFalse(controller.updateSeekFraction(gestureA, 0.7f))
+        assertFalse(controller.updateSeekFraction(0.7f, expectedEntryId = entryA))
+        assertFalse(controller.finishSeek(gestureA))
+        assertFalse(controller.finishSeek(expectedEntryId = entryA))
+        assertFalse(controller.state.value.progress.isScrubbing)
+        assertEquals(5_000L, controller.state.value.progress.positionMs)
+        assertTrue(port.recordedCommands.isEmpty())
+
+        // Even if track later returns to entryA, the invalidated gestureA stays rejected.
+        port.emit(playingSnapshot(entryId = entryA, trackInfo = trackA, positionMs = 12_000L, durationMs = 100_000L))
+        assertFalse(controller.updateSeekFraction(gestureA, 0.7f))
+        assertFalse(controller.finishSeek(gestureA))
+        assertTrue(port.recordedCommands.isEmpty())
+
+        // Back on B: starting a brand-new gesture on B dispatches SeekTo once.
+        port.emit(playingSnapshot(entryId = entryB, trackInfo = trackB, positionMs = 5_000L, durationMs = 90_000L))
+        val gestureB = controller.beginSeekGesture(expectedEntryId = entryB)
+        assertNotNull(gestureB)
+        assertTrue(controller.updateSeekFraction(gestureB!!, 0.5f))
+        assertEquals(45_000L, controller.state.value.progress.positionMs)
+        assertTrue(controller.finishSeek(gestureB))
+        assertEquals(listOf(PlayerPortCommand.SeekTo(45_000L)), port.recordedCommands)
+
+        controller.close()
+    }
+
+    @Test
+    fun finishSeekReverifiesLivePortSnapshotBeforeDispatchWhenTrackSwitchedSilently() {
+        val port = DelayedNotifyPlayerPort(
+            playingSnapshot(entryId = entryA, trackInfo = trackA, positionMs = 10_000L, durationMs = 100_000L),
+        )
+        val controller = PlayerUiController(port)
+        controller.start()
+
+        // Drag on A (100s) to 0.6 -> 60s.
+        val gestureA = controller.beginSeekGesture(expectedEntryId = entryA)
+        assertNotNull(gestureA)
+        assertTrue(controller.updateSeekFraction(gestureA!!, 0.6f))
+        assertEquals(60_000L, controller.state.value.progress.positionMs)
+
+        // Port silently switches current entry to seekable B (90s) before UI receives the frame.
+        port.setSnapshotSilently(
+            playingSnapshot(entryId = entryB, trackInfo = trackB, positionMs = 2_000L, durationMs = 90_000L),
+        )
+        assertEquals(entryA, controller.state.value.entryId)
+
+        // Releasing drag checks live snapshot BEFORE dispatch -> rejects with zero seekTo and syncs to B.
+        assertFalse(controller.finishSeek(gestureA))
+        assertTrue(port.recordedCommands.isEmpty())
+        assertEquals(entryB, controller.state.value.entryId)
+        assertFalse(controller.state.value.progress.isScrubbing)
+        assertEquals(2_000L, controller.state.value.progress.positionMs)
+
+        // Same check for direct startSeek/finishSeek without explicit gesture when port loses seekability silently.
+        assertTrue(controller.startSeek(30_000L))
+        port.setSnapshotSilently(
+            playingSnapshot(
+                entryId = entryB,
+                trackInfo = trackB,
+                positionMs = 2_000L,
+                durationMs = null,
+                phase = PlayerPhase.Preparing,
+            ),
+        )
+        assertFalse(controller.finishSeek())
+        assertTrue(port.recordedCommands.isEmpty())
+
+        // Once B is seekable again, a fresh gesture on B dispatches exactly once.
+        port.emit(playingSnapshot(entryId = entryB, trackInfo = trackB, positionMs = 4_000L, durationMs = 90_000L))
+        val gestureB = controller.beginSeekGesture(expectedEntryId = entryB)
+        assertNotNull(gestureB)
+        assertTrue(controller.updateSeekFraction(gestureB!!, 0.5f))
+        assertTrue(controller.finishSeek(gestureB))
+        assertEquals(listOf(PlayerPortCommand.SeekTo(45_000L)), port.recordedCommands)
+
+        // Stale expectedEntryId cannot begin a gesture on B.
+        assertNull(controller.beginSeekGesture(expectedEntryId = entryA))
+
+        controller.close()
+    }
+
+    @Test
+    fun skipThrottlePersistsAcrossEntrySwitchWhileOppositeDirectionRemainsIndependent() {
+        var nowMs = 1_000L
+        val port = FakePlayerPort(playingSnapshot(entryId = entryA, trackInfo = trackA))
+        val controller = PlayerUiController(
+            port = port,
+            clockMs = { nowMs },
+            commandThrottleMs = 250L,
+        )
+        controller.start()
+
+        // First next() dispatches once, then B Preparing frame arrives.
+        assertTrue(controller.next())
+        port.emit(
+            PlayerSnapshot(
+                entryId = entryB,
+                trackInfo = trackB,
+                phase = PlayerPhase.Preparing,
+            ),
+        )
+        assertEquals(entryB, controller.state.value.entryId)
+        assertTrue(controller.state.value.controls.canSkipNext)
+
+        // Second next() 50ms later is still inside NEXT's throttle window -> blocked.
+        nowMs += 50L
+        assertFalse(controller.next())
+        assertEquals(listOf(PlayerPortCommand.Next), port.recordedCommands)
+
+        // Opposite direction previous() is timed independently and dispatches immediately.
+        assertTrue(controller.previous())
+        assertEquals(
+            listOf(PlayerPortCommand.Next, PlayerPortCommand.Previous),
+            port.recordedCommands,
+        )
+
+        // Push A Preparing frame after previous(): second previous() 50ms later is throttled.
+        port.emit(
+            PlayerSnapshot(
+                entryId = entryA,
+                trackInfo = trackA,
+                phase = PlayerPhase.Preparing,
+            ),
+        )
+        nowMs += 50L
+        assertFalse(controller.previous())
+
+        // Once NEXT's 250ms window expires (1_000 + 250 = 1_250), next() dispatches again.
+        nowMs = 1_250L
+        assertTrue(controller.next())
+
+        // Once PREVIOUS's 250ms window expires (1_050 + 250 = 1_300), previous() dispatches again.
+        nowMs = 1_300L
+        assertTrue(controller.previous())
+
+        assertEquals(
+            listOf(
+                PlayerPortCommand.Next,
+                PlayerPortCommand.Previous,
+                PlayerPortCommand.Next,
+                PlayerPortCommand.Previous,
+            ),
+            port.recordedCommands,
+        )
+        controller.close()
+    }
+
+    @Test
+    fun skipThrottleHoldsWhenPortSwitchesEntrySynchronouslyInsideNextAndPrevious() {
+        var nowMs = 1_000L
+        val port = DelayedNotifyPlayerPort(playingSnapshot(entryId = entryA, trackInfo = trackA))
+        port.onNext = {
+            port.setSnapshotSilently(
+                PlayerSnapshot(
+                    entryId = entryB,
+                    trackInfo = trackB,
+                    phase = PlayerPhase.Preparing,
+                ),
+            )
+        }
+        port.onPrevious = {
+            port.setSnapshotSilently(
+                PlayerSnapshot(
+                    entryId = entryA,
+                    trackInfo = trackA,
+                    phase = PlayerPhase.Preparing,
+                ),
+            )
+        }
+        val controller = PlayerUiController(
+            port = port,
+            clockMs = { nowMs },
+            commandThrottleMs = 250L,
+        )
+        controller.start()
+
+        // Synchronous switch inside port.next() updates snapshot to B Preparing during syncSnapshotAfterCommand().
+        assertTrue(controller.next())
+        assertEquals(entryB, controller.state.value.entryId)
+
+        // Rapid second next() 50ms later must still be throttled.
+        nowMs += 50L
+        assertFalse(controller.next())
+        assertEquals(listOf(PlayerPortCommand.Next), port.recordedCommands)
+
+        // Opposite direction previous() is unaffected and switches synchronously back to A Preparing.
+        assertTrue(controller.previous())
+        assertEquals(entryA, controller.state.value.entryId)
+        nowMs += 50L
+        assertFalse(controller.previous())
+
+        // After window expires, next() succeeds again.
+        nowMs = 1_250L
+        assertTrue(controller.next())
+        assertEquals(
+            listOf(PlayerPortCommand.Next, PlayerPortCommand.Previous, PlayerPortCommand.Next),
+            port.recordedCommands,
+        )
+        controller.close()
+    }
+
+    @Test
+    fun busyPhasePrimaryButtonThrottlesRepeatedPauseAndResetsOnEntryOrPhaseChange() {
+        var nowMs = 1_000L
+        val port = FakePlayerPort(
+            PlayerSnapshot(
+                entryId = entryA,
+                trackInfo = trackA,
+                phase = PlayerPhase.Preparing,
+            ),
+        )
+        val controller = PlayerUiController(
+            port = port,
+            clockMs = { nowMs },
+            commandThrottleMs = 250L,
+        )
+        controller.start()
+
+        // Rapid double-tap on primary button in Preparing sends Pause only once within window.
+        assertTrue(controller.state.value.controls.isBusy)
+        assertTrue(controller.togglePlayPause())
+        nowMs += 80L
+        assertFalse(controller.togglePlayPause())
+        assertEquals(listOf(PlayerPortCommand.Pause), port.recordedCommands)
+
+        // After throttle window expires in same phase, Pause is allowed again.
+        nowMs += 200L
+        assertTrue(controller.togglePlayPause())
+        assertEquals(listOf(PlayerPortCommand.Pause, PlayerPortCommand.Pause), port.recordedCommands)
+
+        // Switching to track B Preparing resets pause throttle immediately so B can be paused.
+        port.emit(
+            PlayerSnapshot(
+                entryId = entryB,
+                trackInfo = trackB,
+                phase = PlayerPhase.Preparing,
+            ),
+        )
+        nowMs += 50L
+        assertTrue(controller.togglePlayPause())
+        assertEquals(
+            listOf(PlayerPortCommand.Pause, PlayerPortCommand.Pause, PlayerPortCommand.Pause),
+            port.recordedCommands,
+        )
         controller.close()
     }
 
