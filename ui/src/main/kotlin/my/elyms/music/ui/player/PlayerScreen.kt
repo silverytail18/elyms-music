@@ -36,7 +36,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +59,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.UUID
 import my.elyms.music.domain.PlayerPort
+import my.elyms.music.domain.QueuePort
 import my.elyms.music.ui.player.motion.AnimationLevel
 import my.elyms.music.ui.player.motion.DegradationPolicy
 import my.elyms.music.ui.player.motion.FrameBudgetSource
@@ -65,6 +68,7 @@ import my.elyms.music.ui.player.motion.PlayerHighRefreshEffect
 import my.elyms.music.ui.player.motion.RotatingCoverFrame
 import my.elyms.music.ui.player.motion.playerSharedCoverElement
 import my.elyms.music.ui.player.motion.rememberEffectiveAnimationLevel
+import my.elyms.music.ui.queue.QueueScreen
 
 /**
  * Full-screen player page wired to [PlayerPort].
@@ -74,9 +78,11 @@ import my.elyms.music.ui.player.motion.rememberEffectiveAnimationLevel
 fun PlayerScreen(
     port: PlayerPort,
     modifier: Modifier = Modifier,
+    queuePort: QueuePort? = null,
     lyricsLines: List<String> = emptyList(),
     onBack: (() -> Unit)? = null,
     onOpenLyrics: (() -> Unit)? = null,
+    onOpenQueue: (() -> Unit)? = null,
     animationLevel: AnimationLevel = AnimationLevel.LEVEL_0,
     frameBudgetSource: FrameBudgetSource? = null,
     degradationPolicy: DegradationPolicy = DegradationPolicy(),
@@ -111,6 +117,7 @@ fun PlayerScreen(
 
     val uiState by controller.state.collectAsState()
     val activeGestureHolder = remember(controller) { ActiveSeekGestureHolder() }
+    var showInScreenQueue by remember(port, queuePort) { mutableStateOf(false) }
 
     DisposableEffect(controller, uiState.entryId, uiState.progress.seekEnabled) {
         onDispose {
@@ -121,49 +128,70 @@ fun PlayerScreen(
         }
     }
 
-    PlayerContent(
-        uiState = uiState,
-        onTogglePlayPause = { controller.togglePlayPause() },
-        onSkipPrevious = { controller.previous() },
-        onSkipNext = { controller.next() },
-        onRetry = { controller.retry() },
-        onSeekChange = { entryId, fraction ->
-            if (entryId != null) {
-                val current = activeGestureHolder.gesture
-                val gesture = if (current != null && current.entryId == entryId) {
-                    current
-                } else {
-                    controller.beginSeekGesture(expectedEntryId = entryId)?.also {
-                        activeGestureHolder.gesture = it
+    val queueEntryClick: (() -> Unit)? = when {
+        onOpenQueue != null -> onOpenQueue
+        queuePort != null -> {
+            { showInScreenQueue = true }
+        }
+        else -> null
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        if (showInScreenQueue && queuePort != null) {
+            QueueScreen(
+                queuePort = queuePort,
+                playerPort = port,
+                onBack = { showInScreenQueue = false },
+                coverSlot = coverSlot,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            PlayerContent(
+                uiState = uiState,
+                onTogglePlayPause = { controller.togglePlayPause() },
+                onSkipPrevious = { controller.previous() },
+                onSkipNext = { controller.next() },
+                onRetry = { controller.retry() },
+                onSeekChange = { entryId, fraction ->
+                    if (entryId != null) {
+                        val current = activeGestureHolder.gesture
+                        val gesture = if (current != null && current.entryId == entryId) {
+                            current
+                        } else {
+                            controller.beginSeekGesture(expectedEntryId = entryId)?.also {
+                                activeGestureHolder.gesture = it
+                            }
+                        }
+                        if (gesture != null) {
+                            controller.updateSeekFraction(gesture, fraction)
+                        }
                     }
-                }
-                if (gesture != null) {
-                    controller.updateSeekFraction(gesture, fraction)
-                }
-            }
-        },
-        onSeekFinish = { entryId ->
-            val gesture = activeGestureHolder.gesture
-            if (entryId != null && gesture != null && gesture.entryId == entryId) {
-                activeGestureHolder.gesture = null
-                controller.finishSeek(gesture)
-            }
-        },
-        onCycleRepeatMode = { controller.cycleRepeatMode() },
-        onToggleShuffle = { controller.toggleShuffle() },
-        onLyricsEntryClick = {
-            if (onOpenLyrics != null) {
-                onOpenLyrics()
-            } else {
-                controller.toggleLyricsPreview()
-            }
-        },
-        hasExternalLyricsEntry = onOpenLyrics != null,
-        onBack = onBack,
-        animationLevel = effectiveAnimationLevel,
-        coverSlot = coverSlot,
-        modifier = modifier,
-    )
+                },
+                onSeekFinish = { entryId ->
+                    val gesture = activeGestureHolder.gesture
+                    if (entryId != null && gesture != null && gesture.entryId == entryId) {
+                        activeGestureHolder.gesture = null
+                        controller.finishSeek(gesture)
+                    }
+                },
+                onCycleRepeatMode = { controller.cycleRepeatMode() },
+                onToggleShuffle = { controller.toggleShuffle() },
+                onLyricsEntryClick = {
+                    if (onOpenLyrics != null) {
+                        onOpenLyrics()
+                    } else {
+                        controller.toggleLyricsPreview()
+                    }
+                },
+                onQueueEntryClick = queueEntryClick,
+                hasExternalLyricsEntry = onOpenLyrics != null,
+                onBack = onBack,
+                animationLevel = effectiveAnimationLevel,
+                coverSlot = coverSlot,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
 }
 
 /**
@@ -182,6 +210,7 @@ fun PlayerContent(
     onToggleShuffle: () -> Unit,
     onLyricsEntryClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onQueueEntryClick: (() -> Unit)? = null,
     hasExternalLyricsEntry: Boolean = false,
     onBack: (() -> Unit)? = null,
     animationLevel: AnimationLevel = AnimationLevel.LEVEL_0,
@@ -319,6 +348,16 @@ fun PlayerContent(
             )
 
             Spacer(modifier = Modifier.height(20.dp))
+
+            if (onQueueEntryClick != null) {
+                PlayerSecondaryEntriesRow(
+                    hasExternalLyricsEntry = hasExternalLyricsEntry,
+                    onLyricsEntryClick = onLyricsEntryClick,
+                    onQueueEntryClick = onQueueEntryClick,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
 
             PlayerLyricsPreviewSection(
                 lyrics = uiState.lyrics,
@@ -862,6 +901,33 @@ private fun PlayerModeSection(
             OutlinedButton(onClick = onToggleShuffle) {
                 Text(text = mode.shuffleLabel)
             }
+        }
+    }
+}
+
+@Composable
+private fun PlayerSecondaryEntriesRow(
+    hasExternalLyricsEntry: Boolean,
+    onLyricsEntryClick: () -> Unit,
+    onQueueEntryClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedButton(
+            onClick = onLyricsEntryClick,
+            modifier = Modifier.weight(1f),
+        ) {
+            Text(text = if (hasExternalLyricsEntry) "歌词" else "歌词预览")
+        }
+        FilledTonalButton(
+            onClick = onQueueEntryClick,
+            modifier = Modifier.weight(1f),
+        ) {
+            Text(text = "播放队列")
         }
     }
 }

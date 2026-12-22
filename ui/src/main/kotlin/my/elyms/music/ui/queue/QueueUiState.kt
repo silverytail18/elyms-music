@@ -1,0 +1,393 @@
+package my.elyms.music.ui.queue
+
+import java.util.UUID
+import my.elyms.music.domain.Availability
+import my.elyms.music.domain.PlayerError
+import my.elyms.music.domain.PlayerPhase
+import my.elyms.music.domain.PlayerSnapshot
+import my.elyms.music.domain.QueueEntryView
+import my.elyms.music.domain.Refusal
+import my.elyms.music.domain.RepeatMode
+import my.elyms.music.ui.player.PREVIEW_BADGE_LABEL
+import my.elyms.music.ui.player.UNKNOWN_ARTIST_NAME
+import my.elyms.music.ui.player.UNKNOWN_TRACK_TITLE
+import my.elyms.music.ui.player.formatDurationMs
+import my.elyms.music.ui.player.qualityBadgeLabel
+
+/**
+ * Availability and error presentation for a single queue entry.
+ *
+ * Contract rules (`docs/t17-queue-contract.md` & SYNTHESIS §5):
+ * - Unverified entries default to `Blocked(Refusal.UNCONFIRMED)` with `error == null`; they map
+ *   to [Normal], stay clickable, and must never be dimmed or labeled as refused.
+ * - Confirmed blocked entries or entries carrying a terminal [PlayerError] map to [Unavailable],
+ *   are rendered dimmed with an explicit reason badge, and remain visible in the list.
+ * - Only when `error.retryable` is true on the current entry does [Unavailable.canRetry] become
+ *   true, exposing a manual retry action backed by `PlayerPort.play()`.
+ */
+sealed interface QueueAvailabilityPresentation {
+    data object Normal : QueueAvailabilityPresentation
+
+    data class Quality(
+        val label: String,
+        val isDowngraded: Boolean = false,
+    ) : QueueAvailabilityPresentation
+
+    data class Preview(
+        val label: String = PREVIEW_BADGE_LABEL,
+        val rangeLabel: String,
+    ) : QueueAvailabilityPresentation
+
+    data class Unavailable(
+        val reasonLabel: String,
+        val canRetry: Boolean,
+    ) : QueueAvailabilityPresentation
+}
+
+/**
+ * Single rendered row in the queue list.
+ */
+data class QueueEntryUiState(
+    val entryId: UUID,
+    val originalIndex: Int,
+    val displayIndex: Int,
+    val title: String,
+    val artist: String,
+    val coverKey: String?,
+    val hasMetadata: Boolean,
+    val isCurrent: Boolean,
+    val isActivelyPlaying: Boolean,
+    val isBusy: Boolean,
+    val availability: QueueAvailabilityPresentation,
+    val isBeingDragged: Boolean = false,
+) {
+    val isUnavailable: Boolean
+        get() = availability is QueueAvailabilityPresentation.Unavailable
+
+    val isDimmed: Boolean
+        get() = isUnavailable
+
+    val canRetry: Boolean
+        get() = (availability as? QueueAvailabilityPresentation.Unavailable)?.canRetry == true
+}
+
+/**
+ * Playback mode presentation read exclusively from [PlayerSnapshot].
+ *
+ * Per `docs/t17-queue-contract.md`, `QueuePort.move` remains enabled in shuffle mode because it
+ * reorders the edit order while preserving the shuffle playback order without reloading.
+ */
+data class QueueModeUiState(
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val shuffle: Boolean = false,
+) {
+    val repeatLabel: String
+        get() = when (repeatMode) {
+            RepeatMode.OFF -> "顺序播放"
+            RepeatMode.ALL -> "列表循环"
+            RepeatMode.ONE -> "单曲循环"
+        }
+
+    val shuffleLabel: String
+        get() = if (shuffle) "随机已开" else "随机已关"
+
+    val reorderHint: String?
+        get() = if (shuffle) {
+            "随机播放已开：拖动仅调整列表顺序，不改变当前随机播放顺序"
+        } else {
+            null
+        }
+}
+
+/**
+ * UI-side delayed-commit removal pending undo.
+ *
+ * While active, the entry is hidden from the visible list without calling `QueuePort.remove`.
+ * If the user taps undo before [deadlineMs], the entry is restored with zero side effects.
+ * If the window expires, the user dismisses the banner, leaves the page, or starts another
+ * structural edit, `QueuePort.remove(entryId)` is committed.
+ * If the process is killed before commit, the entry remains unremoved (accepted per coordinator ruling).
+ */
+data class PendingRemovalUiState(
+    val entryId: UUID,
+    val title: String,
+    val artist: String,
+    val originalIndex: Int,
+    val deadlineMs: Long,
+)
+
+/**
+ * Local drag preview metadata while the user is reordering an item.
+ * Actual order changes are only committed on release via `QueuePort.move(fromIndex, toIndex)`.
+ */
+data class QueueDragUiState(
+    val entryId: UUID,
+    val fromIndex: Int,
+    val toIndex: Int,
+)
+
+/**
+ * Auto-scroll follow state adhering to the user-scroll-first principle (consistent with lyrics page).
+ */
+data class QueueScrollFollowUiState(
+    val currentEntryId: UUID? = null,
+    val currentVisibleIndex: Int? = null,
+    val userScrolling: Boolean = false,
+    val autoFollowSuspendedUntilMs: Long? = null,
+    val scrollRequestToken: Long = 0L,
+    val showLocateCurrentButton: Boolean = false,
+)
+
+/**
+ * Queue list body states.
+ *
+ * Note on Error state: `QueuePort.observe` has no stream-level error channel; per-track terminal
+ * playback errors are surfaced on the active [QueueEntryUiState]. Empty queues render [Empty]
+ * with descriptive copy, while [Error] is reserved for explicit upstream failure injection.
+ */
+sealed interface QueueContentState {
+    data class Loading(
+        val message: String = QUEUE_LOADING_MESSAGE,
+    ) : QueueContentState
+
+    data class Empty(
+        val message: String = QUEUE_EMPTY_MESSAGE,
+        val hasPendingRemoval: Boolean = false,
+    ) : QueueContentState
+
+    data class Error(
+        val message: String,
+    ) : QueueContentState
+
+    data class Content(
+        val items: List<QueueEntryUiState>,
+        val isSingleItem: Boolean,
+    ) : QueueContentState {
+        val canReorder: Boolean
+            get() = items.size > 1
+    }
+}
+
+data class QueueUiState(
+    val contentState: QueueContentState = QueueContentState.Loading(),
+    val totalCount: Int = 0,
+    val mode: QueueModeUiState = QueueModeUiState(),
+    val pendingRemoval: PendingRemovalUiState? = null,
+    val activeDrag: QueueDragUiState? = null,
+    val scrollFollow: QueueScrollFollowUiState = QueueScrollFollowUiState(),
+) {
+    val canReorder: Boolean
+        get() = (contentState as? QueueContentState.Content)?.canReorder == true
+}
+
+const val QUEUE_LOADING_MESSAGE = "正在载入播放队列…"
+const val QUEUE_EMPTY_MESSAGE = "当前播放队列为空"
+const val QUEUE_EMPTY_PENDING_UNDO_MESSAGE = "已从队列移出最后一首，可点击下方撤销恢复"
+
+/**
+ * Pure presentation mapper combining [queueEntries], [playerSnapshot], and optional UI-local
+ * [pendingRemoval] / [activeDrag] states into [QueueUiState].
+ */
+fun mapQueueUiState(
+    queueEntries: List<QueueEntryView>,
+    playerSnapshot: PlayerSnapshot,
+    isStarted: Boolean,
+    pendingRemoval: PendingRemovalUiState? = null,
+    activeDrag: QueueDragUiState? = null,
+    scrollFollow: QueueScrollFollowUiState = QueueScrollFollowUiState(),
+    errorMessage: String? = null,
+): QueueUiState {
+    val mode = QueueModeUiState(
+        repeatMode = playerSnapshot.repeatMode,
+        shuffle = playerSnapshot.shuffle,
+    )
+
+    if (errorMessage != null) {
+        return QueueUiState(
+            contentState = QueueContentState.Error(errorMessage),
+            totalCount = 0,
+            mode = mode,
+            pendingRemoval = pendingRemoval,
+            activeDrag = null,
+            scrollFollow = scrollFollow.copy(
+                currentEntryId = null,
+                currentVisibleIndex = null,
+                showLocateCurrentButton = false,
+            ),
+        )
+    }
+
+    if (!isStarted) {
+        return QueueUiState(
+            contentState = QueueContentState.Loading(),
+            totalCount = 0,
+            mode = mode,
+            pendingRemoval = null,
+            activeDrag = null,
+            scrollFollow = scrollFollow,
+        )
+    }
+
+    // Apply local drag preview order without mutating contract snapshot.
+    val previewEntries = applyDragPreview(queueEntries, activeDrag)
+
+    // Filter out pending delayed-commit removal for visual hiding during undo window.
+    val visibleEntries = if (pendingRemoval != null) {
+        previewEntries.filterNot { it.entryId == pendingRemoval.entryId }
+    } else {
+        previewEntries
+    }
+
+    val originalIndexById = queueEntries.withIndex().associate { (index, entry) -> entry.entryId to index }
+
+    val mappedItems = visibleEntries.mapIndexed { displayIndex, entry ->
+        mapQueueEntryUiState(
+            entry = entry,
+            originalIndex = originalIndexById[entry.entryId] ?: displayIndex,
+            displayIndex = displayIndex,
+            playerSnapshot = playerSnapshot,
+            isBeingDragged = activeDrag?.entryId == entry.entryId,
+        )
+    }
+
+    val currentVisibleIndex = mappedItems.indexOfFirst { it.isCurrent }.takeIf { it >= 0 }
+    val currentEntryId = currentVisibleIndex?.let { mappedItems[it].entryId }
+    val updatedScrollFollow = scrollFollow.copy(
+        currentEntryId = currentEntryId,
+        currentVisibleIndex = currentVisibleIndex,
+        showLocateCurrentButton = currentVisibleIndex != null && scrollFollow.showLocateCurrentButton,
+    )
+
+    val contentState = if (mappedItems.isEmpty()) {
+        val hasPending = pendingRemoval != null
+        QueueContentState.Empty(
+            message = if (hasPending) QUEUE_EMPTY_PENDING_UNDO_MESSAGE else QUEUE_EMPTY_MESSAGE,
+            hasPendingRemoval = hasPending,
+        )
+    } else {
+        QueueContentState.Content(
+            items = mappedItems,
+            isSingleItem = mappedItems.size == 1,
+        )
+    }
+
+    return QueueUiState(
+        contentState = contentState,
+        totalCount = mappedItems.size,
+        mode = mode,
+        pendingRemoval = pendingRemoval,
+        activeDrag = activeDrag,
+        scrollFollow = updatedScrollFollow,
+    )
+}
+
+internal fun mapQueueEntryUiState(
+    entry: QueueEntryView,
+    originalIndex: Int,
+    displayIndex: Int,
+    playerSnapshot: PlayerSnapshot,
+    isBeingDragged: Boolean,
+): QueueEntryUiState {
+    val info = entry.trackInfo
+    val title = info?.title?.takeIf { it.isNotBlank() } ?: UNKNOWN_TRACK_TITLE
+    val artist = info?.artist?.takeIf { it.isNotBlank() } ?: UNKNOWN_ARTIST_NAME
+    val matchesPlayer = entry.isCurrent && playerSnapshot.entryId == entry.entryId
+    val isActivelyPlaying = matchesPlayer && playerSnapshot.isPlaying
+    val isBusy = matchesPlayer && (
+        playerSnapshot.phase == PlayerPhase.Preparing ||
+            playerSnapshot.phase == PlayerPhase.Buffering
+        )
+
+    val availabilityPresentation = mapQueueAvailabilityPresentation(entry)
+
+    return QueueEntryUiState(
+        entryId = entry.entryId,
+        originalIndex = originalIndex,
+        displayIndex = displayIndex,
+        title = title,
+        artist = artist,
+        coverKey = info?.coverKey,
+        hasMetadata = info != null,
+        isCurrent = entry.isCurrent,
+        isActivelyPlaying = isActivelyPlaying,
+        isBusy = isBusy,
+        availability = availabilityPresentation,
+        isBeingDragged = isBeingDragged,
+    )
+}
+
+internal fun mapQueueAvailabilityPresentation(
+    entry: QueueEntryView,
+): QueueAvailabilityPresentation {
+    val error = entry.error
+    val availability = entry.availability
+
+    if (error != null) {
+        val refusal = (availability as? Availability.Blocked)?.reason
+        return QueueAvailabilityPresentation.Unavailable(
+            reasonLabel = mapUnavailableReasonLabel(error = error, refusal = refusal),
+            canRetry = entry.isCurrent && error.retryable,
+        )
+    }
+
+    return when (availability) {
+        is Availability.Full -> QueueAvailabilityPresentation.Quality(
+            label = qualityBadgeLabel(availability.requested),
+            isDowngraded = availability.reason != null,
+        )
+
+        is Availability.Preview -> QueueAvailabilityPresentation.Preview(
+            label = PREVIEW_BADGE_LABEL,
+            rangeLabel = "${formatDurationMs(availability.startMs)} - ${formatDurationMs(availability.endMs)}",
+        )
+
+        is Availability.Blocked -> {
+            if (availability.reason == Refusal.UNCONFIRMED) {
+                QueueAvailabilityPresentation.Normal
+            } else {
+                QueueAvailabilityPresentation.Unavailable(
+                    reasonLabel = mapRefusalReasonLabel(availability.reason),
+                    canRetry = false,
+                )
+            }
+        }
+    }
+}
+
+private fun mapUnavailableReasonLabel(
+    error: PlayerError,
+    refusal: Refusal?,
+): String = when (error) {
+    PlayerError.NETWORK -> "网络异常"
+    PlayerError.REFUSED -> refusal?.takeIf { it != Refusal.UNCONFIRMED }?.let(::mapRefusalReasonLabel)
+        ?: "暂无播放权益"
+    PlayerError.DECRYPTION -> "解密失败"
+    PlayerError.DECODE -> "格式不支持"
+    PlayerError.UNKNOWN -> "播放异常"
+}
+
+private fun mapRefusalReasonLabel(refusal: Refusal): String = when (refusal) {
+    Refusal.REGION -> "地区受限"
+    Refusal.REMOVED -> "已下架"
+    Refusal.PAYMENT -> "需会员权益"
+    Refusal.NETWORK -> "网络异常"
+    Refusal.CHALLENGE -> "需安全验证"
+    Refusal.MISSING -> "资源缺失"
+    Refusal.UNKNOWN -> "暂不可播"
+    Refusal.UNCONFIRMED -> "待确认"
+}
+
+private fun applyDragPreview(
+    entries: List<QueueEntryView>,
+    activeDrag: QueueDragUiState?,
+): List<QueueEntryView> {
+    if (activeDrag == null || entries.size <= 1) return entries
+    val from = activeDrag.fromIndex
+    val to = activeDrag.toIndex
+    if (from !in entries.indices || to !in entries.indices || from == to) return entries
+    if (entries[from].entryId != activeDrag.entryId) return entries
+    val mutable = entries.toMutableList()
+    val moved = mutable.removeAt(from)
+    mutable.add(to, moved)
+    return mutable
+}
