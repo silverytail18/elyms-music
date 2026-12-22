@@ -33,8 +33,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -43,6 +45,12 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import my.elyms.music.domain.AccountScope
 import my.elyms.music.domain.CatalogPort
+import my.elyms.music.domain.HistoryPort
+import my.elyms.music.domain.PlaybackQueue
+import my.elyms.music.domain.PlayerPort
+import my.elyms.music.ui.history.HistoryReplayCommand
+import my.elyms.music.ui.history.HistoryScreen
+import my.elyms.music.ui.history.QueuePlayerHistoryReplayCommand
 
 @Composable
 fun CatalogShellScreen(
@@ -50,6 +58,10 @@ fun CatalogShellScreen(
     catalogPort: CatalogPort,
     onRefreshRequested: ((AppTab, AccountScope) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    historyPort: HistoryPort? = null,
+    playbackQueue: PlaybackQueue? = null,
+    playerPort: PlayerPort? = null,
+    historyReplayCommand: HistoryReplayCommand? = null,
 ) {
     // Isolate controller, collected state, and coroutines strictly by (scope, catalogPort)
     // so switching account or generation never shows stale data or runs stale click coroutines.
@@ -60,6 +72,17 @@ fun CatalogShellScreen(
         val rawUiState by controller.state.collectAsState()
         val uiState = resolveScopedCatalogUiState(expectedScope = scope, state = rawUiState)
         val coroutineScope = rememberCoroutineScope()
+        var isHistoryOpen by remember(scope, historyPort) { mutableStateOf(false) }
+        val replayCommand = remember(historyReplayCommand, playbackQueue, playerPort) {
+            historyReplayCommand ?: if (playbackQueue != null && playerPort != null) {
+                QueuePlayerHistoryReplayCommand(
+                    playbackQueue = playbackQueue,
+                    playerPort = playerPort,
+                )
+            } else {
+                null
+            }
+        }
 
         LaunchedEffect(scope, catalogPort) {
             controller.loadPlaylists()
@@ -69,7 +92,12 @@ fun CatalogShellScreen(
         val renderedScope = uiState.activeScope
         CatalogShellContent(
             uiState = uiState,
-            onSelectTab = { tab -> controller.selectTab(tab) },
+            onSelectTab = { tab ->
+                if (tab != AppTab.Mine) {
+                    isHistoryOpen = false
+                }
+                controller.selectTab(tab)
+            },
             onSelectMineSection = { section -> controller.selectMineSection(section) },
             onBackFromDetail = { controller.closePlaylistDetail() },
             onPlaylistClick = { playlistId ->
@@ -91,6 +119,19 @@ fun CatalogShellScreen(
                 }
             },
             modifier = modifier,
+            isHistoryOpen = isHistoryOpen && historyPort != null,
+            onOpenHistory = historyPort?.let { { isHistoryOpen = true } },
+            onCloseHistory = { isHistoryOpen = false },
+            historyContent = historyPort?.let { port ->
+                {
+                    HistoryScreen(
+                        scope = renderedScope,
+                        historyPort = port,
+                        replayCommand = replayCommand,
+                        showTopBar = false,
+                    )
+                }
+            },
         )
     }
 }
@@ -105,8 +146,16 @@ fun CatalogShellContent(
     onRefresh: (() -> Unit)?,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
+    isHistoryOpen: Boolean = false,
+    onOpenHistory: (() -> Unit)? = null,
+    onCloseHistory: (() -> Unit)? = null,
+    historyContent: (@Composable () -> Unit)? = null,
 ) {
+    val isInHistory = uiState.selectedTab == AppTab.Mine &&
+        isHistoryOpen &&
+        historyContent != null
     val isInPlaylistDetail = uiState.selectedTab == AppTab.Mine &&
+        !isInHistory &&
         uiState.mineSection == MineSection.PlaylistDetail
 
     Scaffold(
@@ -116,6 +165,7 @@ fun CatalogShellContent(
                 title = when {
                     uiState.selectedTab == AppTab.Recommend -> AppTab.Recommend.title
                     uiState.selectedTab == AppTab.Search -> AppTab.Search.title
+                    isInHistory -> "播放历史"
                     isInPlaylistDetail -> uiState.selectedPlaylist?.title ?: MineSection.PlaylistDetail.title
                     else -> AppTab.Mine.title
                 },
@@ -124,8 +174,12 @@ fun CatalogShellContent(
                 } else {
                     null
                 },
-                onBack = if (isInPlaylistDetail) onBackFromDetail else null,
-                onRefresh = if (uiState.selectedTab == AppTab.Mine) onRefresh else null,
+                onBack = when {
+                    isInHistory -> onCloseHistory
+                    isInPlaylistDetail -> onBackFromDetail
+                    else -> null
+                },
+                onRefresh = if (uiState.selectedTab == AppTab.Mine && !isInHistory) onRefresh else null,
             )
         },
         bottomBar = {
@@ -164,13 +218,18 @@ fun CatalogShellContent(
                         description = "搜索页占位，后续版本接入",
                     )
 
-                    AppTab.Mine -> MineCatalogPane(
-                        uiState = uiState,
-                        onSelectMineSection = onSelectMineSection,
-                        onPlaylistClick = onPlaylistClick,
-                        onRefresh = onRefresh,
-                        onRetry = onRetry,
-                    )
+                    AppTab.Mine -> if (isInHistory && historyContent != null) {
+                        historyContent()
+                    } else {
+                        MineCatalogPane(
+                            uiState = uiState,
+                            onSelectMineSection = onSelectMineSection,
+                            onPlaylistClick = onPlaylistClick,
+                            onRefresh = onRefresh,
+                            onRetry = onRetry,
+                            onOpenHistory = onOpenHistory,
+                        )
+                    }
                 }
             }
         }
@@ -212,9 +271,21 @@ private fun MineCatalogPane(
     onPlaylistClick: (Long) -> Unit,
     onRefresh: (() -> Unit)?,
     onRetry: () -> Unit,
+    onOpenHistory: (() -> Unit)? = null,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         if (uiState.mineSection != MineSection.PlaylistDetail) {
+            if (onOpenHistory != null) {
+                CatalogRow(
+                    item = CatalogRowItem(
+                        id = -1L,
+                        title = "播放历史",
+                        countLabel = "本地记录 ›",
+                    ),
+                    onClick = onOpenHistory,
+                )
+                HorizontalDivider()
+            }
             val primarySections = listOf(MineSection.Playlists, MineSection.Liked)
             val selectedIndex = primarySections.indexOf(uiState.mineSection).coerceAtLeast(0)
             TabRow(selectedTabIndex = selectedIndex) {
