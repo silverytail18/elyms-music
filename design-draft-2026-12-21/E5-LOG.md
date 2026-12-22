@@ -18,3 +18,7 @@
 - 2026-12-22 11:26 CST **W-FIX 两项修复已提交（worker 侧）**：0905e0d（修复 1：每次装载分配独立读取代次 ReadGeneration，releaseSource 先撤销旧代、等单块变换退出、停输出后再销毁会话；迟到 open/close 不得清新代缓存；失败清理先复核代次）+ 6b0c5cc（修复 2：抽出 SessionPlayer 拦截 seekBack/seekForward/seekToDefaultPosition/prepare，四命令全走引擎钳制合并，命令集隐藏 prepare 与任意索引跳转）。注：其 worker_done 发送时遇模型容量上限（GPT-6.3-Astra at capacity）中断，协调者以 worktree git 实况为准集成，报告要点已由其终端自述与提交信息留痕。
 - 2026-12-22 11:29 CST W-FIX 拣入出现一处冲突：PlaybackEngineTest.kt 的 FakeOutput 夹具（W-CON 把 durationMs 改 var Long?，W-FIX 把 token 改 generation 派生 getter 并加 released）。协调者手工合并（保留 var durationMs: Long? + generation/token getter + released），拣入为 64df264 + cb3a11b 并推送，run 50961913441 已触发。此合并点已列为 R-FIX 必查项。
 - 2026-12-22 11:31 CST R-CON 的 agy 在本机不存在的 gh 命令上卡住约 20 分钟（韩国机无 gh CLI），协调者中断并直接提供运行号（50961133446 success），其已继续复核。此事记入协作坑：复核简报默认由协调者提供 run 号，worker 不要在本机跑 gh。
+- 2026-12-22 11:36 CST 前置修复+契约集成 tip 的 run 50961913441（cb3a11b）与 50962133501（2a99f05）回读均 **verify success**（含协调者合并的测试夹具）。
+- 2026-12-22 11:40 CST R-FIX 已派发：task_4f7fec6339c0/ctx_0d36b4171382（agy gemini-4-neon-high 复核 W-FIX 两修复+协调者夹具合并点，工作区 e5-agy-review-fix）。
+- 2026-12-22 12:02 CST **R-CON 通过（0 阻断，3 项非阻断建议）**：契约红线（domain 零反向依赖、快照零敏感字段、coverKey 形态校验）、语义映射、适配器采样/去重/订阅释放、测试真实性均核对通过，意见文件 review-e5-contract-by-agy.md 已拣入（d791b08）。**PlayerPort 契约自此冻结**，T12/T13 按冻结版对接。
+- 2026-12-22 12:05 CST T12 已派发（agy gemini-4-neon-high，工作区 e5-agy-player，终端 term_f6f15886）；派发时 SSH 中继 broken pipe 一次，经 worktree 实况确认派发已生效（Orca runtime 一度 task-list 超时，已恢复）。
