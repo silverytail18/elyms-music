@@ -309,6 +309,66 @@ class PlaybackEngineTest {
         engine.close()
     }
 
+    @Test fun sessionCommandEventsAreFilteredAndListenersDetachIndependently() = runTest {
+        val engine = create()
+        val listeners = mutableListOf<MediaPlayer.Listener>()
+        var commands = MediaPlayer.Commands.Builder()
+            .add(MediaPlayer.COMMAND_PREPARE)
+            .add(MediaPlayer.COMMAND_SEEK_TO_MEDIA_ITEM)
+            .add(MediaPlayer.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+            .build()
+        val type = MediaPlayer::class.java
+        val delegate = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args ->
+            when (method.name) {
+                "addListener" -> listeners.add(args!![0] as MediaPlayer.Listener)
+                "removeListener" -> listeners.remove(args!![0] as MediaPlayer.Listener)
+                "getAvailableCommands" -> commands
+                else -> error("unexpected player call: ${method.name}")
+            }
+        } as MediaPlayer
+        val session = SessionPlayer(delegate, engine)
+        class Recorder : MediaPlayer.Listener {
+            val changes = mutableListOf<MediaPlayer.Commands>()
+            val states = mutableListOf<Int>()
+            override fun onAvailableCommandsChanged(availableCommands: MediaPlayer.Commands) {
+                changes += availableCommands
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) { states += playbackState }
+        }
+        val a = Recorder()
+        val b = Recorder()
+        session.addListener(a)
+        session.addListener(a)
+        session.addListener(b)
+        assertEquals(2, listeners.size)
+        listeners.forEach {
+            it.onAvailableCommandsChanged(commands)
+            it.onPlaybackStateChanged(MediaPlayer.STATE_READY)
+        }
+        for (recorder in listOf(a, b)) {
+            val received = recorder.changes.single()
+            assertFalse(received.contains(MediaPlayer.COMMAND_PREPARE))
+            assertFalse(received.contains(MediaPlayer.COMMAND_SEEK_TO_MEDIA_ITEM))
+            assertTrue(received.contains(MediaPlayer.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))
+            assertTrue(received.contains(MediaPlayer.COMMAND_SEEK_TO_NEXT))
+            assertTrue(received.contains(MediaPlayer.COMMAND_SEEK_TO_PREVIOUS))
+            assertEquals(session.availableCommands, received)
+            assertEquals(listOf(MediaPlayer.STATE_READY), recorder.states)
+        }
+
+        session.removeListener(a)
+        session.removeListener(a)
+        commands = MediaPlayer.Commands.EMPTY
+        listeners.single().onAvailableCommandsChanged(commands)
+        assertEquals(1, a.changes.size)
+        assertEquals(2, b.changes.size)
+        assertEquals(session.availableCommands, b.changes.last())
+        assertFalse(b.changes.last().contains(MediaPlayer.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))
+        session.removeListener(b)
+        assertTrue(listeners.isEmpty())
+        engine.close()
+    }
+
     @Test fun targetLifecycleAndSyntheticFirstOutputTolerance() {
         val seek = Seek()
         val a = seek.request(-1, null)
