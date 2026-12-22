@@ -22,3 +22,4 @@
 - 2026-12-22 11:40 CST R-FIX 已派发：task_4f7fec6339c0/ctx_0d36b4171382（agy gemini-4-neon-high 复核 W-FIX 两修复+协调者夹具合并点，工作区 e5-agy-review-fix）。
 - 2026-12-22 12:02 CST **R-CON 通过（0 阻断，3 项非阻断建议）**：契约红线（domain 零反向依赖、快照零敏感字段、coverKey 形态校验）、语义映射、适配器采样/去重/订阅释放、测试真实性均核对通过，意见文件 review-e5-contract-by-agy.md 已拣入（d791b08）。**PlayerPort 契约自此冻结**，T12/T13 按冻结版对接。
 - 2026-12-22 12:05 CST T12 已派发（agy gemini-4-neon-high，工作区 e5-agy-player，终端 term_f6f15886）；派发时 SSH 中继 broken pipe 一次，经 worktree 实况确认派发已生效（Orca runtime 一度 task-list 超时，已恢复）。
+- 2026-12-22 12:31 CST **R-FIX 通过（0 阻断，5 项非阻断建议）**：修复 1 代次机制/退场顺序/缓存互斥与全部 remove/commit 调用点逐一核对通过（附「变换回调触发引擎命令」三反例推演，生产变换为纯内存 JNI 不回调，属契约边界）；修复 2 命令收口核对通过；协调者夹具合并点经核对无误。变异验证因 AGENTS.md 禁本地 Gradle 且本机无 Android SDK，经向协调者询问后定为静态变异推演（6 处判断反转，意见中如实标注未实跑）。意见文件 review-e5-fix-by-agy.md 已拣入（8c924ce）。**高优先非阻断 1 项**：SessionPlayer 未在 addListener/removeListener 同步过滤 onAvailableCommandsChanged 事件——须在 T13 系统会话接线前补齐，已列入 T13 派发包前置微修复（Codex）。
