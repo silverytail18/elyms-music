@@ -28,9 +28,9 @@ class PlaybackEngineTest {
         }
     }
 
-    private class Player : Output {
+    internal class Player : Output {
         override var positionMs = 0L
-        override val durationMs = 80_000L
+        override var durationMs: Long? = 80_000L
         var token = 0L
         var play = false
         var current: PreparedPlayback? = null

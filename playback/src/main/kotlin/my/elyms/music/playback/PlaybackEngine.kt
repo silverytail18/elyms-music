@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import my.elyms.music.domain.Availability
 import my.elyms.music.domain.PlaybackQueue
 import my.elyms.music.domain.PositionPort
 import my.elyms.music.domain.Quality
@@ -73,6 +74,21 @@ class PlaybackEngine internal constructor(
     private val seek = Seek()
     private val writes = CoroutineScope(storeIo)
     private val subscription = queue.observe { scope.launch { reconcile() } }
+
+    // 仅在引擎线程读取。释放后不读取 Output，避免沿用上一首的位置或时长。
+    internal val selectedItem get() = item
+    internal val positionMs get() = if (active == null) 0L else output.positionMs.coerceAtLeast(0)
+    internal val durationMs get() = when (val source = active) {
+        null -> null
+        is PreparedPlayback.Preview -> source.durationMs
+        else -> output.durationMs?.takeIf { it >= 0 }
+    }
+    internal val availability: Availability get() = when (val source = active) {
+        is PreparedPlayback.Plain -> source.grant
+        is PreparedPlayback.Encrypted -> source.grant
+        is PreparedPlayback.Preview -> source.window
+        else -> Availability.Blocked(if (phase == Phase.Error) refusal ?: Refusal.UNKNOWN else Refusal.UNCONFIRMED)
+    }
 
     private fun reconcile() {
         if (closed) return
