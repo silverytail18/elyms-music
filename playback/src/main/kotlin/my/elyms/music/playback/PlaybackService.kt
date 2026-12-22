@@ -33,6 +33,7 @@ interface PlaybackOwner {
     val playbackQueue: PlaybackQueue
     val playbackSources: PlaybackSourcePort
     val positions: PositionPort
+    val playbackHistory: PlaybackHistory
     val cipherDirectory: File
     val cachePolicy: CachePolicy get() = CachePolicy()
     val previewAction: PreviewAction get() = PreviewAction.STOP
@@ -55,7 +56,8 @@ class PlaybackService : MediaSessionService() {
         val owner = application as PlaybackOwner
         val output = ExoOutput(this, MediaCache(this, owner.cipherDirectory, owner.cachePolicy))
         engine = PlaybackEngine(owner.playbackQueue, owner.playbackSources, owner.positions, output,
-            scope, Dispatchers.IO, Dispatchers.IO.limitedParallelism(1), owner.previewAction)
+            scope, Dispatchers.IO, Dispatchers.IO.limitedParallelism(1), owner.previewAction,
+            history = owner.playbackHistory)
         output.engine = engine
         session = MediaSession.Builder(this, output.controls()).build()
         owner.onEngineChanged(engine)

@@ -5,13 +5,18 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import my.elyms.music.domain.AccountScope
 import my.elyms.music.domain.Availability
+import my.elyms.music.domain.HistoryEntry
+import my.elyms.music.domain.HistoryPort
 import my.elyms.music.domain.PlaybackQueue
+import my.elyms.music.domain.PlayerTrackInfo
 import my.elyms.music.domain.PositionPort
 import my.elyms.music.domain.Quality
 import my.elyms.music.domain.QueueItem
@@ -37,6 +42,60 @@ enum class PreviewAction { STOP, ADVANCE }
 
 data class PreviewEnd(val entryId: UUID, val endMs: Long, val advanced: Boolean)
 
+/** 每个服务固定一个账号代次。trackInfo 仅查内存，写入与断点各用独立串行 IO。 */
+class PlaybackHistory internal constructor(
+    val account: AccountScope,
+    private val port: HistoryPort,
+    io: CoroutineDispatcher,
+    private val trackInfo: (QueueItem) -> PlayerTrackInfo?
+) : HistoryPort by port {
+    constructor(
+        account: AccountScope,
+        port: HistoryPort,
+        trackInfo: (QueueItem) -> PlayerTrackInfo? = { null }
+    ) : this(account, port, Dispatchers.IO.limitedParallelism(1), trackInfo)
+
+    private val writes = CoroutineScope(io)
+    private val writeLock = Any()
+    @Volatile private var epoch = Any()
+
+    // UI 与引擎共用本端口。清空与落盘互斥，尚未执行的旧写入也不能复活已清空的历史。
+    override fun clear(scope: AccountScope): Boolean = synchronized(writeLock) {
+        if (scope != account || !port.clear(scope)) return@synchronized false
+        epoch = Any()
+        true
+    }
+
+    internal fun started(item: QueueItem, now: () -> Long) {
+        try {
+            val startedIn = epoch
+            val time = now()
+            val info = try {
+                trackInfo(item)?.takeIf { it.trackId == item.trackId && it.mediaId == item.mediaId }
+            } catch (_: Exception) {
+                null
+            }
+            writes.launch {
+                try {
+                    val entry = HistoryEntry(
+                        trackId = item.trackId, mediaId = item.mediaId, playedAtMs = time,
+                        title = info?.title?.take(HistoryEntry.MAX_TEXT) ?: item.mediaId,
+                        artist = info?.artist?.take(HistoryEntry.MAX_TEXT),
+                        album = info?.album?.take(HistoryEntry.MAX_TEXT), coverKey = info?.coverKey
+                    )
+                    synchronized(writeLock) {
+                        if (startedIn === epoch) port.record(account, entry)
+                    }
+                } catch (_: Exception) {
+                    // 一次失败不重试，不取消后续记录，也不向播放线程报告私有数据。
+                }
+            }
+        } catch (_: Exception) {
+            // 历史采样或投递失败不能中断播放器回执。
+        }
+    }
+}
+
 /** 调用与回执都在同一串行 scope。storeIo 也须串行，确保切回时先写后读。 */
 class PlaybackEngine internal constructor(
     private val queue: PlaybackQueue,
@@ -48,6 +107,7 @@ class PlaybackEngine internal constructor(
     private val storeIo: CoroutineDispatcher,
     private val previewAction: PreviewAction = PreviewAction.STOP,
     private val preferred: Quality = Quality.STANDARD,
+    private val history: PlaybackHistory? = null,
     private val now: () -> Long = System::currentTimeMillis
 ) : AutoCloseable {
     var phase = Phase.Idle
@@ -68,6 +128,7 @@ class PlaybackEngine internal constructor(
     private var token = 0L
     private var generation: ReadGeneration? = null
     private var intent = false
+    private var historyRecorded = false
     private var closed = false
     private var request: Job? = null
     private var timeout: Job? = null
@@ -137,6 +198,8 @@ class PlaybackEngine internal constructor(
         else checkpoint()
         releaseSource()
         item = selected
+        // 仅重新选曲开启下一次记录。切档和回滚走 load，保持同一播放周期。
+        historyRecorded = false
         error = null
         refusal = null
         switchError = null
@@ -243,8 +306,13 @@ class PlaybackEngine internal constructor(
 
     internal fun playing(id: Long, playing: Boolean) {
         if (!accepts(id) || active == null) return
-        if (playing && intent) phase = Phase.Playing
-        else if (phase == Phase.Playing) phase = Phase.Paused
+        if (playing && intent) {
+            phase = Phase.Playing
+            if (!historyRecorded && availability is Availability.Full) {
+                historyRecorded = true
+                item?.let { history?.started(it, now) }
+            }
+        } else if (phase == Phase.Playing) phase = Phase.Paused
     }
 
     internal fun interrupted(id: Long) {
