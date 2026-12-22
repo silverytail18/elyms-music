@@ -2,7 +2,6 @@ package my.elyms.music.playback
 
 import android.content.Context
 import androidx.media3.common.AudioAttributes
-import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -83,27 +82,7 @@ private class ExoOutput(context: Context, private val cache: MediaCache) : Outpu
     override val positionMs get() = player.currentPosition
     override val durationMs get() = player.duration.takeIf { it >= 0 }
 
-    fun controls(): Player = object : ForwardingPlayer(player) {
-        override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon()
-            .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS).remove(Player.COMMAND_SET_MEDIA_ITEM)
-            .remove(Player.COMMAND_SET_REPEAT_MODE).remove(Player.COMMAND_SET_SHUFFLE_MODE)
-            .add(Player.COMMAND_SEEK_TO_NEXT).add(Player.COMMAND_SEEK_TO_PREVIOUS).build()
-
-        override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
-        override fun play() = engine.play()
-        override fun pause() = engine.pause()
-        override fun stop() = engine.stop()
-        override fun setPlayWhenReady(playWhenReady: Boolean) =
-            if (playWhenReady) engine.play() else engine.pause()
-        override fun seekToNext() = engine.next()
-        override fun seekToPrevious() = engine.previous()
-        override fun seekToNextMediaItem() = engine.next()
-        override fun seekToPreviousMediaItem() = engine.previous()
-        override fun seekTo(positionMs: Long) = engine.seekTo(positionMs)
-        override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-            if (mediaItemIndex == currentMediaItemIndex) engine.seekTo(positionMs)
-        }
-    }
+    fun controls(): Player = SessionPlayer(player, engine)
 
     override fun load(generation: ReadGeneration, item: QueueItem, prepared: PreparedPlayback, startMs: Long, play: Boolean) {
         val token = generation.token

@@ -1,5 +1,7 @@
 package my.elyms.music.playback
 
+import androidx.media3.common.Player as MediaPlayer
+import java.lang.reflect.Proxy
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -56,6 +58,23 @@ class PlaybackEngineTest {
     }
 
     private val player = Player()
+
+    // 只允许读取播放器状态，任何直达底层的控制调用都应当使测试失败。
+    private fun controls(engine: PlaybackEngine, supported: Set<Int> = emptySet()): MediaPlayer {
+        val type = MediaPlayer::class.java
+        val delegate = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args ->
+            when (method.name) {
+                "getCurrentPosition" -> player.positionMs
+                "getCurrentMediaItemIndex" -> 0
+                "getSeekBackIncrement" -> 3_500L
+                "getSeekForwardIncrement" -> 8_250L
+                "isCommandAvailable" -> args!![0] as Int in supported
+                else -> error("unexpected player call: ${method.name}")
+            }
+        } as MediaPlayer
+        return SessionPlayer(delegate, engine)
+    }
+
     private fun TestScope.create(
         action: PreviewAction = PreviewAction.STOP,
         port: PlaybackSourcePort = PlaybackSourcePort { _, _ -> full }
@@ -195,6 +214,98 @@ class PlaybackEngineTest {
         engine.next()
         advanceUntilIdle()
         assertEquals(1, player.seeks.size)
+        engine.close()
+    }
+
+    @Test fun sessionRelativeSeeksUsePlayerStepsAndEngineCoalescing() = runTest {
+        queue.enqueueLast(first)
+        val engine = create()
+        runCurrent()
+        val controls = controls(engine)
+        player.positionMs = 10_000
+        controls.seekBack()
+        advanceTimeBy(39)
+        assertTrue(player.seeks.isEmpty())
+        advanceTimeBy(2)
+        assertEquals(listOf(6_500L), player.seeks)
+        player.positionMs = 12_000
+        controls.seekBack()
+        controls.seekForward()
+        advanceUntilIdle()
+        assertEquals(listOf(6_500L, 20_250L), player.seeks)
+        engine.close()
+    }
+
+    @Test fun sessionSeekBoundsAndDefaultPositionUseCurrentPreviewWindow() = runTest {
+        queue.enqueueLast(first)
+        val engine = create { _, _ -> preview }
+        runCurrent()
+        val controls = controls(engine)
+        player.positionMs = 1_000
+        controls.seekBack()
+        advanceUntilIdle()
+        player.positionMs = 28_000
+        controls.seekForward()
+        advanceUntilIdle()
+        controls.seekToDefaultPosition()
+        advanceUntilIdle()
+        controls.seekToDefaultPosition(0)
+        advanceUntilIdle()
+        controls.seekToDefaultPosition(1)
+        advanceUntilIdle()
+        assertEquals(listOf(0L, 30_000L, 0L, 0L), player.seeks)
+        engine.close()
+    }
+
+    @Test fun sessionSeekUpdatesSwitchCheckpointAndRollbackPosition() = runTest {
+        queue.enqueueLast(first)
+        val candidate = PreparedPlayback.Plain(Availability.Full(Quality.HQ, null), bytes)
+        val engine = create { _, tier -> if (tier == Quality.HQ) candidate else full }
+        engine.play()
+        runCurrent()
+        engine.ready(player.token)
+        player.positionMs = 10_000
+        engine.switchQuality(Quality.HQ)
+        runCurrent()
+        controls(engine).seekForward()
+        advanceTimeBy(41)
+        engine.checkpoint()
+        runCurrent()
+        assertEquals(ResumePosition(18_250, 88), saved[first.entryId])
+        engine.failed(player.token, FailureKind.NETWORK)
+        assertSame(full, player.current)
+        assertEquals(18_250L, player.positionMs)
+        engine.close()
+    }
+
+    @Test fun sessionPrepareDoesNotLoadOrReachPlayer() = runTest {
+        val engine = create()
+        controls(engine).prepare()
+        advanceUntilIdle()
+        assertEquals(Phase.Idle, engine.phase)
+        assertEquals(0, player.loads)
+        engine.close()
+    }
+
+    @Test fun sessionCommandSetAndIndividualQueriesAgreeForSeekableAndIdlePlayers() = runTest {
+        val engine = create()
+        val hidden = setOf(MediaPlayer.COMMAND_PREPARE, MediaPlayer.COMMAND_SEEK_TO_MEDIA_ITEM,
+            MediaPlayer.COMMAND_SET_MEDIA_ITEM, MediaPlayer.COMMAND_CHANGE_MEDIA_ITEMS,
+            MediaPlayer.COMMAND_SET_REPEAT_MODE, MediaPlayer.COMMAND_SET_SHUFFLE_MODE)
+        val navigation = setOf(MediaPlayer.COMMAND_SEEK_TO_NEXT, MediaPlayer.COMMAND_SEEK_TO_PREVIOUS)
+        val seek = setOf(MediaPlayer.COMMAND_SEEK_BACK, MediaPlayer.COMMAND_SEEK_FORWARD,
+            MediaPlayer.COMMAND_SEEK_TO_DEFAULT_POSITION, MediaPlayer.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+        for (enabled in listOf(emptySet(), seek)) {
+            val supported = hidden + enabled + MediaPlayer.COMMAND_PLAY_PAUSE
+            val controls = controls(engine, supported)
+            // 和 getAvailableCommands 共用集合变换，不在本地 JVM 创建 Android SparseBooleanArray。
+            val advertised = supported.toMutableSet()
+            SessionCommands.adjust({ advertised.remove(it) }, { advertised.add(it) })
+            assertEquals(navigation + enabled + MediaPlayer.COMMAND_PLAY_PAUSE, advertised)
+            for (command in supported + navigation + seek) {
+                assertEquals(command in advertised, controls.isCommandAvailable(command))
+            }
+        }
         engine.close()
     }
 
