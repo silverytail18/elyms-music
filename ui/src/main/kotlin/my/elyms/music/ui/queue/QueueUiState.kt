@@ -2,6 +2,7 @@ package my.elyms.music.ui.queue
 
 import java.util.UUID
 import my.elyms.music.domain.Availability
+import my.elyms.music.domain.Downgrade
 import my.elyms.music.domain.PlayerError
 import my.elyms.music.domain.PlayerPhase
 import my.elyms.music.domain.PlayerSnapshot
@@ -29,19 +30,48 @@ sealed interface QueueAvailabilityPresentation {
     data object Normal : QueueAvailabilityPresentation
 
     data class Quality(
-        val label: String,
-        val isDowngraded: Boolean = false,
-    ) : QueueAvailabilityPresentation
+        val requestedLabel: String,
+        val downgradeReason: Downgrade? = null,
+        val downgradeReasonLabel: String? = null,
+        val displayText: String = buildQualityDisplayText(requestedLabel, downgradeReasonLabel),
+    ) : QueueAvailabilityPresentation {
+        val label: String
+            get() = requestedLabel
+
+        val isDowngraded: Boolean
+            get() = downgradeReason != null
+    }
 
     data class Preview(
         val label: String = PREVIEW_BADGE_LABEL,
         val rangeLabel: String,
+        val displayText: String = "$label $rangeLabel",
     ) : QueueAvailabilityPresentation
 
     data class Unavailable(
         val reasonLabel: String,
         val canRetry: Boolean,
     ) : QueueAvailabilityPresentation
+}
+
+/**
+ * Returns the final user-visible badge text for [presentation], or null when no badge is shown.
+ * Shared by Compose rendering and JVM unit tests so rendered text stays in lockstep with tests.
+ */
+fun availabilityBadgeText(presentation: QueueAvailabilityPresentation): String? = when (presentation) {
+    QueueAvailabilityPresentation.Normal -> null
+    is QueueAvailabilityPresentation.Quality -> presentation.displayText
+    is QueueAvailabilityPresentation.Preview -> presentation.displayText
+    is QueueAvailabilityPresentation.Unavailable -> presentation.reasonLabel
+}
+
+internal fun buildQualityDisplayText(
+    requestedLabel: String,
+    downgradeReasonLabel: String?,
+): String = if (downgradeReasonLabel != null) {
+    "请求$requestedLabel · 实际可用（$downgradeReasonLabel）"
+} else {
+    requestedLabel
 }
 
 /**
@@ -69,6 +99,13 @@ data class QueueEntryUiState(
 
     val canRetry: Boolean
         get() = (availability as? QueueAvailabilityPresentation.Unavailable)?.canRetry == true
+
+    /**
+     * Current unavailable entries that are not retryable must not trigger playback when tapped.
+     * Non-current entries (including unconfirmed ones) remain clickable to support jumpTo.
+     */
+    val isRowClickable: Boolean
+        get() = !isCurrent || !isUnavailable || canRetry
 }
 
 /**
@@ -127,6 +164,15 @@ data class QueueDragUiState(
 )
 
 /**
+ * One-shot auto-scroll request emitted strictly when entering the queue, on track switches
+ * outside user-scroll cooldown, or on explicit "locate current" taps.
+ */
+data class QueueScrollRequest(
+    val token: Long,
+    val targetIndex: Int,
+)
+
+/**
  * Auto-scroll follow state adhering to the user-scroll-first principle (consistent with lyrics page).
  */
 data class QueueScrollFollowUiState(
@@ -135,8 +181,25 @@ data class QueueScrollFollowUiState(
     val userScrolling: Boolean = false,
     val autoFollowSuspendedUntilMs: Long? = null,
     val scrollRequestToken: Long = 0L,
+    val scrollRequest: QueueScrollRequest? = null,
     val showLocateCurrentButton: Boolean = false,
 )
+
+/**
+ * Pure scroll consumption decision shared by Compose and JVM unit tests.
+ * Returns the [QueueScrollRequest] to execute ONLY when [scrollFollow.scrollRequest] carries a
+ * token strictly newer than [lastHandledToken]; otherwise returns null so cooldown track switches
+ * or drag previews crossing the current row never trigger a scroll.
+ */
+fun resolveNextScrollTarget(
+    scrollFollow: QueueScrollFollowUiState,
+    lastHandledToken: Long,
+): QueueScrollRequest? {
+    val request = scrollFollow.scrollRequest ?: return null
+    if (request.token <= lastHandledToken) return null
+    if (request.targetIndex < 0) return null
+    return request
+}
 
 /**
  * Queue list body states.
@@ -212,6 +275,7 @@ fun mapQueueUiState(
             scrollFollow = scrollFollow.copy(
                 currentEntryId = null,
                 currentVisibleIndex = null,
+                scrollRequest = null,
                 showLocateCurrentButton = false,
             ),
         )
@@ -298,7 +362,10 @@ internal fun mapQueueEntryUiState(
             playerSnapshot.phase == PlayerPhase.Buffering
         )
 
-    val availabilityPresentation = mapQueueAvailabilityPresentation(entry)
+    val availabilityPresentation = mapQueueAvailabilityPresentation(
+        entry = entry,
+        playerSnapshot = playerSnapshot,
+    )
 
     return QueueEntryUiState(
         entryId = entry.entryId,
@@ -318,23 +385,37 @@ internal fun mapQueueEntryUiState(
 
 internal fun mapQueueAvailabilityPresentation(
     entry: QueueEntryView,
+    playerSnapshot: PlayerSnapshot = PlayerSnapshot(),
 ): QueueAvailabilityPresentation {
-    val error = entry.error
+    val effectiveError = entry.error ?: if (
+        entry.isCurrent &&
+        playerSnapshot.entryId == entry.entryId &&
+        playerSnapshot.phase == PlayerPhase.Error
+    ) {
+        playerSnapshot.error
+    } else {
+        null
+    }
     val availability = entry.availability
 
-    if (error != null) {
+    if (effectiveError != null) {
         val refusal = (availability as? Availability.Blocked)?.reason
         return QueueAvailabilityPresentation.Unavailable(
-            reasonLabel = mapUnavailableReasonLabel(error = error, refusal = refusal),
-            canRetry = entry.isCurrent && error.retryable,
+            reasonLabel = mapUnavailableReasonLabel(error = effectiveError, refusal = refusal),
+            canRetry = entry.isCurrent && effectiveError.retryable,
         )
     }
 
     return when (availability) {
-        is Availability.Full -> QueueAvailabilityPresentation.Quality(
-            label = qualityBadgeLabel(availability.requested),
-            isDowngraded = availability.reason != null,
-        )
+        is Availability.Full -> {
+            val requestedLabel = qualityBadgeLabel(availability.requested)
+            val downgradeReasonLabel = availability.reason?.let(::mapDowngradeReasonLabel)
+            QueueAvailabilityPresentation.Quality(
+                requestedLabel = requestedLabel,
+                downgradeReason = availability.reason,
+                downgradeReasonLabel = downgradeReasonLabel,
+            )
+        }
 
         is Availability.Preview -> QueueAvailabilityPresentation.Preview(
             label = PREVIEW_BADGE_LABEL,
@@ -352,6 +433,11 @@ internal fun mapQueueAvailabilityPresentation(
             }
         }
     }
+}
+
+internal fun mapDowngradeReasonLabel(reason: Downgrade): String = when (reason) {
+    Downgrade.TIER_UNAVAILABLE -> "档位不可用已降档"
+    Downgrade.ACCOUNT_LIMIT -> "账号权益受限已降档"
 }
 
 private fun mapUnavailableReasonLabel(
@@ -377,7 +463,7 @@ private fun mapRefusalReasonLabel(refusal: Refusal): String = when (refusal) {
     Refusal.UNCONFIRMED -> "待确认"
 }
 
-private fun applyDragPreview(
+internal fun applyDragPreview(
     entries: List<QueueEntryView>,
     activeDrag: QueueDragUiState?,
 ): List<QueueEntryView> {

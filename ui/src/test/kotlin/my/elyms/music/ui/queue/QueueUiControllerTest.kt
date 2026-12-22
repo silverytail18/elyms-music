@@ -202,6 +202,11 @@ class QueueUiControllerTest {
         )
         controller.start()
 
+        val initialCurrentBeforeRemove = (controller.state.value.contentState as QueueContentState.Content)
+            .items.single { it.isCurrent }
+        assertEquals(id1, initialCurrentBeforeRemove.entryId)
+        assertTrue(initialCurrentBeforeRemove.isActivelyPlaying)
+
         // 1. Request remove on id2 -> hidden visually, QueuePort.remove NOT called during window.
         assertTrue(controller.requestRemove(id2))
         assertTrue(queuePort.recordedCommands.isEmpty())
@@ -233,16 +238,31 @@ class QueueUiControllerTest {
         assertFalse(controller.checkPendingRemovalTimeout())
         assertTrue(queuePort.recordedCommands.isEmpty())
 
-        // 4. Undo restores exact entry and original order with zero QueuePort.remove calls.
+        // 4. Undo restores exact entry and original order with zero QueuePort.remove calls,
+        //    preserving current entry ID and active playing flag.
         assertTrue(controller.undoPendingRemove())
         assertNull(controller.state.value.pendingRemoval)
-        assertEquals(
-            listOf(id1, id2, id3),
-            (controller.state.value.contentState as QueueContentState.Content).items.map { it.entryId },
-        )
+        val itemsAfterUndo = (controller.state.value.contentState as QueueContentState.Content).items
+        assertEquals(listOf(id1, id2, id3), itemsAfterUndo.map { it.entryId })
+        val currentAfterUndo = itemsAfterUndo.single { it.isCurrent }
+        assertEquals(initialCurrentBeforeRemove.entryId, currentAfterUndo.entryId)
+        assertEquals(initialCurrentBeforeRemove.isActivelyPlaying, currentAfterUndo.isActivelyPlaying)
         assertTrue(queuePort.recordedCommands.isEmpty())
 
-        // 5. Request remove on current playing item id1 -> playback untouched before timeout,
+        // 5. Request remove on current playing item id1 -> undo restores current ID & playing flag
+        //    with zero playback commands.
+        nowMs = 8_000L
+        assertTrue(controller.requestRemove(id1))
+        assertTrue(queuePort.recordedCommands.isEmpty())
+        assertTrue(playerPort.recordedCommands.isEmpty())
+        assertTrue(controller.undoPendingRemove())
+        val currentAfterCurrentUndo = (controller.state.value.contentState as QueueContentState.Content)
+            .items.single { it.isCurrent }
+        assertEquals(id1, currentAfterCurrentUndo.entryId)
+        assertTrue(currentAfterCurrentUndo.isActivelyPlaying)
+        assertTrue(playerPort.recordedCommands.isEmpty())
+
+        // 6. Request remove on current playing item id1 -> playback untouched before timeout,
         //    commits QueuePort.remove(id1) exactly once after timeout.
         nowMs = 10_000L
         assertTrue(controller.requestRemove(id1))
@@ -277,8 +297,16 @@ class QueueUiControllerTest {
         assertTrue(controller.requestRemove(id2))
         assertEquals(id2, controller.state.value.pendingRemoval?.entryId)
 
+        var pendingDuringJumpToHandler: PendingRemovalUiState? = controller.state.value.pendingRemoval
+        queuePort.jumpToHandler = { targetId ->
+            assertEquals(id2, targetId)
+            pendingDuringJumpToHandler = controller.state.value.pendingRemoval
+            true
+        }
+
         // Per coordinator ruling (2): jumpTo(pendingId) cancels pending first, then calls jumpTo.
         assertTrue(controller.jumpTo(id2))
+        assertNull(pendingDuringJumpToHandler)
         assertNull(controller.state.value.pendingRemoval)
         assertEquals(
             listOf(id1, id2, id3),
@@ -310,6 +338,46 @@ class QueueUiControllerTest {
             listOf(QueuePortCommand.Remove(id2), QueuePortCommand.Remove(id3)),
             queuePort.recordedCommands,
         )
+    }
+
+    @Test
+    fun commitPendingRemovalReconcilesImmediateSnapshotWithoutReappearingRow() {
+        var liveSnapshot = threeItemSnapshot(currentId = id1)
+        val queuePort = object : my.elyms.music.domain.QueuePort {
+            override fun snapshot(): Snapshot<QueueEntryView> = liveSnapshot
+            override fun observe(listener: (Snapshot<QueueEntryView>) -> Unit): AutoCloseable {
+                listener(liveSnapshot)
+                return AutoCloseable {}
+            }
+
+            override fun jumpTo(entryId: UUID): Boolean = true
+            override fun move(fromIndex: Int, toIndex: Int): Boolean = true
+            override fun remove(entryId: UUID): Boolean {
+                // Simulate synchronous EngineQueuePort removal before async observer notification.
+                liveSnapshot = Snapshot(liveSnapshot.filterNot { it.entryId == entryId })
+                return true
+            }
+        }
+        val playerPort = FakePlayerPort(PlayerSnapshot(entryId = id1, phase = PlayerPhase.Playing))
+        val controller = QueueUiController(queuePort, playerPort)
+        controller.start()
+
+        assertTrue(controller.requestRemove(id2))
+        assertEquals(
+            listOf(id1, id3),
+            (controller.state.value.contentState as QueueContentState.Content).items.map { it.entryId },
+        )
+
+        // Even without an async observe callback, committing reconciles immediate snapshot so id2
+        // never briefly reappears.
+        assertTrue(controller.commitPendingRemoval())
+        assertNull(controller.state.value.pendingRemoval)
+        assertEquals(
+            listOf(id1, id3),
+            (controller.state.value.contentState as QueueContentState.Content).items.map { it.entryId },
+        )
+
+        controller.close()
     }
 
     @Test
@@ -351,45 +419,81 @@ class QueueUiControllerTest {
         )
         controller.start()
 
-        // Entry locates initial current item (token == 1).
+        var lastHandledScrollToken = 0L
+        fun consumeScrollTarget(): Int? {
+            val request = resolveNextScrollTarget(
+                scrollFollow = controller.state.value.scrollFollow,
+                lastHandledToken = lastHandledScrollToken,
+            ) ?: return null
+            lastHandledScrollToken = request.token
+            return request.targetIndex
+        }
+
+        // Entry locates initial current item exactly once (token == 1, targetIndex == 0).
         assertEquals(1L, controller.state.value.scrollFollow.scrollRequestToken)
         assertEquals(0, controller.state.value.scrollFollow.currentVisibleIndex)
+        assertEquals(0, consumeScrollTarget())
+        assertNull(consumeScrollTarget())
 
-        // Track switch while idle -> highlight migrates and auto-follows (token == 2).
+        // Track switch while idle -> highlight migrates and auto-follows once (token == 2, targetIndex == 1).
         queuePort.emit(threeItemSnapshot(currentId = id2))
         assertEquals(id2, controller.state.value.scrollFollow.currentEntryId)
         assertEquals(1, controller.state.value.scrollFollow.currentVisibleIndex)
         assertEquals(2L, controller.state.value.scrollFollow.scrollRequestToken)
+        assertEquals(1, consumeScrollTarget())
+        assertNull(consumeScrollTarget())
 
-        // User scrolls manually -> auto-follow paused during scroll & hold window.
+        // Drag preview crossing the current row shifts currentVisibleIndex but must NOT trigger scroll.
+        assertTrue(controller.beginDrag(id3))
+        assertTrue(controller.updateDragTarget(0))
+        assertEquals(2, controller.state.value.scrollFollow.currentVisibleIndex)
+        assertEquals(2L, controller.state.value.scrollFollow.scrollRequestToken)
+        assertNull(consumeScrollTarget())
+        assertTrue(controller.cancelDrag())
+        assertEquals(1, controller.state.value.scrollFollow.currentVisibleIndex)
+        assertNull(consumeScrollTarget())
+
+        // User scrolls manually -> auto-follow paused during scroll & hold window; highlight still migrates.
         controller.onUserScrollStarted()
         queuePort.emit(threeItemSnapshot(currentId = id3))
         assertEquals(id3, controller.state.value.scrollFollow.currentEntryId)
         assertEquals(2, controller.state.value.scrollFollow.currentVisibleIndex)
         assertEquals(2L, controller.state.value.scrollFollow.scrollRequestToken)
         assertTrue(controller.state.value.scrollFollow.showLocateCurrentButton)
+        assertNull(consumeScrollTarget())
 
         controller.onUserScrollEnded()
         nowMs = 3_000L // Still inside 4_000ms hold window (until 5_000L).
         queuePort.emit(threeItemSnapshot(currentId = id1))
+        assertEquals(id1, controller.state.value.scrollFollow.currentEntryId)
+        assertEquals(0, controller.state.value.scrollFollow.currentVisibleIndex)
+        assertTrue(
+            (controller.state.value.contentState as QueueContentState.Content)
+                .items[0].isCurrent,
+        )
         assertEquals(2L, controller.state.value.scrollFollow.scrollRequestToken)
+        assertNull(consumeScrollTarget())
 
-        // After hold window expires, next track change resumes auto-follow.
+        // After hold window expires, next track change resumes auto-follow and scrolls exactly once.
         nowMs = 5_000L
         queuePort.emit(threeItemSnapshot(currentId = id2))
         assertEquals(3L, controller.state.value.scrollFollow.scrollRequestToken)
+        assertEquals(1, consumeScrollTarget())
+        assertNull(consumeScrollTarget())
 
-        // Explicit locate always increments token and clears suspension.
+        // Explicit locate always increments token, clears suspension, and scrolls exactly once.
         controller.onUserScrollStarted()
         assertTrue(controller.requestLocateCurrent())
         assertEquals(4L, controller.state.value.scrollFollow.scrollRequestToken)
         assertFalse(controller.state.value.scrollFollow.userScrolling)
+        assertEquals(1, consumeScrollTarget())
+        assertNull(consumeScrollTarget())
 
         controller.close()
     }
 
     @Test
-    fun retryCurrentDispatchesPlayOnlyWhenErrorIsRetryable() {
+    fun retryCurrentAndRowClickShareRetryEligibilityAndPreserveNonCurrentJumpTo() {
         val queuePort = FakeQueuePort(
             Snapshot(
                 listOf(
@@ -400,6 +504,13 @@ class QueueUiControllerTest {
                         availability = Availability.Blocked(Refusal.REGION),
                         error = PlayerError.REFUSED,
                     ),
+                    QueueEntryView(
+                        entryId = id2,
+                        trackInfo = track2,
+                        isCurrent = false,
+                        availability = Availability.Blocked(Refusal.UNCONFIRMED),
+                        error = null,
+                    ),
                 ),
             ),
         )
@@ -409,9 +520,46 @@ class QueueUiControllerTest {
         val controller = QueueUiController(queuePort, playerPort)
         controller.start()
 
-        assertFalse(controller.retryCurrent())
-        assertTrue(playerPort.recordedCommands.isEmpty())
+        val refusedItems = (controller.state.value.contentState as QueueContentState.Content).items
+        assertFalse(refusedItems[0].canRetry)
+        assertFalse(refusedItems[0].isRowClickable)
+        assertTrue(refusedItems[1].isRowClickable)
 
+        // Both retryCurrent() and tapping the current non-retryable error row must issue zero commands.
+        assertFalse(controller.retryCurrent())
+        assertFalse(controller.onItemClick(id1))
+        assertTrue(playerPort.recordedCommands.isEmpty())
+        assertTrue(queuePort.recordedCommands.isEmpty())
+
+        // Tapping an unconfirmed non-current item still dispatches QueuePort.jumpTo.
+        assertTrue(controller.onItemClick(id2))
+        assertEquals(listOf(QueuePortCommand.JumpTo(id2)), queuePort.recordedCommands)
+        assertTrue(playerPort.recordedCommands.isEmpty())
+        queuePort.clearRecordedCommands()
+
+        // Even when PlayerSnapshot reports non-retryable Error before queue entry error catches up,
+        // tapping the current row must still be rejected with zero commands.
+        queuePort.emit(
+            Snapshot(
+                listOf(
+                    QueueEntryView(
+                        entryId = id1,
+                        trackInfo = track1,
+                        isCurrent = true,
+                        availability = Availability.Blocked(Refusal.UNCONFIRMED),
+                        error = null,
+                    ),
+                ),
+            ),
+        )
+        playerPort.emit(
+            PlayerSnapshot(entryId = id1, phase = PlayerPhase.Error, error = PlayerError.DECODE),
+        )
+        assertFalse(controller.onItemClick(id1))
+        assertTrue(playerPort.recordedCommands.isEmpty())
+        assertTrue(queuePort.recordedCommands.isEmpty())
+
+        // Retryable network error allows both retryCurrent() and tapping the current row to call play().
         queuePort.emit(
             Snapshot(
                 listOf(
@@ -425,6 +573,18 @@ class QueueUiControllerTest {
                 ),
             ),
         )
+        playerPort.emit(
+            PlayerSnapshot(entryId = id1, phase = PlayerPhase.Error, error = PlayerError.NETWORK),
+        )
+        val networkRow = (controller.state.value.contentState as QueueContentState.Content).items.single()
+        assertTrue(networkRow.canRetry)
+        assertTrue(networkRow.isRowClickable)
+
+        assertTrue(controller.onItemClick(id1))
+        assertEquals(listOf(PlayerPortCommand.Play), playerPort.recordedCommands)
+        assertTrue(queuePort.recordedCommands.isEmpty())
+
+        playerPort.clearRecordedCommands()
         assertTrue(controller.retryCurrent())
         assertEquals(listOf(PlayerPortCommand.Play), playerPort.recordedCommands)
         assertTrue(queuePort.recordedCommands.isEmpty())

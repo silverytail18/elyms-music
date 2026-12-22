@@ -4,11 +4,14 @@ import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import my.elyms.music.domain.Availability
+import my.elyms.music.domain.PlayerError
 import my.elyms.music.domain.PlayerPhase
 import my.elyms.music.domain.PlayerPort
 import my.elyms.music.domain.PlayerSnapshot
 import my.elyms.music.domain.QueueEntryView
 import my.elyms.music.domain.QueuePort
+import my.elyms.music.domain.Refusal
 import my.elyms.music.domain.Snapshot
 import my.elyms.music.ui.player.nextRepeatMode
 import my.elyms.music.ui.player.UNKNOWN_ARTIST_NAME
@@ -65,6 +68,7 @@ class QueueUiController(
     private var userScrolling: Boolean = false
     private var autoFollowSuspendedUntilMs: Long? = null
     private var scrollRequestToken: Long = 0L
+    private var lastScrollRequest: QueueScrollRequest? = null
     private var lastObservedCurrentEntryId: UUID? = null
     private var currentItemOutOfView: Boolean = false
 
@@ -131,10 +135,11 @@ class QueueUiController(
 
     /**
      * Retries the current entry when its error is retryable, strictly via [PlayerPort.play].
+     * Shares eligibility logic with tapping the current error row.
      */
     fun retryCurrent(): Boolean {
         val currentEntry = latestQueueSnapshot.firstOrNull { it.isCurrent } ?: return false
-        if (currentEntry.error?.retryable != true) return false
+        if (!canRetryCurrentEntry(currentEntry)) return false
         playerPort.play()
         syncPlayerSnapshotAfterCommand()
         return true
@@ -142,9 +147,12 @@ class QueueUiController(
 
     /**
      * Handles tapping a row in the queue list:
-     * - Tapping the currently selected row toggles play/pause via [PlayerPort] (unless the row was
-     *   pending removal, in which case pending removal is cancelled first).
-     * - Tapping any other row jumps to it via [jumpTo].
+     * - Tapping the currently selected row when it is blocked or in an error state shares the same
+     *   eligibility check as [retryCurrent]: non-retryable errors issue zero commands, while
+     *   retryable network errors retry via [PlayerPort.play].
+     * - Tapping a healthy currently selected row toggles play/pause via [PlayerPort] (cancelling
+     *   pending removal first if active).
+     * - Tapping any non-current row (including unconfirmed entries) jumps to it via [jumpTo].
      */
     fun onItemClick(entryId: UUID): Boolean {
         val entry = latestQueueSnapshot.firstOrNull { it.entryId == entryId }
@@ -153,6 +161,14 @@ class QueueUiController(
             return false
         }
         if (entry.isCurrent) {
+            if (isCurrentEntryBlockedOrErrored(entry)) {
+                if (!canRetryCurrentEntry(entry)) return false
+                if (pendingRemoval?.entryId == entryId) {
+                    pendingRemoval = null
+                    publishState()
+                }
+                return retryCurrent()
+            }
             if (pendingRemoval?.entryId == entryId) {
                 pendingRemoval = null
                 publishState()
@@ -248,18 +264,16 @@ class QueueUiController(
     }
 
     /**
-     * Immediately commits the pending removal via `QueuePort.remove(entryId)`.
+     * Immediately commits the pending removal via `QueuePort.remove(entryId)` and reconciles
+     * against the immediate live snapshot so the removed row does not briefly reappear before
+     * asynchronous observer notifications arrive.
      * Returns true if `QueuePort.remove` accepted the command.
      */
     fun commitPendingRemoval(): Boolean {
         val pending = pendingRemoval ?: return false
         pendingRemoval = null
         val accepted = queuePort.remove(pending.entryId)
-        if (!accepted) {
-            syncQueueSnapshotFromLive()
-        } else {
-            publishState()
-        }
+        syncQueueSnapshotFromLive()
         return accepted
     }
 
@@ -387,14 +401,11 @@ class QueueUiController(
      * Explicitly locates and scrolls to the current entry, overriding any user-scroll pause.
      */
     fun requestLocateCurrent(): Boolean {
-        val currentIndex = latestQueueSnapshot
-            .filterNot { it.entryId == pendingRemoval?.entryId }
-            .indexOfFirst { it.isCurrent }
-        if (currentIndex < 0) return false
+        val currentIndex = computeCurrentVisibleIndex() ?: return false
         userScrolling = false
         autoFollowSuspendedUntilMs = null
         currentItemOutOfView = false
-        scrollRequestToken += 1L
+        emitScrollRequest(currentIndex)
         publishState()
         return true
     }
@@ -427,12 +438,15 @@ class QueueUiController(
         lastObservedCurrentEntryId = nextCurrentId
 
         if (nextCurrentId != null) {
-            if (isInitialFrame) {
-                // Locate current item when entering the queue page.
-                scrollRequestToken += 1L
-            } else if (nextCurrentId != previousCurrentId && canAutoFollowNow()) {
-                // Follow track switches only when user is not scrolling or within hold window.
-                scrollRequestToken += 1L
+            val targetIndex = computeCurrentVisibleIndex()
+            if (targetIndex != null) {
+                if (isInitialFrame) {
+                    // Locate current item when entering the queue page.
+                    emitScrollRequest(targetIndex)
+                } else if (nextCurrentId != previousCurrentId && activeDrag == null && canAutoFollowNow()) {
+                    // Follow track switches only when user is not scrolling, dragging, or within hold window.
+                    emitScrollRequest(targetIndex)
+                }
             }
         }
 
@@ -443,6 +457,57 @@ class QueueUiController(
         if (next == latestPlayerSnapshot && started) return
         latestPlayerSnapshot = next
         publishState()
+    }
+
+    private fun effectiveErrorForCurrent(entry: QueueEntryView): PlayerError? {
+        if (entry.error != null) return entry.error
+        if (latestPlayerSnapshot.entryId == entry.entryId &&
+            latestPlayerSnapshot.phase == PlayerPhase.Error
+        ) {
+            return latestPlayerSnapshot.error
+        }
+        return null
+    }
+
+    private fun isCurrentEntryBlockedOrErrored(entry: QueueEntryView): Boolean {
+        if (effectiveErrorForCurrent(entry) != null) return true
+        if (latestPlayerSnapshot.entryId == entry.entryId &&
+            latestPlayerSnapshot.phase == PlayerPhase.Error
+        ) {
+            return true
+        }
+        val blocked = entry.availability as? Availability.Blocked
+        return blocked != null && blocked.reason != Refusal.UNCONFIRMED
+    }
+
+    private fun canRetryCurrentEntry(entry: QueueEntryView): Boolean {
+        if (!entry.isCurrent) return false
+        return effectiveErrorForCurrent(entry)?.retryable == true
+    }
+
+    private fun computeCurrentVisibleIndex(): Int? {
+        val dragState = activeDrag?.let {
+            QueueDragUiState(
+                entryId = it.entryId,
+                fromIndex = it.startIndex,
+                toIndex = it.currentTargetIndex,
+            )
+        }
+        val previewEntries = applyDragPreview(latestQueueSnapshot, dragState)
+        val visibleEntries = if (pendingRemoval != null) {
+            previewEntries.filterNot { it.entryId == pendingRemoval!!.entryId }
+        } else {
+            previewEntries
+        }
+        return visibleEntries.indexOfFirst { it.isCurrent }.takeIf { it >= 0 }
+    }
+
+    private fun emitScrollRequest(targetIndex: Int) {
+        scrollRequestToken += 1L
+        lastScrollRequest = QueueScrollRequest(
+            token = scrollRequestToken,
+            targetIndex = targetIndex,
+        )
     }
 
     private fun canAutoFollowNow(): Boolean {
@@ -488,6 +553,7 @@ class QueueUiController(
             userScrolling = userScrolling,
             autoFollowSuspendedUntilMs = autoFollowSuspendedUntilMs,
             scrollRequestToken = scrollRequestToken,
+            scrollRequest = lastScrollRequest,
             showLocateCurrentButton = currentItemOutOfView || scrollSuspended,
         )
         return mapQueueUiState(

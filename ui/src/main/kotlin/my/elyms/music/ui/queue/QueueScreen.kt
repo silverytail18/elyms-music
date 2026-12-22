@@ -41,8 +41,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -107,27 +109,29 @@ fun QueueScreen(
         }
     }
 
-    QueueContent(
-        uiState = uiState,
-        onItemClick = { entryId -> controller.onItemClick(entryId) },
-        onRetryCurrent = { controller.retryCurrent() },
-        onCycleRepeatMode = { controller.cycleRepeatMode() },
-        onToggleShuffle = { controller.toggleShuffle() },
-        onRequestRemove = { entryId -> controller.requestRemove(entryId) },
-        onUndoRemove = { controller.undoPendingRemove() },
-        onDismissPendingRemove = { controller.commitPendingRemoval() },
-        onBeginDrag = { entryId -> controller.beginDrag(entryId) },
-        onUpdateDragTarget = { toIndex -> controller.updateDragTarget(toIndex) },
-        onFinishDrag = { controller.finishDrag() },
-        onCancelDrag = { controller.cancelDrag() },
-        onUserScrollStarted = { controller.onUserScrollStarted() },
-        onUserScrollEnded = { controller.onUserScrollEnded() },
-        onCurrentItemVisibilityChanged = { visible -> controller.onCurrentItemVisibilityChanged(visible) },
-        onLocateCurrent = { controller.requestLocateCurrent() },
-        onBack = onBack,
-        coverSlot = coverSlot,
-        modifier = modifier,
-    )
+    key(controller) {
+        QueueContent(
+            uiState = uiState,
+            onItemClick = { entryId -> controller.onItemClick(entryId) },
+            onRetryCurrent = { controller.retryCurrent() },
+            onCycleRepeatMode = { controller.cycleRepeatMode() },
+            onToggleShuffle = { controller.toggleShuffle() },
+            onRequestRemove = { entryId -> controller.requestRemove(entryId) },
+            onUndoRemove = { controller.undoPendingRemove() },
+            onDismissPendingRemove = { controller.commitPendingRemoval() },
+            onBeginDrag = { entryId -> controller.beginDrag(entryId) },
+            onUpdateDragTarget = { toIndex -> controller.updateDragTarget(toIndex) },
+            onFinishDrag = { controller.finishDrag() },
+            onCancelDrag = { controller.cancelDrag() },
+            onUserScrollStarted = { controller.onUserScrollStarted() },
+            onUserScrollEnded = { controller.onUserScrollEnded() },
+            onCurrentItemVisibilityChanged = { visible -> controller.onCurrentItemVisibilityChanged(visible) },
+            onLocateCurrent = { controller.requestLocateCurrent() },
+            onBack = onBack,
+            coverSlot = coverSlot,
+            modifier = modifier,
+        )
+    }
 }
 
 /**
@@ -172,13 +176,20 @@ fun QueueContent(
         }
     }
 
-    // Auto-scroll to current item on entry, track switches (when not paused), or explicit locate.
+    // Auto-scroll strictly when a new scroll request token arrives, targeting that request's index.
     val currentVisibleIndex = uiState.scrollFollow.currentVisibleIndex
-    LaunchedEffect(uiState.scrollFollow.scrollRequestToken, currentVisibleIndex) {
-        if (uiState.scrollFollow.scrollRequestToken > 0L && currentVisibleIndex != null) {
+    var lastHandledScrollToken by remember { mutableLongStateOf(0L) }
+    val scrollRequestToken = uiState.scrollFollow.scrollRequest?.token
+    LaunchedEffect(scrollRequestToken) {
+        val nextRequest = resolveNextScrollTarget(
+            scrollFollow = uiState.scrollFollow,
+            lastHandledToken = lastHandledScrollToken,
+        )
+        if (nextRequest != null) {
+            lastHandledScrollToken = nextRequest.token
             isProgrammaticScroll = true
             try {
-                listState.animateScrollToItem(index = currentVisibleIndex)
+                listState.animateScrollToItem(index = nextRequest.targetIndex)
             } finally {
                 isProgrammaticScroll = false
             }
@@ -525,7 +536,7 @@ private fun QueueEntryRow(
         color = containerColor,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(enabled = entry.isRowClickable, onClick = onClick),
     ) {
         Row(
             modifier = Modifier
@@ -591,28 +602,48 @@ private fun QueueEntryRow(
                         QueueAvailabilityPresentation.Normal -> Unit
 
                         is QueueAvailabilityPresentation.Quality -> {
-                            QueueBadge(
-                                text = availability.label,
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
+                            if (!availability.isDowngraded) {
+                                availabilityBadgeText(availability)?.let { text ->
+                                    QueueBadge(
+                                        text = text,
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                }
+                            }
                         }
 
                         is QueueAvailabilityPresentation.Preview -> {
-                            QueueBadge(
-                                text = availability.label,
-                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                            )
+                            availabilityBadgeText(availability)?.let { text ->
+                                QueueBadge(
+                                    text = text,
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                )
+                            }
                         }
 
                         is QueueAvailabilityPresentation.Unavailable -> {
-                            QueueBadge(
-                                text = availability.reasonLabel,
-                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                            )
+                            availabilityBadgeText(availability)?.let { text ->
+                                QueueBadge(
+                                    text = text,
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                            }
                         }
+                    }
+                }
+
+                val downgradedQuality = entry.availability as? QueueAvailabilityPresentation.Quality
+                if (downgradedQuality != null && downgradedQuality.isDowngraded) {
+                    availabilityBadgeText(downgradedQuality)?.let { text ->
+                        Spacer(modifier = Modifier.height(4.dp))
+                        QueueBadge(
+                            text = text,
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
                     }
                 }
             }

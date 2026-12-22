@@ -143,22 +143,60 @@ class QueueUiStateMapperTest {
 
         val unconfirmedMapped = mapQueueEntryUiState(unconfirmed, 0, 0, PlayerSnapshot(), false)
         assertEquals(QueueAvailabilityPresentation.Normal, unconfirmedMapped.availability)
+        assertNull(availabilityBadgeText(unconfirmedMapped.availability))
         assertFalse(unconfirmedMapped.isDimmed)
         assertFalse(unconfirmedMapped.canRetry)
+        assertTrue(unconfirmedMapped.isRowClickable)
 
-        val refusedMapped = mapQueueEntryUiState(regionRefused, 1, 1, PlayerSnapshot(entryId = id2), false)
+        val refusedMapped = mapQueueEntryUiState(
+            regionRefused,
+            1,
+            1,
+            PlayerSnapshot(entryId = id2, phase = PlayerPhase.Error, error = PlayerError.REFUSED),
+            false,
+        )
         assertTrue(refusedMapped.isDimmed)
         assertFalse(refusedMapped.canRetry)
+        assertFalse(refusedMapped.isRowClickable)
         val refusedAvail = refusedMapped.availability as QueueAvailabilityPresentation.Unavailable
         assertEquals("地区受限", refusedAvail.reasonLabel)
+        assertEquals("地区受限", availabilityBadgeText(refusedAvail))
 
-        val networkMapped = mapQueueEntryUiState(retryableNetwork, 2, 2, PlayerSnapshot(entryId = id3), false)
+        val networkMapped = mapQueueEntryUiState(
+            retryableNetwork,
+            2,
+            2,
+            PlayerSnapshot(entryId = id3, phase = PlayerPhase.Error, error = PlayerError.NETWORK),
+            false,
+        )
         assertTrue(networkMapped.isDimmed)
         assertTrue(networkMapped.canRetry)
+        assertTrue(networkMapped.isRowClickable)
         val networkAvail = networkMapped.availability as QueueAvailabilityPresentation.Unavailable
         assertEquals("网络异常", networkAvail.reasonLabel)
+        assertEquals("网络异常", availabilityBadgeText(networkAvail))
 
-        val fullMapped = mapQueueEntryUiState(
+        val fullNoDowngrade = mapQueueEntryUiState(
+            QueueEntryView(
+                entryId = id1,
+                trackInfo = track1,
+                isCurrent = true,
+                availability = Availability.Full(Quality.SQ, reason = null),
+            ),
+            0,
+            0,
+            PlayerSnapshot(entryId = id1),
+            false,
+        )
+        val fullNoDowngradeAvail = fullNoDowngrade.availability as QueueAvailabilityPresentation.Quality
+        assertEquals("SQ", fullNoDowngradeAvail.requestedLabel)
+        assertNull(fullNoDowngradeAvail.downgradeReason)
+        assertNull(fullNoDowngradeAvail.downgradeReasonLabel)
+        assertFalse(fullNoDowngradeAvail.isDowngraded)
+        assertEquals("SQ", fullNoDowngradeAvail.displayText)
+        assertEquals("SQ", availabilityBadgeText(fullNoDowngradeAvail))
+
+        val fullTierDowngraded = mapQueueEntryUiState(
             QueueEntryView(
                 entryId = id1,
                 trackInfo = track1,
@@ -170,10 +208,35 @@ class QueueUiStateMapperTest {
             PlayerSnapshot(entryId = id1),
             false,
         )
-        val fullAvail = fullMapped.availability as QueueAvailabilityPresentation.Quality
-        assertEquals("SQ", fullAvail.label)
-        assertTrue(fullAvail.isDowngraded)
-        assertFalse(fullMapped.isDimmed)
+        val tierAvail = fullTierDowngraded.availability as QueueAvailabilityPresentation.Quality
+        assertEquals("SQ", tierAvail.requestedLabel)
+        assertEquals(Downgrade.TIER_UNAVAILABLE, tierAvail.downgradeReason)
+        assertEquals("档位不可用已降档", tierAvail.downgradeReasonLabel)
+        assertTrue(tierAvail.isDowngraded)
+        assertEquals("请求SQ · 实际可用（档位不可用已降档）", tierAvail.displayText)
+        assertEquals("请求SQ · 实际可用（档位不可用已降档）", availabilityBadgeText(tierAvail))
+        assertFalse(fullTierDowngraded.isDimmed)
+
+        val fullAccountDowngraded = mapQueueEntryUiState(
+            QueueEntryView(
+                entryId = id1,
+                trackInfo = track1,
+                isCurrent = true,
+                availability = Availability.Full(Quality.HQ, Downgrade.ACCOUNT_LIMIT),
+            ),
+            0,
+            0,
+            PlayerSnapshot(entryId = id1),
+            false,
+        )
+        val accountAvail = fullAccountDowngraded.availability as QueueAvailabilityPresentation.Quality
+        assertEquals("HQ", accountAvail.requestedLabel)
+        assertEquals(Downgrade.ACCOUNT_LIMIT, accountAvail.downgradeReason)
+        assertEquals("账号权益受限已降档", accountAvail.downgradeReasonLabel)
+        assertTrue(accountAvail.isDowngraded)
+        assertEquals("请求HQ · 实际可用（账号权益受限已降档）", accountAvail.displayText)
+        assertEquals("请求HQ · 实际可用（账号权益受限已降档）", availabilityBadgeText(accountAvail))
+        assertFalse(fullAccountDowngraded.isDimmed)
 
         val previewMapped = mapQueueEntryUiState(
             QueueEntryView(
@@ -190,6 +253,8 @@ class QueueUiStateMapperTest {
         val previewAvail = previewMapped.availability as QueueAvailabilityPresentation.Preview
         assertEquals("试听", previewAvail.label)
         assertEquals("00:20 - 00:50", previewAvail.rangeLabel)
+        assertEquals("试听 00:20 - 00:50", previewAvail.displayText)
+        assertEquals("试听 00:20 - 00:50", availabilityBadgeText(previewAvail))
         assertFalse(previewMapped.isDimmed)
     }
 
@@ -240,5 +305,53 @@ class QueueUiStateMapperTest {
         assertTrue(empty.hasPendingRemoval)
         assertEquals(QUEUE_EMPTY_PENDING_UNDO_MESSAGE, empty.message)
         assertEquals(pending, state.pendingRemoval)
+    }
+
+    @Test
+    fun resolveNextScrollTargetOnlyTriggersOnNewRequestToken() {
+        val noRequest = QueueScrollFollowUiState(
+            currentEntryId = id1,
+            currentVisibleIndex = 2,
+            scrollRequestToken = 0L,
+            scrollRequest = null,
+        )
+        assertNull(resolveNextScrollTarget(noRequest, lastHandledToken = 0L))
+
+        val firstRequest = QueueScrollFollowUiState(
+            currentEntryId = id1,
+            currentVisibleIndex = 0,
+            scrollRequestToken = 1L,
+            scrollRequest = QueueScrollRequest(token = 1L, targetIndex = 0),
+        )
+        assertEquals(
+            QueueScrollRequest(token = 1L, targetIndex = 0),
+            resolveNextScrollTarget(firstRequest, lastHandledToken = 0L),
+        )
+
+        // Same token after currentVisibleIndex shifts (e.g., cooldown track switch or drag preview)
+        // must NOT trigger another scroll.
+        val shiftedIndexSameToken = firstRequest.copy(
+            currentEntryId = id2,
+            currentVisibleIndex = 2,
+        )
+        assertNull(resolveNextScrollTarget(shiftedIndexSameToken, lastHandledToken = 1L))
+
+        // New token triggers exactly once with the request's own targetIndex.
+        val secondRequest = shiftedIndexSameToken.copy(
+            scrollRequestToken = 2L,
+            scrollRequest = QueueScrollRequest(token = 2L, targetIndex = 2),
+        )
+        assertEquals(
+            QueueScrollRequest(token = 2L, targetIndex = 2),
+            resolveNextScrollTarget(secondRequest, lastHandledToken = 1L),
+        )
+        assertNull(resolveNextScrollTarget(secondRequest, lastHandledToken = 2L))
+
+        // Negative targetIndex is rejected defensively.
+        val invalidTarget = secondRequest.copy(
+            scrollRequestToken = 3L,
+            scrollRequest = QueueScrollRequest(token = 3L, targetIndex = -1),
+        )
+        assertNull(resolveNextScrollTarget(invalidTarget, lastHandledToken = 2L))
     }
 }
