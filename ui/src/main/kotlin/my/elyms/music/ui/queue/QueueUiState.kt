@@ -383,11 +383,23 @@ internal fun mapQueueEntryUiState(
     )
 }
 
-internal fun mapQueueAvailabilityPresentation(
+/**
+ * Resolves the effective terminal [PlayerError] for [entry] against [playerSnapshot].
+ *
+ * Because `QueuePort` and `PlayerPort` sample independently every 200 ms without atomic delivery,
+ * the two snapshots for the same current [QueueEntryView.entryId] can temporarily disagree:
+ * - A non-retryable terminal error (`!retryable`, e.g. `REFUSED`, `DECRYPTION`, `DECODE`, `UNKNOWN`)
+ *   always takes precedence over a retryable error (`NETWORK`), so a stale `NETWORK` frame on one
+ *   side can never overwrite a non-retryable terminal error on the other.
+ * - When both sides report distinct non-retryable errors, the player-side error takes precedence.
+ * - When only one side reports an error (or both agree), that error is returned.
+ */
+internal fun resolveEffectiveError(
     entry: QueueEntryView,
-    playerSnapshot: PlayerSnapshot = PlayerSnapshot(),
-): QueueAvailabilityPresentation {
-    val effectiveError = entry.error ?: if (
+    playerSnapshot: PlayerSnapshot,
+): PlayerError? {
+    val queueError = entry.error
+    val playerError = if (
         entry.isCurrent &&
         playerSnapshot.entryId == entry.entryId &&
         playerSnapshot.phase == PlayerPhase.Error
@@ -396,13 +408,58 @@ internal fun mapQueueAvailabilityPresentation(
     } else {
         null
     }
+
+    return when {
+        queueError == null -> playerError
+        playerError == null -> queueError
+        queueError == playerError -> queueError
+        !playerError.retryable && queueError.retryable -> playerError
+        !queueError.retryable && playerError.retryable -> queueError
+        else -> playerError
+    }
+}
+
+/**
+ * Single shared retry eligibility predicate used by both presentation mapping and command dispatch.
+ * An entry is retryable only when it is current, matches the player's current entry ID (when set),
+ * and its conflict-resolved effective error is retryable.
+ */
+internal fun isEntryRetryable(
+    entry: QueueEntryView,
+    playerSnapshot: PlayerSnapshot,
+): Boolean {
+    if (!entry.isCurrent) return false
+    if (playerSnapshot.entryId != null && playerSnapshot.entryId != entry.entryId) return false
+    return resolveEffectiveError(entry = entry, playerSnapshot = playerSnapshot)?.retryable == true
+}
+
+internal fun mapQueueAvailabilityPresentation(
+    entry: QueueEntryView,
+    playerSnapshot: PlayerSnapshot = PlayerSnapshot(),
+): QueueAvailabilityPresentation {
+    val effectiveError = resolveEffectiveError(entry = entry, playerSnapshot = playerSnapshot)
     val availability = entry.availability
 
     if (effectiveError != null) {
-        val refusal = (availability as? Availability.Blocked)?.reason
+        val matchesPlayerError = entry.isCurrent &&
+            playerSnapshot.entryId == entry.entryId &&
+            playerSnapshot.phase == PlayerPhase.Error
+        val playerRefusal = if (matchesPlayerError) {
+            (playerSnapshot.availability as? Availability.Blocked)?.reason
+        } else {
+            null
+        }
+        val queueRefusal = (availability as? Availability.Blocked)?.reason
+        // When effectiveError came from playerSnapshot overriding a stale/absent queue error,
+        // do not reuse the stale queue-side refusal (e.g. Refusal.NETWORK) to label REFUSED.
+        val refusal = if (entry.error == effectiveError) {
+            queueRefusal?.takeIf { it != Refusal.UNCONFIRMED } ?: playerRefusal
+        } else {
+            playerRefusal
+        }
         return QueueAvailabilityPresentation.Unavailable(
             reasonLabel = mapUnavailableReasonLabel(error = effectiveError, refusal = refusal),
-            canRetry = entry.isCurrent && effectiveError.retryable,
+            canRetry = isEntryRetryable(entry = entry, playerSnapshot = playerSnapshot),
         )
     }
 

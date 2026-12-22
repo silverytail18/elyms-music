@@ -5,7 +5,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import my.elyms.music.domain.Availability
-import my.elyms.music.domain.PlayerError
 import my.elyms.music.domain.PlayerPhase
 import my.elyms.music.domain.PlayerPort
 import my.elyms.music.domain.PlayerSnapshot
@@ -135,11 +134,16 @@ class QueueUiController(
 
     /**
      * Retries the current entry when its error is retryable, strictly via [PlayerPort.play].
-     * Shares eligibility logic with tapping the current error row.
+     * Re-verifies live snapshots and current entry ID before dispatching, sharing conflict and
+     * eligibility rules with presentation mapping and tapping the current error row.
      */
-    fun retryCurrent(): Boolean {
-        val currentEntry = latestQueueSnapshot.firstOrNull { it.isCurrent } ?: return false
-        if (!canRetryCurrentEntry(currentEntry)) return false
+    fun retryCurrent(): Boolean = retryCurrentInternal(expectedEntryId = null)
+
+    private fun retryCurrentInternal(expectedEntryId: UUID?): Boolean {
+        val (liveQueue, livePlayer) = syncLiveSnapshots()
+        val currentEntry = liveQueue.firstOrNull { it.isCurrent } ?: return false
+        if (expectedEntryId != null && currentEntry.entryId != expectedEntryId) return false
+        if (!canRetryCurrentEntry(currentEntry, livePlayer)) return false
         playerPort.play()
         syncPlayerSnapshotAfterCommand()
         return true
@@ -147,34 +151,33 @@ class QueueUiController(
 
     /**
      * Handles tapping a row in the queue list:
+     * - Re-verifies live snapshots from both ports before deciding whether to retry, play/pause,
+     *   or jumpTo.
      * - Tapping the currently selected row when it is blocked or in an error state shares the same
-     *   eligibility check as [retryCurrent]: non-retryable errors issue zero commands, while
-     *   retryable network errors retry via [PlayerPort.play].
+     *   conflict and eligibility check as [retryCurrent]: non-retryable errors issue zero commands,
+     *   while retryable network errors retry via [PlayerPort.play].
      * - Tapping a healthy currently selected row toggles play/pause via [PlayerPort] (cancelling
      *   pending removal first if active).
      * - Tapping any non-current row (including unconfirmed entries) jumps to it via [jumpTo].
      */
     fun onItemClick(entryId: UUID): Boolean {
-        val entry = latestQueueSnapshot.firstOrNull { it.entryId == entryId }
-        if (entry == null) {
-            syncQueueSnapshotFromLive()
-            return false
-        }
+        val (liveQueue, livePlayer) = syncLiveSnapshots()
+        val entry = liveQueue.firstOrNull { it.entryId == entryId } ?: return false
         if (entry.isCurrent) {
-            if (isCurrentEntryBlockedOrErrored(entry)) {
-                if (!canRetryCurrentEntry(entry)) return false
+            if (isCurrentEntryBlockedOrErrored(entry, livePlayer)) {
+                if (!canRetryCurrentEntry(entry, livePlayer)) return false
                 if (pendingRemoval?.entryId == entryId) {
                     pendingRemoval = null
                     publishState()
                 }
-                return retryCurrent()
+                return retryCurrentInternal(expectedEntryId = entryId)
             }
             if (pendingRemoval?.entryId == entryId) {
                 pendingRemoval = null
                 publishState()
             }
-            val playerPhase = latestPlayerSnapshot.phase
-            val isPlayingOrBusy = latestPlayerSnapshot.entryId == entryId && (
+            val playerPhase = livePlayer.phase
+            val isPlayingOrBusy = livePlayer.entryId == entryId && (
                 playerPhase == PlayerPhase.Playing ||
                     playerPhase == PlayerPhase.Preparing ||
                     playerPhase == PlayerPhase.Buffering
@@ -459,20 +462,15 @@ class QueueUiController(
         publishState()
     }
 
-    private fun effectiveErrorForCurrent(entry: QueueEntryView): PlayerError? {
-        if (entry.error != null) return entry.error
-        if (latestPlayerSnapshot.entryId == entry.entryId &&
-            latestPlayerSnapshot.phase == PlayerPhase.Error
-        ) {
-            return latestPlayerSnapshot.error
+    private fun isCurrentEntryBlockedOrErrored(
+        entry: QueueEntryView,
+        playerSnapshot: PlayerSnapshot,
+    ): Boolean {
+        if (resolveEffectiveError(entry = entry, playerSnapshot = playerSnapshot) != null) {
+            return true
         }
-        return null
-    }
-
-    private fun isCurrentEntryBlockedOrErrored(entry: QueueEntryView): Boolean {
-        if (effectiveErrorForCurrent(entry) != null) return true
-        if (latestPlayerSnapshot.entryId == entry.entryId &&
-            latestPlayerSnapshot.phase == PlayerPhase.Error
+        if (playerSnapshot.entryId == entry.entryId &&
+            playerSnapshot.phase == PlayerPhase.Error
         ) {
             return true
         }
@@ -480,9 +478,24 @@ class QueueUiController(
         return blocked != null && blocked.reason != Refusal.UNCONFIRMED
     }
 
-    private fun canRetryCurrentEntry(entry: QueueEntryView): Boolean {
-        if (!entry.isCurrent) return false
-        return effectiveErrorForCurrent(entry)?.retryable == true
+    private fun canRetryCurrentEntry(
+        entry: QueueEntryView,
+        playerSnapshot: PlayerSnapshot,
+    ): Boolean = isEntryRetryable(entry = entry, playerSnapshot = playerSnapshot)
+
+    private fun syncLiveSnapshots(): Pair<Snapshot<QueueEntryView>, PlayerSnapshot> {
+        val livePlayer = playerPort.snapshot()
+        val playerChanged = livePlayer != latestPlayerSnapshot
+        if (playerChanged) {
+            latestPlayerSnapshot = livePlayer
+        }
+        val liveQueue = queuePort.snapshot()
+        if (liveQueue != latestQueueSnapshot) {
+            onQueueSnapshot(liveQueue, isInitialFrame = false)
+        } else if (playerChanged) {
+            publishState()
+        }
+        return latestQueueSnapshot to latestPlayerSnapshot
     }
 
     private fun computeCurrentVisibleIndex(): Int? {

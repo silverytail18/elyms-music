@@ -591,4 +591,250 @@ class QueueUiControllerTest {
 
         controller.close()
     }
+
+    @Test
+    fun playerSideRefusedOverridesStaleQueueNetworkErrorAndBlocksRetryAndRowClick() {
+        val staleNetworkQueueFrame = Snapshot(
+            listOf(
+                QueueEntryView(
+                    entryId = id1,
+                    trackInfo = track1,
+                    isCurrent = true,
+                    availability = Availability.Blocked(Refusal.NETWORK),
+                    error = PlayerError.NETWORK,
+                ),
+                QueueEntryView(
+                    entryId = id2,
+                    trackInfo = track2,
+                    isCurrent = false,
+                    availability = Availability.Blocked(Refusal.UNCONFIRMED),
+                    error = null,
+                ),
+            ),
+        )
+        val queuePort = FakeQueuePort(staleNetworkQueueFrame)
+        val playerPort = FakePlayerPort(
+            PlayerSnapshot(
+                entryId = id1,
+                trackInfo = track1,
+                phase = PlayerPhase.Error,
+                error = PlayerError.NETWORK,
+            ),
+        )
+        val controller = QueueUiController(queuePort, playerPort)
+        controller.start()
+
+        // Positive case: when both ports agree on NETWORK, row is clickable and retryable.
+        val networkRow = (controller.state.value.contentState as QueueContentState.Content).items[0]
+        assertTrue(networkRow.canRetry)
+        assertTrue(networkRow.isRowClickable)
+        assertTrue(controller.onItemClick(id1))
+        assertEquals(listOf(PlayerPortCommand.Play), playerPort.recordedCommands)
+        assertTrue(queuePort.recordedCommands.isEmpty())
+
+        playerPort.clearRecordedCommands()
+        assertTrue(controller.retryCurrent())
+        assertEquals(listOf(PlayerPortCommand.Play), playerPort.recordedCommands)
+        assertTrue(queuePort.recordedCommands.isEmpty())
+        playerPort.clearRecordedCommands()
+
+        // Push ONLY player-side REFUSED for the same ID while keeping the queue snapshot at NETWORK.
+        playerPort.emit(
+            PlayerSnapshot(
+                entryId = id1,
+                trackInfo = track1,
+                phase = PlayerPhase.Error,
+                error = PlayerError.REFUSED,
+            ),
+        )
+
+        val conflictedRow = (controller.state.value.contentState as QueueContentState.Content).items[0]
+        assertTrue(conflictedRow.isUnavailable)
+        assertTrue(conflictedRow.isDimmed)
+        assertFalse(conflictedRow.canRetry)
+        assertFalse(conflictedRow.isRowClickable)
+        assertEquals("暂无播放权益", availabilityBadgeText(conflictedRow.availability))
+
+        // Both tapping the row and clicking retry must return false and emit zero commands.
+        assertFalse(controller.onItemClick(id1))
+        assertFalse(controller.retryCurrent())
+        assertTrue(playerPort.recordedCommands.isEmpty())
+        assertTrue(queuePort.recordedCommands.isEmpty())
+
+        controller.close()
+    }
+
+    @Test
+    fun retryAndRowClickReverifyLiveSnapshotsAndCurrentIdBeforeDispatchingPlay() {
+        var liveQueueSnapshot = Snapshot(
+            listOf(
+                QueueEntryView(
+                    entryId = id1,
+                    trackInfo = track1,
+                    isCurrent = true,
+                    availability = Availability.Blocked(Refusal.NETWORK),
+                    error = PlayerError.NETWORK,
+                ),
+                QueueEntryView(
+                    entryId = id2,
+                    trackInfo = track2,
+                    isCurrent = false,
+                ),
+            ),
+        )
+        var livePlayerSnapshot = PlayerSnapshot(
+            entryId = id1,
+            trackInfo = track1,
+            phase = PlayerPhase.Error,
+            error = PlayerError.NETWORK,
+        )
+        val queueCommands = mutableListOf<QueuePortCommand>()
+        val playerCommands = mutableListOf<PlayerPortCommand>()
+
+        val queuePort = object : my.elyms.music.domain.QueuePort {
+            override fun snapshot(): Snapshot<QueueEntryView> = liveQueueSnapshot
+            override fun observe(listener: (Snapshot<QueueEntryView>) -> Unit): AutoCloseable {
+                listener(liveQueueSnapshot)
+                return AutoCloseable {}
+            }
+
+            override fun jumpTo(entryId: UUID): Boolean {
+                queueCommands += QueuePortCommand.JumpTo(entryId)
+                return true
+            }
+
+            override fun move(fromIndex: Int, toIndex: Int): Boolean {
+                queueCommands += QueuePortCommand.Move(fromIndex, toIndex)
+                return true
+            }
+
+            override fun remove(entryId: UUID): Boolean {
+                queueCommands += QueuePortCommand.Remove(entryId)
+                return true
+            }
+        }
+        val playerPort = object : my.elyms.music.domain.PlayerPort {
+            override fun snapshot(): PlayerSnapshot = livePlayerSnapshot
+            override fun observe(listener: (PlayerSnapshot) -> Unit): AutoCloseable {
+                listener(livePlayerSnapshot)
+                return AutoCloseable {}
+            }
+
+            override fun play() {
+                playerCommands += PlayerPortCommand.Play
+            }
+
+            override fun pause() {
+                playerCommands += PlayerPortCommand.Pause
+            }
+
+            override fun next() {
+                playerCommands += PlayerPortCommand.Next
+            }
+
+            override fun previous() {
+                playerCommands += PlayerPortCommand.Previous
+            }
+
+            override fun seekTo(positionMs: Long) {
+                playerCommands += PlayerPortCommand.SeekTo(positionMs)
+            }
+
+            override fun setRepeatMode(mode: RepeatMode) {
+                playerCommands += PlayerPortCommand.SetRepeatMode(mode)
+            }
+
+            override fun setShuffle(enabled: Boolean) {
+                playerCommands += PlayerPortCommand.SetShuffle(enabled)
+            }
+        }
+
+        val controller = QueueUiController(queuePort, playerPort)
+        controller.start()
+
+        // Cached UI state initially shows NETWORK / retryable.
+        val initialRow = (controller.state.value.contentState as QueueContentState.Content).items[0]
+        assertTrue(initialRow.canRetry)
+        assertTrue(initialRow.isRowClickable)
+
+        // Live player snapshot transitions to REFUSED WITHOUT observer notification (200 ms gap).
+        livePlayerSnapshot = PlayerSnapshot(
+            entryId = id1,
+            trackInfo = track1,
+            phase = PlayerPhase.Error,
+            error = PlayerError.REFUSED,
+        )
+        assertFalse(controller.retryCurrent())
+        assertFalse(controller.onItemClick(id1))
+        assertTrue(playerCommands.isEmpty())
+        assertTrue(queueCommands.isEmpty())
+        val syncedRow = (controller.state.value.contentState as QueueContentState.Content).items[0]
+        assertFalse(syncedRow.canRetry)
+        assertFalse(syncedRow.isRowClickable)
+
+        // Live player snapshot shifts to a different entryId without observer notification ->
+        // retry and row click on id1 must not dispatch play() onto id2.
+        livePlayerSnapshot = PlayerSnapshot(
+            entryId = id2,
+            trackInfo = track2,
+            phase = PlayerPhase.Error,
+            error = PlayerError.NETWORK,
+        )
+        assertFalse(controller.retryCurrent())
+        assertFalse(controller.onItemClick(id1))
+        assertTrue(playerCommands.isEmpty())
+        assertTrue(queueCommands.isEmpty())
+
+        // Live queue snapshot transitions to REFUSED WITHOUT observer notification while player
+        // still reports NETWORK -> non-retryable terminal error on queue side also blocks retry.
+        livePlayerSnapshot = PlayerSnapshot(
+            entryId = id1,
+            trackInfo = track1,
+            phase = PlayerPhase.Error,
+            error = PlayerError.NETWORK,
+        )
+        liveQueueSnapshot = Snapshot(
+            listOf(
+                QueueEntryView(
+                    entryId = id1,
+                    trackInfo = track1,
+                    isCurrent = true,
+                    availability = Availability.Blocked(Refusal.REGION),
+                    error = PlayerError.REFUSED,
+                ),
+                QueueEntryView(
+                    entryId = id2,
+                    trackInfo = track2,
+                    isCurrent = false,
+                ),
+            ),
+        )
+        assertFalse(controller.retryCurrent())
+        assertFalse(controller.onItemClick(id1))
+        assertTrue(playerCommands.isEmpty())
+        assertTrue(queueCommands.isEmpty())
+
+        // Once both live snapshots agree on id1 + NETWORK, retry succeeds with a single Play.
+        liveQueueSnapshot = Snapshot(
+            listOf(
+                QueueEntryView(
+                    entryId = id1,
+                    trackInfo = track1,
+                    isCurrent = true,
+                    availability = Availability.Blocked(Refusal.NETWORK),
+                    error = PlayerError.NETWORK,
+                ),
+                QueueEntryView(
+                    entryId = id2,
+                    trackInfo = track2,
+                    isCurrent = false,
+                ),
+            ),
+        )
+        assertTrue(controller.retryCurrent())
+        assertEquals(listOf(PlayerPortCommand.Play), playerCommands)
+        assertTrue(queueCommands.isEmpty())
+
+        controller.close()
+    }
 }

@@ -354,4 +354,106 @@ class QueueUiStateMapperTest {
         )
         assertNull(resolveNextScrollTarget(invalidTarget, lastHandledToken = 2L))
     }
+
+    @Test
+    fun nonRetryableTerminalErrorOverridesStaleRetryableNetworkErrorForSameEntry() {
+        val staleQueueNetwork = QueueEntryView(
+            entryId = id1,
+            trackInfo = track1,
+            isCurrent = true,
+            availability = Availability.Blocked(Refusal.NETWORK),
+            error = PlayerError.NETWORK,
+        )
+
+        // Consistent NETWORK on both ports remains retryable and clickable.
+        val consistentNetwork = mapQueueEntryUiState(
+            entry = staleQueueNetwork,
+            originalIndex = 0,
+            displayIndex = 0,
+            playerSnapshot = PlayerSnapshot(
+                entryId = id1,
+                phase = PlayerPhase.Error,
+                error = PlayerError.NETWORK,
+            ),
+            isBeingDragged = false,
+        )
+        assertTrue(consistentNetwork.isUnavailable)
+        assertTrue(consistentNetwork.canRetry)
+        assertTrue(consistentNetwork.isRowClickable)
+        assertEquals("网络异常", availabilityBadgeText(consistentNetwork.availability))
+
+        // Player side reports REFUSED for same ID while queue frame is still NETWORK ->
+        // non-retryable terminal error wins and stale Refusal.NETWORK must not leak into the label.
+        val playerRefusedDefault = mapQueueEntryUiState(
+            entry = staleQueueNetwork,
+            originalIndex = 0,
+            displayIndex = 0,
+            playerSnapshot = PlayerSnapshot(
+                entryId = id1,
+                phase = PlayerPhase.Error,
+                error = PlayerError.REFUSED,
+            ),
+            isBeingDragged = false,
+        )
+        assertTrue(playerRefusedDefault.isUnavailable)
+        assertTrue(playerRefusedDefault.isDimmed)
+        assertFalse(playerRefusedDefault.canRetry)
+        assertFalse(playerRefusedDefault.isRowClickable)
+        assertEquals("暂无播放权益", availabilityBadgeText(playerRefusedDefault.availability))
+
+        // Player side reports REFUSED with explicit REGION refusal -> uses REGION label.
+        val playerRefusedRegion = mapQueueEntryUiState(
+            entry = staleQueueNetwork,
+            originalIndex = 0,
+            displayIndex = 0,
+            playerSnapshot = PlayerSnapshot(
+                entryId = id1,
+                phase = PlayerPhase.Error,
+                availability = Availability.Blocked(Refusal.REGION),
+                error = PlayerError.REFUSED,
+            ),
+            isBeingDragged = false,
+        )
+        assertFalse(playerRefusedRegion.canRetry)
+        assertFalse(playerRefusedRegion.isRowClickable)
+        assertEquals("地区受限", availabilityBadgeText(playerRefusedRegion.availability))
+
+        // Reverse conflict: queue reports REFUSED while player still holds stale NETWORK ->
+        // non-retryable terminal error still wins.
+        val queueRefusedPlayerNetwork = mapQueueEntryUiState(
+            entry = QueueEntryView(
+                entryId = id1,
+                trackInfo = track1,
+                isCurrent = true,
+                availability = Availability.Blocked(Refusal.REGION),
+                error = PlayerError.REFUSED,
+            ),
+            originalIndex = 0,
+            displayIndex = 0,
+            playerSnapshot = PlayerSnapshot(
+                entryId = id1,
+                phase = PlayerPhase.Error,
+                error = PlayerError.NETWORK,
+            ),
+            isBeingDragged = false,
+        )
+        assertFalse(queueRefusedPlayerNetwork.canRetry)
+        assertFalse(queueRefusedPlayerNetwork.isRowClickable)
+        assertEquals("地区受限", availabilityBadgeText(queueRefusedPlayerNetwork.availability))
+
+        // Mismatched player entryId must never allow retrying id1 via PlayerPort.play().
+        val mismatchedPlayerId = mapQueueEntryUiState(
+            entry = staleQueueNetwork,
+            originalIndex = 0,
+            displayIndex = 0,
+            playerSnapshot = PlayerSnapshot(
+                entryId = id2,
+                phase = PlayerPhase.Error,
+                error = PlayerError.REFUSED,
+            ),
+            isBeingDragged = false,
+        )
+        assertFalse(mismatchedPlayerId.canRetry)
+        assertFalse(mismatchedPlayerId.isRowClickable)
+    }
 }
