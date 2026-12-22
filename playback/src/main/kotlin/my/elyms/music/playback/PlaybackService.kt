@@ -2,7 +2,6 @@ package my.elyms.music.playback
 
 import android.content.Context
 import androidx.media3.common.AudioAttributes
-import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -11,6 +10,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import java.io.File
@@ -46,6 +46,12 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
+            .setChannelId(PlaybackNotifications.CHANNEL_ID)
+            .build()
+        notificationProvider.setSmallIcon(R.drawable.ic_notification)
+        setMediaNotificationProvider(notificationProvider)
+
         val owner = application as PlaybackOwner
         val output = ExoOutput(this, MediaCache(this, owner.cipherDirectory, owner.cachePolicy))
         engine = PlaybackEngine(owner.playbackQueue, owner.playbackSources, owner.positions, output,
@@ -83,33 +89,14 @@ private class ExoOutput(context: Context, private val cache: MediaCache) : Outpu
     override val positionMs get() = player.currentPosition
     override val durationMs get() = player.duration.takeIf { it >= 0 }
 
-    fun controls(): Player = object : ForwardingPlayer(player) {
-        override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon()
-            .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS).remove(Player.COMMAND_SET_MEDIA_ITEM)
-            .remove(Player.COMMAND_SET_REPEAT_MODE).remove(Player.COMMAND_SET_SHUFFLE_MODE)
-            .add(Player.COMMAND_SEEK_TO_NEXT).add(Player.COMMAND_SEEK_TO_PREVIOUS).build()
+    fun controls(): Player = SessionPlayer(player, engine)
 
-        override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
-        override fun play() = engine.play()
-        override fun pause() = engine.pause()
-        override fun stop() = engine.stop()
-        override fun setPlayWhenReady(playWhenReady: Boolean) =
-            if (playWhenReady) engine.play() else engine.pause()
-        override fun seekToNext() = engine.next()
-        override fun seekToPrevious() = engine.previous()
-        override fun seekToNextMediaItem() = engine.next()
-        override fun seekToPreviousMediaItem() = engine.previous()
-        override fun seekTo(positionMs: Long) = engine.seekTo(positionMs)
-        override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-            if (mediaItemIndex == currentMediaItemIndex) engine.seekTo(positionMs)
-        }
-    }
-
-    override fun load(token: Long, item: QueueItem, prepared: PreparedPlayback, startMs: Long, play: Boolean) {
+    override fun load(generation: ReadGeneration, item: QueueItem, prepared: PreparedPlayback, startMs: Long, play: Boolean) {
+        val token = generation.token
         val bytes = when (prepared) {
             is PreparedPlayback.Plain -> prepared.bytes
             is PreparedPlayback.Preview -> prepared.bytes
-            is PreparedPlayback.Encrypted -> DecryptingDataSource(item.trackId, prepared, cache)
+            is PreparedPlayback.Encrypted -> DecryptingDataSource(item.trackId, prepared, cache, generation)
             is PreparedPlayback.Rejected -> throw StreamFailure(FailureKind.REFUSED)
         }
         val media = MediaItem.Builder().setMediaId(item.entryId.toString())
