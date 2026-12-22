@@ -3,9 +3,11 @@ package my.elyms.music
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import my.elyms.music.playback.PlaybackNotifications
 
 object PlaybackNotificationConfig {
-    const val CHANNEL_ID = "elyms_playback"
+    val CHANNEL_ID: String
+        get() = PlaybackNotifications.CHANNEL_ID
     const val CHANNEL_NAME = "音乐播放"
     const val CHANNEL_DESCRIPTION = "后台播放控制与当前曲目状态"
 }
