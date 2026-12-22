@@ -1,5 +1,6 @@
 package my.elyms.music.ui.player.motion
 
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -86,6 +87,12 @@ data class MotionSampleWindow(
  *    is enqueued into the same serial FIFO queue at the point of subscription, ordered by
  *    `windowId` alongside live emissions so interleaved replay and new windows never arrive out
  *    of order or get dropped.
+ * 4. **Exception isolation & observability**: When a listener callback throws a recoverable
+ *    [Exception] (on either live delivery or initial replay), implementations must isolate that
+ *    failure per listener so it neither blocks delivery of the current window to remaining active
+ *    listeners nor stalls subsequent queued windows, nor alters `windowId` ordering/monotonicity.
+ *    Failures must not be silently swallowed without an observable exit, and default behavior must
+ *    not throw into the UI lifecycle. See `docs/t14-motion-window-exception.md`.
  *
  * Real platform frame-metric collection (GPU P95 / thermal rise / audio underrun sampling) is
  * deferred to E6; E5 delivers this injectable UI-layer connection point and
@@ -124,9 +131,33 @@ interface FrameBudgetSource {
  * - **Replay interleaving semantics**: [observeWindows] enqueues initial replay of [latestWindow]
  *   into the same FIFO queue under the state lock, guaranteeing strictly monotonic `windowId`
  *   delivery when replay interleaves with reentrant or concurrent emissions.
+ * - **Exception isolation & observability** (see `docs/t14-motion-window-exception.md`):
+ *   - Every listener invocation (both live and replay) is isolated in its own `try/catch(Exception)`:
+ *     a failing listener never prevents the current window from reaching remaining active listeners,
+ *     never stalls the serial FIFO queue, never alters `windowId` ordering, and is not
+ *     automatically unsubscribed (it continues receiving subsequent windows unless explicitly
+ *     closed). Default [onListenerError] is a no-op so listener exceptions never propagate into
+ *     the UI lifecycle.
+ *   - Exceptions are never silently swallowed: each isolated listener [Exception] atomically
+ *     increments [listenerErrorCount] by 1 (before notifying [onListenerError]) and invokes
+ *     [onListenerError] outside the internal state lock with the failing [MotionSampleWindow] and
+ *     [Throwable].
+ *   - If [onListenerError] itself throws an [Exception], that secondary exception is isolated,
+ *     increments [errorCallbackFailureCount] by 1 (without incrementing [listenerErrorCount] again
+ *     and without recursively re-invoking [onListenerError]), and queue dispatch continues.
+ *   - Self/peer unsubscription combined with an exception: any `AutoCloseable.close()` executed
+ *     before the exception takes effect immediately (closing self stops future deliveries to self;
+ *     closing a peer skips that peer for the current and future windows); remaining active
+ *     listeners and queued deliveries still complete.
+ *   - Reentrant [emitWindow] / [observeWindows] combined with an exception: any delivery enqueued
+ *     before the exception remains in the FIFO queue and is drained immediately after the current
+ *     window finishes notifying its remaining active listeners.
+ *   - Non-[Exception] JVM [Error]s (e.g., `OutOfMemoryError`, `AssertionError`) are not swallowed;
+ *     the dispatcher releases its `isDispatching` flag in `finally` before propagating the [Error].
  */
 class ManualFrameBudgetSource(
     initial: MotionSignalSnapshot? = null,
+    private val onListenerError: (window: MotionSampleWindow, error: Throwable) -> Unit = { _, _ -> },
 ) : FrameBudgetSource {
     private class Subscription(
         val listener: (MotionSampleWindow) -> Unit,
@@ -144,6 +175,23 @@ class ManualFrameBudgetSource(
     private val subscriptions = LinkedHashSet<Subscription>()
     private val pendingDeliveries = ArrayDeque<PendingDelivery>()
     private var isDispatching: Boolean = false
+    private val _listenerErrorCount = AtomicLong(0L)
+    private val _errorCallbackFailureCount = AtomicLong(0L)
+
+    /**
+     * Total number of isolated [Exception]s thrown by listener callbacks across both live
+     * emissions and initial replays. Incremented once per failing listener invocation before
+     * [onListenerError] is called.
+     */
+    val listenerErrorCount: Long
+        get() = _listenerErrorCount.get()
+
+    /**
+     * Total number of isolated [Exception]s thrown by [onListenerError] itself. Never triggers
+     * recursive [onListenerError] invocation and never increments [listenerErrorCount].
+     */
+    val errorCallbackFailureCount: Long
+        get() = _errorCallbackFailureCount.get()
 
     init {
         if (initial != null) {
@@ -225,28 +273,47 @@ class ManualFrameBudgetSource(
     }
 
     private fun drainQueue() {
-        while (true) {
-            val delivery = synchronized(lock) {
-                val next = pendingDeliveries.removeFirstOrNull()
-                if (next == null) {
-                    isDispatching = false
-                    return
+        var completedNormally = false
+        try {
+            while (true) {
+                val delivery = synchronized(lock) {
+                    val next = pendingDeliveries.removeFirstOrNull()
+                    if (next == null) {
+                        isDispatching = false
+                        completedNormally = true
+                        return
+                    }
+                    next
                 }
-                next
-            }
-            try {
                 for (subscription in delivery.recipients) {
                     val isActive = synchronized(lock) { subscription.active }
                     if (isActive) {
-                        subscription.listener(delivery.window)
+                        try {
+                            subscription.listener(delivery.window)
+                        } catch (e: Exception) {
+                            handleListenerException(delivery.window, e)
+                        }
                     }
                 }
-            } catch (t: Throwable) {
+            }
+        } finally {
+            if (!completedNormally) {
                 synchronized(lock) {
                     isDispatching = false
                 }
-                throw t
             }
+        }
+    }
+
+    private fun handleListenerException(
+        window: MotionSampleWindow,
+        exception: Exception,
+    ) {
+        _listenerErrorCount.incrementAndGet()
+        try {
+            onListenerError(window, exception)
+        } catch (_: Exception) {
+            _errorCallbackFailureCount.incrementAndGet()
         }
     }
 }
