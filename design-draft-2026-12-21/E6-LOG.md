@@ -21,3 +21,7 @@
 - 2026-12-22 19:36 CST W-T15 已 bundle 拣入为 4356ffd 并推送，集成 run 51046623774 已触发。
 - 2026-12-22 19:38 CST 派发事故与恢复：R-T15 首派因韩国机本地分支未跟 origin（停在 8e64229），worktree 基线错误（缺 T15 提交），已 worker-stop 并将韩国机本地分支 reset 至 origin（4356ffd）后重派。此事记入协作坑：派发前须先把韩国机主仓本地分支对齐 origin 再建 worktree。
 - 2026-12-22 19:42 CST R-T15 重派：task_abc1acf6fa51/ctx_99a4934bf491（agy gemini-4-neon-high，工作区 e6-agy-review-lyrics2，基线 4356ffd 已核）；W-T18B 已派发：task_0a2eaae050b6/ctx_798b91c85ffa（Codex gpt-6.3-astra high，历史后端补口，工作区 e6-codex-history）。两单并行、文件不相交。
+- 2026-12-22 19:44 CST W-T15 集成 run 51046623774 回读 **verify success**（R-T15 复核简报所引 CI 证据成立）。
+- 2026-12-22 19:56 CST **W-T18B 完成**（Codex worker_done）：提交 9942103——History.kt 契约（新建、未动 Ports.kt）、HistoryStore 文件存储（逐次明细+派生聚合、上限 1000 条/代）、引擎仅在真实 Full 起播回执按选曲周期记一次（跳过试听）、写异常隔离、17 个 JVM 用例；装配点为 ElymsApplication/PlaybackService/PlaybackEngine 三处。
+- 2026-12-22 19:58 CST W-T18B 已 bundle 拣入为 6eac6d0 并推送，集成 run 51051043072 触发。
+- 2026-12-22 20:01 CST R-T18B 已派发：task_09979695b055/ctx_e70e00f530a3（agy gemini-4-neon-high）；R-I24 已派发：task_9cf69a37988a/ctx_6c8125d226e7（Codex gpt-6.3-astra medium）。R-T15（agy）仍在复核中。
