@@ -26,3 +26,9 @@
 - 2026-12-22 19:58 CST W-T18B 已 bundle 拣入为 6eac6d0 并推送，集成 run 51051043072 触发。
 - 2026-12-22 20:01 CST R-T18B 已派发：task_09979695b055/ctx_e70e00f530a3（agy gemini-4-neon-high）；R-I24 已派发：task_9cf69a37988a/ctx_6c8125d226e7（Codex gpt-6.3-astra medium）。R-T15（agy）仍在复核中。
 - 2026-12-22 20:05 CST **R-I24 通过**（Codex worker_done，复核意见 05c3542 已拣入）：逐监听器隔离、回调双计数与四种交互规则一致，重入续投成立；结合集成 run 51039636112 verify success，**第 24 项可关闭**（回写清单时落定）。
+- 2026-12-22 20:12 CST W-T18B 集成 run 51051043072 回读 **verify success**。
+- 2026-12-22 20:15 CST 日志提交 8fc41a3 的 run 51052403602 **failure**：Gradle 依赖校验 checksum 瞬时失败（kotlin gradle plugin POM，与 E5 同类抖动）；其后代提交 a00830c 的 run 51057218746 已 success，确认非代码问题，如实记录。
+- 2026-12-22 20:20 CST **W-T17B 完成**（Codex worker_done）：提交 f024167——QueuePort 契约（新建、未改 Queue/Player 语义）+ EngineQueuePort 适配器（生产队列原子提交后引擎沿原路径 reconcile 装载、播放意图保留、失败保留选择供重试、模式仅走 PlayerPort）+ docs/t17-queue-contract.md + 11 个 JVM 用例。
+- 2026-12-22 20:24 CST W-T17B 已 bundle 拣入为 a00830c 并推送，集成 run 51057218746 回读 **verify success**。
+- 2026-12-22 20:31 CST **R-T18B 通过**（agy 复核意见 ad958fd，已拣入为 f1749e3）：无阻断项，历史契约可冻结；复核意见落盘时 CI 运行号未及补录（其 ask 协调者回复晚于其落盘），运行号 51051043072/success 以本日志为准补记。
+- 2026-12-22 20:36 CST R-T17B 已派发：task_56e63ccd597e/ctx_72a21172c19c（agy gemini-4-neon-high）；W-T18F 已派发：task_ed97c4b573f6/ctx_2b2d79afaeb6（agy gemini-4-neon-medium，历史 UI）。R-T15（agy）仍在复核中（耗时较长，持续监控）。
