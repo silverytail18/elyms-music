@@ -47,3 +47,6 @@
 - 2026-12-23 00:06 CST **W-T17-FIX1 完成**（agy worker_done）：提交 1c98cc3——三项阻断全修（滚动请求令牌+纯决策函数 resolveNextScrollTarget、错误行与重试共享资格检查、试听范围与降档原因文本呈现）+ 两项建议同轮处理，仅动 :ui queue 包 3 主文件与 2 测试文件。
 - 2026-12-23 00:11 CST W-T17-FIX1 已 bundle 拣入为 992bfbf 并推送；R-T17-FIX1 复验已派发原复核人：task_9eb82d2593e9/ctx_c5a40a7b1940（Codex gpt-6.3-astra medium）。
 - 2026-12-23 00:14 CST 过程备注：W-T16 与 W-T18F 中段亦出现「弹窗只停终端、邮箱迟到/未升级」形态，协调者以定期直读三方终端 + 回车放行处理（与 R-T15 同形态，第 19 项口径补强：长时无邮箱消息时先直读终端再判断卡死）。
+- 2026-12-23 00:20 CST W-T17-FIX1 集成 run 51104901052 回读 **verify success**（已补发复验人引用）。
+- 2026-12-23 00:27 CST **W-T18F 完成**（agy worker_done）：提交 b07ee6c——:ui/history 新包（状态/控制器/HistoryScreen/相对时间格式化/FakeHistoryPort）、「我的」区历史入口接线、测试（含测试侧 FakePlaybackQueue 重播替身）。
+- 2026-12-23 00:31 CST W-T18F 已 bundle 拣入为 7f51d16 并推送；R-T18F 已派发：task_7c8292995470/ctx_c7faee4d7c1c（Codex gpt-6.3-astra medium，简报重点含重播生产路径可达性核对）。W-T16、R-T17-FIX1 进行中。
