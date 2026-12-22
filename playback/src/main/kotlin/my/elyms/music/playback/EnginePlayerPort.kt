@@ -16,6 +16,10 @@ class EnginePlayerPort(
     private val scope: CoroutineScope,
     private val trackInfo: (QueueItem) -> PlayerTrackInfo?
 ) : PlayerPort {
+    /** 宿主只提供元数据查询，队列与订阅生命周期直接取自服务引擎。 */
+    constructor(engine: PlaybackEngine, trackInfo: (QueueItem) -> PlayerTrackInfo?) :
+        this(engine, engine.queue, engine.scope, trackInfo)
+
     override fun snapshot(): PlayerSnapshot {
         val state = queue.snapshot()
         val item = state.items.firstOrNull { it.entryId == state.currentEntryId }

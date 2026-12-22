@@ -62,6 +62,9 @@ fun CatalogShellScreen(
     playbackQueue: PlaybackQueue? = null,
     playerPort: PlayerPort? = null,
     historyReplayCommand: HistoryReplayCommand? = null,
+    onTrackClick: ((CatalogRowItem) -> Unit)? = null,
+    headerActions: @Composable () -> Unit = {},
+    recommendations: (@Composable () -> Unit)? = null,
 ) {
     // Isolate controller, collected state, and coroutines strictly by (scope, catalogPort)
     // so switching account or generation never shows stale data or runs stale click coroutines.
@@ -119,6 +122,9 @@ fun CatalogShellScreen(
                 }
             },
             modifier = modifier,
+            onTrackClick = onTrackClick,
+            headerActions = headerActions,
+            recommendations = recommendations,
             isHistoryOpen = isHistoryOpen && historyPort != null,
             onOpenHistory = historyPort?.let { { isHistoryOpen = true } },
             onCloseHistory = { isHistoryOpen = false },
@@ -150,6 +156,9 @@ fun CatalogShellContent(
     onOpenHistory: (() -> Unit)? = null,
     onCloseHistory: (() -> Unit)? = null,
     historyContent: (@Composable () -> Unit)? = null,
+    onTrackClick: ((CatalogRowItem) -> Unit)? = null,
+    headerActions: @Composable () -> Unit = {},
+    recommendations: (@Composable () -> Unit)? = null,
 ) {
     val isInHistory = uiState.selectedTab == AppTab.Mine &&
         isHistoryOpen &&
@@ -180,6 +189,7 @@ fun CatalogShellContent(
                     else -> null
                 },
                 onRefresh = if (uiState.selectedTab == AppTab.Mine && !isInHistory) onRefresh else null,
+                actions = headerActions,
             )
         },
         bottomBar = {
@@ -208,7 +218,7 @@ fun CatalogShellContent(
                     .padding(innerPadding),
             ) {
                 when (uiState.selectedTab) {
-                    AppTab.Recommend -> PlaceholderTabPane(
+                    AppTab.Recommend -> if (recommendations != null) recommendations() else PlaceholderTabPane(
                         title = AppTab.Recommend.title,
                         description = "推荐页占位，后续版本接入",
                     )
@@ -225,6 +235,7 @@ fun CatalogShellContent(
                             uiState = uiState,
                             onSelectMineSection = onSelectMineSection,
                             onPlaylistClick = onPlaylistClick,
+                            onTrackClick = onTrackClick,
                             onRefresh = onRefresh,
                             onRetry = onRetry,
                             onOpenHistory = onOpenHistory,
@@ -272,6 +283,7 @@ private fun MineCatalogPane(
     onRefresh: (() -> Unit)?,
     onRetry: () -> Unit,
     onOpenHistory: (() -> Unit)? = null,
+    onTrackClick: ((CatalogRowItem) -> Unit)? = null,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         if (uiState.mineSection != MineSection.PlaylistDetail) {
@@ -315,6 +327,7 @@ private fun MineCatalogPane(
                     onRefresh = onRefresh,
                     onRetry = onRetry,
                     onItemClick = null,
+                    onRowClick = onTrackClick,
                 )
 
                 MineSection.PlaylistDetail -> CatalogListPane(
@@ -323,6 +336,7 @@ private fun MineCatalogPane(
                     onRefresh = onRefresh,
                     onRetry = onRetry,
                     onItemClick = null,
+                    onRowClick = onTrackClick,
                 )
             }
         }
@@ -335,6 +349,7 @@ private fun CatalogHeader(
     subtitle: String?,
     onBack: (() -> Unit)?,
     onRefresh: (() -> Unit)?,
+    actions: @Composable () -> Unit,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -376,6 +391,7 @@ private fun CatalogHeader(
                         Text(text = "刷新")
                     }
                 }
+                actions()
             }
             HorizontalDivider()
         }
@@ -391,6 +407,8 @@ fun CatalogListPane(
     onRetry: () -> Unit,
     onItemClick: ((Long) -> Unit)?,
     modifier: Modifier = Modifier,
+    onRowClick: ((CatalogRowItem) -> Unit)? = null,
+    footer: (@Composable () -> Unit)? = null,
 ) {
     val content: @Composable () -> Unit = {
         when (state) {
@@ -461,12 +479,13 @@ fun CatalogListPane(
                     ) { _, item ->
                         CatalogRow(
                             item = item,
-                            onClick = onItemClick?.let { click -> { click(item.id) } },
+                            onClick = onRowClick?.let { click -> { click(item) } }
+                                ?: onItemClick?.let { click -> { click(item.id) } },
                         )
                         HorizontalDivider()
                     }
                     item(key = "footer:${state.scope.accountKey}:${state.scope.generation}") {
-                        CatalogListFooter(footerState = state.footerState)
+                        if (footer != null) footer() else CatalogListFooter(footerState = state.footerState)
                     }
                 }
             }

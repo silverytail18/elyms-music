@@ -1,6 +1,7 @@
 package my.elyms.music.playback
 
 import android.content.Context
+import android.content.Intent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -41,6 +42,10 @@ interface PlaybackOwner {
     fun onEngineChanged(engine: PlaybackEngine?)
 }
 
+/** 宿主仅维持服务绑定。命令与订阅使用 PlaybackOwner 发布的同进程引擎。 */
+fun playbackServiceIntent(context: Context) =
+    Intent(context, PlaybackService::class.java).setAction(MediaSessionService.SERVICE_INTERFACE)
+
 class PlaybackService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var session: MediaSession
@@ -61,6 +66,8 @@ class PlaybackService : MediaSessionService() {
             history = owner.playbackHistory)
         output.engine = engine
         session = MediaSession.Builder(this, output.controls()).build()
+        // 同进程绑定不创建 MediaController，显式登记会话以便服务接管通知与前台生命周期。
+        addSession(session)
         owner.onEngineChanged(engine)
         scope.launch {
             while (true) {

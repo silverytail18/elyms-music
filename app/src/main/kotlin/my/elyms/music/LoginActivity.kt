@@ -1,15 +1,27 @@
 package my.elyms.music
 
-import android.app.Activity
 import android.os.Bundle
 import android.view.WindowManager
 import android.webkit.WebView
 import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
+import kotlinx.coroutines.delay
 import my.elyms.music.data.account.newLoginPlaceholder
 import my.elyms.music.data.account.prepareLoginWebViewStart
 import my.elyms.music.data.account.teardownLoginWebView
+import my.elyms.music.domain.QrLoginCommand
+import my.elyms.music.domain.QrLoginPort
+import my.elyms.music.domain.QrLoginState
+import my.elyms.music.ui.login.QrLoginScreen
 
-class LoginActivity : Activity() {
+class LoginActivity : ComponentActivity() {
+    private var login: QrLoginPort? = null
     private lateinit var container: FrameLayout
     private lateinit var browser: WebView
 
@@ -32,7 +44,20 @@ class LoginActivity : Activity() {
         prepareLoginWebViewStart(
             isStillActive = { sessionActive && !isFinishing && !isDestroyed }
         ) {
-            // Ready for Execution Point A `LoginClient.loadInitialUrl(...)` once §4 is wired.
+            val port = (application as ElymsApplication).newQrLogin()
+            if (port == null) {
+                Toast.makeText(this, "登录服务尚未接入，可在推荐中浏览公开歌单", Toast.LENGTH_LONG).show()
+                finish()
+            } else {
+                login = port
+                setContent {
+                    MaterialTheme { QrLoginScreen(port, Modifier.safeDrawingPadding()) }
+                    LaunchedEffect(port) {
+                        while (port.snapshot.state != QrLoginState.Committed) delay(500)
+                        finish()
+                    }
+                }
+            }
         }
     }
 
@@ -45,6 +70,10 @@ class LoginActivity : Activity() {
         if (cleanedUp) return
         cleanedUp = true
         sessionActive = false
+        login?.let { port ->
+            port.snapshot.attemptId?.let { port.submit(QrLoginCommand.Cancel(it)) }
+        }
+        login = null
         if (::browser.isInitialized) {
             teardownLoginWebView(browser)
         }
