@@ -61,3 +61,6 @@
 - 2026-12-23 01:21 CST R-T17-FIX2 复验已派发：task_e7003ac1cee9/ctx_091a3e656d77（Codex medium）；W-T18F-FIX2 已派发原作者修测试：task_01e0f76176a5/ctx_5b31f139ed97（agy medium，通过前提含新集成 Actions 全绿）。W-T16 进行中。
 - 2026-12-23 01:23 CST W-T17-FIX2 集成 run 51118325681 回读 failure，但 158 项仅 4 项失败且全部为 HistoryUiControllerTest 既有竞态测试（T18F-FIX2 并行修复中），queue 包全过；归因已补发复验人。
 - 2026-12-23 01:29 CST **R-T17-FIX2 通过**（Codex 复验意见 c020d87，已拣入为 0111887）：双端口冲突与命令前核对满足要求，阻断 1/3 与方案 A 无回归。**T17 全线关闭**（原单→FIX1→FIX2 共三轮）。剩余在飞：W-T16、W-T18F-FIX2。
+- 2026-12-23 01:38 CST **W-T16 完成**（agy worker_done）：提交 fb5cc7e——:ui/lyrics 新包（主题/时间轴/状态/控制器/FakeLyricsPort/LyricsScreen）+ 2 个 JVM 测试 + PlayerScreen 真歌词页入口（外部 onOpenLyrics 优先、屏内替换预览、高刷嵌套防回写处理）。
+- 2026-12-23 01:41 CST **W-T18F-FIX2 完成**（agy worker_done）：提交 74ec52b——仅改 HistoryUiControllerTest.kt，以 ManualIoDispatcher 手动出队重构五项竞态测试、补注册前提断言与仅取消回收场景，根因结论待复验核对。
+- 2026-12-23 01:44 CST 两单已 bundle 拣入（bce93a1、8995f3b）并推送，无冲突；R-T16 已派发：task_57877d05f025/ctx_f4f4f668b39f（Codex high）；R-T18F-FIX2 复验已派发：task_11b49bc1a6f1/ctx_ccc050221802（Codex medium，通过硬前提为新集成 run 的 :ui 测试全绿）。
