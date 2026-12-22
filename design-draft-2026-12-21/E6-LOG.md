@@ -12,3 +12,5 @@
 - 2026-12-22 18:08 CST 分支 impl/e6-lyrics-queue 已从 main tip 23cd219 切出，本日志为首个提交，随后推送 origin。
 - 2026-12-22 18:08 CST 韩国机进程基线（收尾对照）：orca/agy/codex 相关进程约 60（ps 匹配口径），其中 agy/codex 匹配 32；收尾时同口径复核并记录。
 - 2026-12-22 18:10 CST main 合并 run 51028944329 回读完成：**completed success**（verify success、candidate/sign/publish 按 push 口径 skipped，与预期一致），合并核验通过。
+- 2026-12-22 18:12 CST 韩国机主仓已切 impl/e6-lyrics-queue（旧未跟踪设计稿副本已备份至韩国机 /tmp/e6-coord-backup/ 后移除，工作树干净）；Orca run 已建：run_0f5f8f0dd5e6；协调者终端 coordinator-e6（term_a58847c3…，位于韩国机主仓 worktree）。简报在韩国机 /opt/orca-trial/brief-e6-{codex-lyrics,agy-windowfix}.md。
+- 2026-12-22 18:14 CST 第一批 worker 已派发（基线 impl/e6-lyrics-queue@8e64229）：W-T15=task_fa27e161ce0a/ctx_6b1f953ef2e8（Codex gpt-6.3-astra high，T15 歌词契约+实现，工作区 e6-codex-lyrics，终端 term_3a355b4a）；W-I24=task_59e76bf77e0b/ctx_c7401b3b7024（agy gemini-4-neon-medium，第 24 项窗口源异常约定，工作区 e6-agy-windowfix，终端 term_bf671b08）。两单文件范围不相交（:data/:domain 歌词 vs :ui/motion）。
