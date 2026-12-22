@@ -57,6 +57,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.UUID
 import my.elyms.music.domain.PlayerPort
+import my.elyms.music.ui.player.motion.AnimationLevel
+import my.elyms.music.ui.player.motion.PlayerBackgroundLayer
+import my.elyms.music.ui.player.motion.PlayerHighRefreshEffect
+import my.elyms.music.ui.player.motion.RotatingCoverFrame
 
 /**
  * Full-screen player page wired to [PlayerPort].
@@ -69,10 +73,14 @@ fun PlayerScreen(
     lyricsLines: List<String> = emptyList(),
     onBack: (() -> Unit)? = null,
     onOpenLyrics: (() -> Unit)? = null,
+    animationLevel: AnimationLevel = AnimationLevel.LEVEL_0,
+    enableHighRefresh: Boolean = true,
     coverSlot: @Composable (coverKey: String?, modifier: Modifier) -> Unit = { coverKey, slotModifier ->
         CoverSlot(coverKey = coverKey, modifier = slotModifier)
     },
 ) {
+    PlayerHighRefreshEffect(enabled = enableHighRefresh)
+
     val controller = remember(port) {
         PlayerUiController(
             port = port,
@@ -140,6 +148,7 @@ fun PlayerScreen(
         },
         hasExternalLyricsEntry = onOpenLyrics != null,
         onBack = onBack,
+        animationLevel = animationLevel,
         coverSlot = coverSlot,
         modifier = modifier,
     )
@@ -163,18 +172,36 @@ fun PlayerContent(
     modifier: Modifier = Modifier,
     hasExternalLyricsEntry: Boolean = false,
     onBack: (() -> Unit)? = null,
+    animationLevel: AnimationLevel = AnimationLevel.LEVEL_0,
     coverSlot: @Composable (coverKey: String?, modifier: Modifier) -> Unit = { coverKey, slotModifier ->
         CoverSlot(coverKey = coverKey, modifier = slotModifier)
     },
 ) {
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        topBar = {
-            PlayerTopBar(
-                onBack = onBack,
-            )
-        },
-    ) { innerPadding ->
+    val currentCoverKey = when (val body = uiState.contentState) {
+        is PlayerContentState.Content -> body.content.coverKey
+        is PlayerContentState.Loading -> body.content?.coverKey
+        is PlayerContentState.Error -> body.content?.coverKey
+        is PlayerContentState.Empty -> null
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        PlayerBackgroundLayer(
+            level = animationLevel,
+            coverKey = currentCoverKey,
+            isPlaying = uiState.controls.isPlaying,
+            coverSlot = coverSlot,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = Color.Transparent,
+            topBar = {
+                PlayerTopBar(
+                    onBack = onBack,
+                )
+            },
+        ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -205,6 +232,8 @@ fun PlayerContent(
                         TrackHeroSection(
                             track = body.content,
                             isPreview = uiState.progress.isPreview,
+                            isPlaying = uiState.controls.isPlaying,
+                            animationLevel = animationLevel,
                             statusBanner = {
                                 LoadingStatusChip(
                                     kind = body.kind,
@@ -221,6 +250,8 @@ fun PlayerContent(
                         TrackHeroSection(
                             track = body.content,
                             isPreview = false,
+                            isPlaying = false,
+                            animationLevel = animationLevel,
                             statusBanner = null,
                             coverSlot = coverSlot,
                         )
@@ -238,6 +269,8 @@ fun PlayerContent(
                     TrackHeroSection(
                         track = body.content,
                         isPreview = uiState.progress.isPreview,
+                        isPlaying = uiState.controls.isPlaying,
+                        animationLevel = animationLevel,
                         statusBanner = null,
                         coverSlot = coverSlot,
                     )
@@ -281,6 +314,7 @@ fun PlayerContent(
                 onEntryClick = onLyricsEntryClick,
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
         }
     }
 }
@@ -380,7 +414,7 @@ private fun PlayerTopBar(
     onBack: (() -> Unit)?,
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
         tonalElevation = 1.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -412,6 +446,8 @@ private fun PlayerTopBar(
 private fun TrackHeroSection(
     track: PlayerTrackContent,
     isPreview: Boolean,
+    isPlaying: Boolean,
+    animationLevel: AnimationLevel,
     statusBanner: (@Composable () -> Unit)?,
     coverSlot: @Composable (coverKey: String?, modifier: Modifier) -> Unit,
 ) {
@@ -419,12 +455,19 @@ private fun TrackHeroSection(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        coverSlot(
-            track.coverKey,
-            Modifier
+        RotatingCoverFrame(
+            level = animationLevel,
+            isPlaying = isPlaying,
+            trackKey = track.entryId,
+            modifier = Modifier
                 .fillMaxWidth(0.78f)
                 .padding(vertical = 8.dp),
-        )
+        ) {
+            coverSlot(
+                track.coverKey,
+                Modifier.fillMaxWidth(),
+            )
+        }
 
         Spacer(modifier = Modifier.height(16.dp))
 
