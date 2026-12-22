@@ -4,8 +4,12 @@ package my.elyms.music.ui.lyrics
 
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import my.elyms.music.domain.AccountScope
 import my.elyms.music.domain.Availability
 import my.elyms.music.domain.LyricLine
@@ -14,10 +18,12 @@ import my.elyms.music.domain.LyricsError
 import my.elyms.music.domain.LyricsResult
 import my.elyms.music.domain.PlayerError
 import my.elyms.music.domain.PlayerPhase
+import my.elyms.music.domain.PlayerPort
 import my.elyms.music.domain.PlayerSnapshot
 import my.elyms.music.domain.PlayerTrackInfo
 import my.elyms.music.domain.Quality
 import my.elyms.music.domain.Refusal
+import my.elyms.music.domain.RepeatMode
 import my.elyms.music.domain.Snapshot
 import my.elyms.music.domain.TimedLine
 import my.elyms.music.domain.TimedWord
@@ -399,6 +405,7 @@ class LyricsUiControllerTest {
             lyricsPort = lyricsPort,
             coroutineScope = backgroundScope,
             initialScope = scopeGen1,
+            clockMs = { 10_000L },
         )
         controller.start()
         runCurrent()
@@ -626,25 +633,26 @@ class LyricsUiControllerTest {
         assertEquals(0, initialRequest!!.targetLineIndex)
         val tokenAfterLoad = initialRequest.token
 
-        // User starts manual scroll -> pauses auto-follow
+        // User starts manual scroll -> pauses auto-follow and clears pending scroll request
         controller.onUserScrollStarted()
         assertTrue(controller.state.value.scrollFollow.isAutoFollowPaused)
+        assertNull(controller.state.value.scrollFollow.scrollRequest)
 
-        // Active line advances to 1 while user is scrolling -> activeLineIndex updates, scroll token does NOT change!
+        // Active line advances to 1 while user is scrolling -> activeLineIndex updates, no scroll request emitted
         nowMs += 500L
         playerPort.advancePosition(5_200L)
         assertEquals(1, (controller.state.value.body as LyricsBodyState.Available).activeLineIndex)
-        assertEquals(tokenAfterLoad, controller.state.value.scrollFollow.scrollRequest!!.token)
+        assertNull(controller.state.value.scrollFollow.scrollRequest)
 
         // User releases scroll -> enters 3 000 ms cooldown window
         controller.onUserScrollEnded()
         assertTrue(controller.state.value.scrollFollow.isAutoFollowPaused)
         assertEquals(nowMs + 3_000L, controller.state.value.scrollFollow.autoFollowSuspendedUntilMs)
 
-        // Inside cooldown (2 999 ms elapsed) -> checkAutoFollowResume returns false, token unchanged
+        // Inside cooldown (2 999 ms elapsed) -> checkAutoFollowResume returns false, still no scroll request
         nowMs += 2_999L
         assertFalse(controller.checkAutoFollowResume())
-        assertEquals(tokenAfterLoad, controller.state.value.scrollFollow.scrollRequest!!.token)
+        assertNull(controller.state.value.scrollFollow.scrollRequest)
 
         // After 3 000 ms elapsed -> auto-follow resumes and emits fresh scroll request for line 1
         nowMs += 1L
@@ -654,15 +662,17 @@ class LyricsUiControllerTest {
         assertTrue(resumedRequest.token > tokenAfterLoad)
         assertEquals(1, resumedRequest.targetLineIndex)
 
-        // Explicit recenter immediately overrides pause/cooldown
+        // Explicit recenter immediately overrides pause/cooldown and emits a newer scroll request
         controller.onUserScrollStarted()
         controller.onUserScrollEnded()
         assertTrue(controller.state.value.scrollFollow.isAutoFollowPaused)
-        val tokenBeforeRecenter = controller.state.value.scrollFollow.scrollRequest!!.token
+        assertNull(controller.state.value.scrollFollow.scrollRequest)
         assertTrue(controller.recenterToActiveLine())
         assertFalse(controller.state.value.scrollFollow.isAutoFollowPaused)
         assertNull(controller.state.value.scrollFollow.autoFollowSuspendedUntilMs)
-        assertNotEquals(tokenBeforeRecenter, controller.state.value.scrollFollow.scrollRequest!!.token)
+        val recenteredRequest = controller.state.value.scrollFollow.scrollRequest!!
+        assertNotEquals(resumedRequest.token, recenteredRequest.token)
+        assertTrue(recenteredRequest.token > resumedRequest.token)
 
         controller.close()
     }
@@ -715,5 +725,469 @@ class LyricsUiControllerTest {
         assertTrue(controller.state.value.body is LyricsBodyState.Available)
 
         controller.close()
+    }
+
+    @Test
+    fun silentTrackSwitchBeforeFetchDeliveryDiscardsStaleSuccessFailureAndDuplicateEntry() = runTest {
+        val playerPort = SilentSwitchPlayerPort(playingSnapshot(entryId = entryA, trackInfo = trackA))
+        val deferredA = CompletableDeferred<LyricsResult>()
+        val deferredB = CompletableDeferred<LyricsResult>()
+        val deferredBDup = CompletableDeferred<LyricsResult>()
+        val deferredC = CompletableDeferred<LyricsResult>()
+
+        val entryBDup = UUID.fromString("88888888-8888-8888-8888-888888888888")
+        val entryC = UUID.fromString("99999999-9999-9999-9999-999999999999")
+        val trackC = trackB.copy(trackId = 303L, title = "曲目丙")
+
+        var trackBCalls = 0
+        val lyricsPort = FakeLyricsPort(
+            handler = { _, trackId ->
+                when (trackId) {
+                    trackA.trackId -> deferredA.await()
+                    trackB.trackId -> {
+                        trackBCalls += 1
+                        if (trackBCalls == 1) deferredB.await() else deferredBDup.await()
+                    }
+                    trackC.trackId -> deferredC.await()
+                    else -> LyricsResult.NoLyrics
+                }
+            },
+        )
+
+        val controller = LyricsUiController(
+            playerPort = playerPort,
+            lyricsPort = lyricsPort,
+            coroutineScope = backgroundScope,
+            initialScope = scopeGen1,
+            clockMs = { 1_000L },
+        )
+        val observedStates = mutableListOf<LyricsUiState>()
+        val collector = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            controller.state.collect { observedStates += it }
+        }
+
+        controller.start()
+        runCurrent()
+        assertTrue(controller.state.value.body is LyricsBodyState.Loading)
+
+        // 1) Queue silently switches A -> B BEFORE observe delivers B, then A's Available arrives
+        playerPort.silentlySwitchTo(playingSnapshot(entryId = entryB, trackInfo = trackB))
+        deferredA.complete(LyricsResult.Available(threeTrackDoc(scopeGen1, trackA.trackId)))
+        runCurrent()
+
+        assertTrue(
+            "Stale track A lyrics must never appear in any frame",
+            observedStates.none { state ->
+                val avail = state.body as? LyricsBodyState.Available
+                avail != null && (avail.entryId == entryA || avail.trackId == trackA.trackId)
+            },
+        )
+        assertEquals(entryB, controller.state.value.entryId)
+        assertTrue(controller.state.value.body is LyricsBodyState.Loading)
+
+        // 2) While B is still loading, queue silently switches to duplicate entry of B (same trackId, new entryId)
+        playerPort.silentlySwitchTo(playingSnapshot(entryId = entryBDup, trackInfo = trackB))
+        deferredB.complete(
+            LyricsResult.Available(
+                LyricsDocument(
+                    scope = scopeGen1,
+                    trackId = trackB.trackId,
+                    original = Snapshot(listOf(LyricLine(500L, "旧条目乙词", Snapshot(emptyList())))),
+                ),
+            ),
+        )
+        runCurrent()
+
+        assertTrue(
+            "Stale duplicate entryB lyrics must never appear in any frame",
+            observedStates.none { state ->
+                val avail = state.body as? LyricsBodyState.Available
+                avail != null && avail.entryId == entryB
+            },
+        )
+        assertEquals(entryBDup, controller.state.value.entryId)
+        assertTrue(controller.state.value.body is LyricsBodyState.Loading)
+
+        // 3) While entryBDup is loading, queue silently switches to C, then entryBDup delivers a stale Failed error
+        playerPort.silentlySwitchTo(playingSnapshot(entryId = entryC, trackInfo = trackC))
+        deferredBDup.complete(LyricsResult.Failed(LyricsError.NETWORK))
+        runCurrent()
+
+        assertTrue(
+            "Stale error from previous entry must never appear in any frame",
+            observedStates.none { it.body is LyricsBodyState.Failed },
+        )
+        assertEquals(entryC, controller.state.value.entryId)
+        assertTrue(controller.state.value.body is LyricsBodyState.Loading)
+
+        // New track C completes cleanly
+        deferredC.complete(
+            LyricsResult.Available(
+                LyricsDocument(
+                    scope = scopeGen1,
+                    trackId = trackC.trackId,
+                    original = Snapshot(listOf(LyricLine(500L, "曲目丙歌词", Snapshot(emptyList())))),
+                ),
+            ),
+        )
+        runCurrent()
+        val finalBody = controller.state.value.body as LyricsBodyState.Available
+        assertEquals(entryC, finalBody.entryId)
+        assertEquals(trackC.trackId, finalBody.trackId)
+        assertEquals(listOf("曲目丙歌词"), finalBody.lines.map { it.text })
+
+        collector.cancel()
+        controller.close()
+    }
+
+    @Test
+    fun nonCancellableStaleFetchReturningSuccessOrFailureNeverLeaksFrameIncludingDuplicateEntry() = runTest {
+        val playerPort = FakePlayerPort(playingSnapshot(entryId = entryA, trackInfo = trackA))
+        val deferredA = CompletableDeferred<LyricsResult>()
+        val deferredADup = CompletableDeferred<LyricsResult>()
+        val deferredBFail = CompletableDeferred<LyricsResult>()
+        val deferredC = CompletableDeferred<LyricsResult>()
+
+        val entryC = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+        val trackC = trackB.copy(trackId = 707L, title = "曲目终")
+
+        var trackACalls = 0
+        var staleDeliveredCount = 0
+        val lyricsPort = FakeLyricsPort(
+            handler = { _, trackId ->
+                when (trackId) {
+                    trackA.trackId -> {
+                        trackACalls += 1
+                        val targetDeferred = if (trackACalls == 1) deferredA else deferredADup
+                        // Survive Job cancellation so stale result actually reaches onFetchCompleted
+                        withContext(NonCancellable) {
+                            targetDeferred.await().also { staleDeliveredCount += 1 }
+                        }
+                    }
+                    trackB.trackId -> withContext(NonCancellable) {
+                        deferredBFail.await().also { staleDeliveredCount += 1 }
+                    }
+                    trackC.trackId -> deferredC.await()
+                    else -> LyricsResult.NoLyrics
+                }
+            },
+        )
+
+        val controller = LyricsUiController(
+            playerPort = playerPort,
+            lyricsPort = lyricsPort,
+            coroutineScope = backgroundScope,
+            initialScope = scopeGen1,
+            clockMs = { 1_000L },
+        )
+        val observedStates = mutableListOf<LyricsUiState>()
+        val collector = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            controller.state.collect { observedStates += it }
+        }
+
+        controller.start()
+        runCurrent()
+
+        // Switch from entryA to duplicate entryADuplicate (same trackId!), cancelling A's job
+        playerPort.emit(playingSnapshot(entryId = entryADuplicate, trackInfo = trackA))
+        runCurrent()
+
+        // Cancelled entryA fetch still returns Available through NonCancellable
+        deferredA.complete(LyricsResult.Available(threeTrackDoc(scopeGen1, trackA.trackId)))
+        runCurrent()
+
+        assertTrue(
+            "Cancelled entryA Available must never leak into any frame",
+            observedStates.none { (it.body as? LyricsBodyState.Available)?.entryId == entryA },
+        )
+        assertTrue(controller.state.value.body is LyricsBodyState.Loading)
+
+        // Switch to trackB, then cancelled entryADuplicate returns Available
+        playerPort.emit(playingSnapshot(entryId = entryB, trackInfo = trackB))
+        runCurrent()
+        deferredADup.complete(LyricsResult.Available(threeTrackDoc(scopeGen1, trackA.trackId)))
+        runCurrent()
+
+        assertTrue(
+            "Cancelled entryADuplicate Available must never leak into any frame",
+            observedStates.none { (it.body as? LyricsBodyState.Available)?.entryId == entryADuplicate },
+        )
+
+        // Switch to trackC and resolve C cleanly, then cancelled trackB returns Failed
+        playerPort.emit(playingSnapshot(entryId = entryC, trackInfo = trackC))
+        runCurrent()
+        deferredC.complete(
+            LyricsResult.Available(
+                LyricsDocument(
+                    scope = scopeGen1,
+                    trackId = trackC.trackId,
+                    original = Snapshot(listOf(LyricLine(400L, "最终曲目歌词", Snapshot(emptyList())))),
+                ),
+            ),
+        )
+        runCurrent()
+
+        deferredBFail.complete(LyricsResult.Failed(LyricsError.NETWORK))
+        runCurrent()
+
+        assertEquals(3, staleDeliveredCount)
+        assertTrue(
+            "Cancelled trackB Failed must never leak into any frame",
+            observedStates.none { it.body is LyricsBodyState.Failed },
+        )
+        val finalBody = controller.state.value.body as LyricsBodyState.Available
+        assertEquals(entryC, finalBody.entryId)
+        assertEquals(trackC.trackId, finalBody.trackId)
+
+        collector.cancel()
+        controller.close()
+    }
+
+    @Test
+    fun scopeGenerationSwitchAndLogoutShieldFirstFrameWithoutStaleLyrics() = runTest {
+        val playerPort = FakePlayerPort(playingSnapshot(entryId = entryA, trackInfo = trackA))
+        val lyricsPort = FakeLyricsPort().apply {
+            setResult(trackA.trackId, LyricsResult.Available(threeTrackDoc(scopeGen1, trackA.trackId)))
+        }
+        val controllerGen1 = LyricsUiController(
+            playerPort = playerPort,
+            lyricsPort = lyricsPort,
+            coroutineScope = backgroundScope,
+            initialScope = scopeGen1,
+            clockMs = { 1_000L },
+        )
+        controllerGen1.start()
+        runCurrent()
+
+        val gen1State = controllerGen1.state.value
+        assertTrue(gen1State.body is LyricsBodyState.Available)
+        assertNotNull(gen1State.scrollFollow.scrollRequest)
+
+        // First frame of generation switch (gen1 -> gen2) synchronously shields stale gen1 lyrics
+        val shieldedGen2 = resolveScopedLyricsUiState(expectedScope = scopeGen2, state = gen1State)
+        assertEquals(scopeGen2, shieldedGen2.activeScope)
+        assertTrue(shieldedGen2.body is LyricsBodyState.Loading)
+        assertNull(shieldedGen2.scrollFollow.scrollRequest)
+
+        // First frame of logout (gen1 -> null) synchronously shields stale gen1 lyrics to Empty
+        val shieldedLogout = resolveScopedLyricsUiState(expectedScope = null, state = gen1State)
+        assertNull(shieldedLogout.activeScope)
+        val logoutEmpty = shieldedLogout.body as LyricsBodyState.Empty
+        assertEquals(LyricsMessageKey.EMPTY_NO_SCOPE, logoutEmpty.messageKey)
+        assertNull(shieldedLogout.scrollFollow.scrollRequest)
+
+        // Even if activeScope matches but body carries mismatched scope document, shield blocks it
+        val corruptedBodyState = gen1State.copy(activeScope = scopeGen2)
+        val shieldedCorrupted = resolveScopedLyricsUiState(expectedScope = scopeGen2, state = corruptedBodyState)
+        assertTrue(shieldedCorrupted.body is LyricsBodyState.Loading)
+
+        // Fresh key-isolated controller for gen2 and null starts cleanly on first frame before start()
+        val controllerGen2 = LyricsUiController(
+            playerPort = playerPort,
+            lyricsPort = lyricsPort,
+            coroutineScope = backgroundScope,
+            initialScope = scopeGen2,
+            clockMs = { 1_000L },
+        )
+        assertEquals(scopeGen2, controllerGen2.state.value.activeScope)
+        assertTrue(controllerGen2.state.value.body is LyricsBodyState.Loading)
+        assertNull(controllerGen2.state.value.scrollFollow.scrollRequest)
+
+        val controllerLoggedOut = LyricsUiController(
+            playerPort = playerPort,
+            lyricsPort = lyricsPort,
+            coroutineScope = backgroundScope,
+            initialScope = null,
+            clockMs = { 1_000L },
+        )
+        assertNull(controllerLoggedOut.state.value.activeScope)
+        assertEquals(
+            LyricsMessageKey.EMPTY_NO_SCOPE,
+            (controllerLoggedOut.state.value.body as LyricsBodyState.Empty).messageKey,
+        )
+
+        controllerGen1.close()
+        controllerGen2.close()
+        controllerLoggedOut.close()
+    }
+
+    @Test
+    fun staleScrollRequestIsClearedAndRejectedAcrossTrackIntroMissingTrackAndCooldown() = runTest {
+        var nowMs = 1_000L
+        val longLinesA = (0..24).map { idx ->
+            LyricLine(startMs = (idx + 1) * 1_000L, text = "甲曲第${idx}句", words = Snapshot(emptyList()))
+        }
+        val longLinesB = (0..24).map { idx ->
+            LyricLine(startMs = 10_000L + idx * 1_000L, text = "乙曲第${idx}句", words = Snapshot(emptyList()))
+        }
+        val docA = LyricsDocument(
+            scope = scopeGen1,
+            trackId = trackA.trackId,
+            original = Snapshot(longLinesA),
+            translation = Snapshot(emptyList()),
+            romanization = Snapshot(emptyList()),
+        )
+        val docB = LyricsDocument(
+            scope = scopeGen1,
+            trackId = trackB.trackId,
+            original = Snapshot(longLinesB),
+            translation = Snapshot(emptyList()),
+            romanization = Snapshot(emptyList()),
+        )
+
+        val lyricsPort = FakeLyricsPort().apply {
+            setResult(trackA.trackId, LyricsResult.Available(docA))
+            setResult(trackB.trackId, LyricsResult.Available(docB))
+        }
+        // Start track A at line 20 (startMs = 21_000L)
+        val playerPort = FakePlayerPort(playingSnapshot(entryId = entryA, trackInfo = trackA, positionMs = 21_500L))
+        val controller = LyricsUiController(
+            playerPort = playerPort,
+            lyricsPort = lyricsPort,
+            coroutineScope = backgroundScope,
+            initialScope = scopeGen1,
+            clockMs = { nowMs },
+            userScrollHoldMs = 3_000L,
+        )
+        controller.start()
+        runCurrent()
+
+        val staleRequestFromA = controller.state.value.scrollFollow.scrollRequest!!
+        assertEquals(20, staleRequestFromA.targetLineIndex)
+        assertEquals(entryA, staleRequestFromA.entryId)
+
+        // 1) Switch to track B during intro silence (positionMs = 500L < first line 10_000L -> activeLineIndex == -1)
+        playerPort.emit(playingSnapshot(entryId = entryB, trackInfo = trackB, positionMs = 500L))
+        runCurrent()
+        val bodyBIntro = controller.state.value.body as LyricsBodyState.Available
+        assertEquals(entryB, bodyBIntro.entryId)
+        assertEquals(-1, bodyBIntro.activeLineIndex)
+        assertNull(
+            "Old track A scroll request must be cleared during new track B intro",
+            controller.state.value.scrollFollow.scrollRequest,
+        )
+        assertFalse(
+            "Even after list recreation resets lastConsumedToken to 0, stale request must be rejected",
+            shouldConsumeLyricsScrollRequest(
+                request = staleRequestFromA,
+                lastConsumedToken = 0L,
+                body = bodyBIntro,
+                scrollFollow = controller.state.value.scrollFollow,
+            ),
+        )
+
+        // Advance track B into line 1 (11_500L) -> emits fresh valid scroll request for B
+        playerPort.advancePosition(11_500L)
+        val bodyBActive = controller.state.value.body as LyricsBodyState.Available
+        val reqBLine1 = controller.state.value.scrollFollow.scrollRequest!!
+        assertEquals(1, reqBLine1.targetLineIndex)
+        assertEquals(entryB, reqBLine1.entryId)
+        assertEquals(LyricsTrackMode.ORIGINAL, reqBLine1.mode)
+        assertTrue(
+            shouldConsumeLyricsScrollRequest(
+                request = reqBLine1,
+                lastConsumedToken = 0L,
+                body = bodyBActive,
+                scrollFollow = controller.state.value.scrollFollow,
+            ),
+        )
+
+        // 2) Round-trip through missing translation track while auto-follow is active
+        controller.selectTrackMode(LyricsTrackMode.TRANSLATION)
+        val missingTransBody = controller.state.value.body as LyricsBodyState.Available
+        assertTrue(missingTransBody.isSelectedTrackMissing)
+        assertNull(controller.state.value.scrollFollow.scrollRequest)
+        assertFalse(
+            shouldConsumeLyricsScrollRequest(
+                request = reqBLine1,
+                lastConsumedToken = 0L,
+                body = missingTransBody,
+                scrollFollow = controller.state.value.scrollFollow,
+            ),
+        )
+
+        controller.selectTrackMode(LyricsTrackMode.ORIGINAL)
+        val backOrigBody = controller.state.value.body as LyricsBodyState.Available
+        val freshOrigReq = controller.state.value.scrollFollow.scrollRequest!!
+        assertEquals(1, freshOrigReq.targetLineIndex)
+        assertTrue(freshOrigReq.token > reqBLine1.token)
+        assertTrue(
+            shouldConsumeLyricsScrollRequest(
+                request = freshOrigReq,
+                lastConsumedToken = reqBLine1.token,
+                body = backOrigBody,
+                scrollFollow = controller.state.value.scrollFollow,
+            ),
+        )
+
+        // 3) User scrolls and enters 3 000 ms cooldown, then round-trips missing track -> must NOT replay scroll
+        controller.onUserScrollStarted()
+        assertNull(controller.state.value.scrollFollow.scrollRequest)
+        controller.onUserScrollEnded()
+        assertTrue(controller.state.value.scrollFollow.isAutoFollowPaused)
+
+        nowMs += 1_000L
+        controller.selectTrackMode(LyricsTrackMode.TRANSLATION)
+        assertNull(controller.state.value.scrollFollow.scrollRequest)
+        controller.selectTrackMode(LyricsTrackMode.ORIGINAL)
+        val cooldownOrigBody = controller.state.value.body as LyricsBodyState.Available
+        assertTrue(controller.state.value.scrollFollow.isAutoFollowPaused)
+        assertNull(
+            "Returning from missing track during scroll cooldown must not emit a scroll request",
+            controller.state.value.scrollFollow.scrollRequest,
+        )
+        assertFalse(
+            "Paused cooldown state must reject any stale scroll request even with token reset",
+            shouldConsumeLyricsScrollRequest(
+                request = freshOrigReq,
+                lastConsumedToken = 0L,
+                body = cooldownOrigBody,
+                scrollFollow = controller.state.value.scrollFollow,
+            ),
+        )
+
+        // After cooldown elapses, auto-follow resumes and emits a consumable request
+        nowMs += 2_000L
+        assertTrue(controller.checkAutoFollowResume())
+        val resumedBody = controller.state.value.body as LyricsBodyState.Available
+        val resumedReq = controller.state.value.scrollFollow.scrollRequest!!
+        assertEquals(1, resumedReq.targetLineIndex)
+        assertTrue(
+            shouldConsumeLyricsScrollRequest(
+                request = resumedReq,
+                lastConsumedToken = freshOrigReq.token,
+                body = resumedBody,
+                scrollFollow = controller.state.value.scrollFollow,
+            ),
+        )
+
+        controller.close()
+    }
+
+    private class SilentSwitchPlayerPort(
+        initialSnapshot: PlayerSnapshot,
+    ) : PlayerPort {
+        private var currentSnapshot: PlayerSnapshot = initialSnapshot
+        private val listeners = mutableListOf<(PlayerSnapshot) -> Unit>()
+
+        fun silentlySwitchTo(snapshot: PlayerSnapshot) {
+            currentSnapshot = snapshot
+        }
+
+        override fun snapshot(): PlayerSnapshot = currentSnapshot
+
+        override fun observe(listener: (PlayerSnapshot) -> Unit): AutoCloseable {
+            listeners += listener
+            listener(currentSnapshot)
+            return AutoCloseable { listeners.remove(listener) }
+        }
+
+        override fun play() = Unit
+        override fun pause() = Unit
+        override fun next() = Unit
+        override fun previous() = Unit
+        override fun seekTo(positionMs: Long) = Unit
+        override fun setRepeatMode(mode: RepeatMode) = Unit
+        override fun setShuffle(enabled: Boolean) = Unit
     }
 }

@@ -112,7 +112,7 @@ fun computeEffectiveTrackPositionMs(
     if (!anchor.canExtrapolate) {
         return anchor.anchorTrackPositionMs
     }
-    val boundedCap = maxExtrapolationMs.coerceAtLeast(0L)
+    val boundedCap = maxExtrapolationMs.coerceIn(0L, MAX_LYRICS_EXTRAPOLATION_MS)
     val deltaMs = (nowMonotonicMs - anchor.capturedAtMonotonicMs).coerceIn(0L, boundedCap)
     val extrapolated = anchor.anchorTrackPositionMs + deltaMs
     val upperBound = anchor.maxTrackPositionMs

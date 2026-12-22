@@ -35,6 +35,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -117,79 +118,100 @@ fun LyricsScreen(
         policy = degradationPolicy,
     )
 
-    val coroutineScope = rememberCoroutineScope()
-    val controller = remember(playerPort, lyricsPort, coroutineScope) {
-        LyricsUiController(
-            playerPort = playerPort,
-            lyricsPort = lyricsPort,
-            coroutineScope = coroutineScope,
-            initialScope = accountScope,
-            clockMs = clockMs,
-        )
-    }
+    // Isolate controller, state collection, and effects strictly by (accountScope, playerPort,
+    // lyricsPort) and shield the first frame synchronously so switching account generation or
+    // logging out (null scope) can never render stale lyrics from a previous account.
+    key(accountScope, playerPort, lyricsPort) {
+        val coroutineScope = rememberCoroutineScope()
+        val controller = remember(playerPort, lyricsPort, accountScope, coroutineScope) {
+            LyricsUiController(
+                playerPort = playerPort,
+                lyricsPort = lyricsPort,
+                coroutineScope = coroutineScope,
+                initialScope = accountScope,
+                clockMs = clockMs,
+            )
+        }
 
-    DisposableEffect(controller) {
-        controller.start()
-        onDispose { controller.stop() }
-    }
+        DisposableEffect(controller) {
+            controller.start()
+            onDispose { controller.stop() }
+        }
 
-    LaunchedEffect(controller, accountScope) {
-        controller.onScopeChanged(accountScope)
-    }
+        val rawState by controller.state.collectAsState()
+        val uiState = resolveScopedLyricsUiState(expectedScope = accountScope, state = rawState)
 
-    val uiState by controller.state.collectAsState()
-
-    // Drive <=200 ms frame-level extrapolation strictly while playing; freezes immediately on
-    // pause, buffering, error, or pending seek re-anchor.
-    val effectiveTrackPositionMs = remember { mutableLongStateOf(uiState.anchor.anchorTrackPositionMs) }
-    LaunchedEffect(controller, uiState.anchor) {
-        val currentAnchor = uiState.anchor
-        effectiveTrackPositionMs.longValue = computeEffectiveTrackPositionMs(
-            anchor = currentAnchor,
-            nowMonotonicMs = clockMs(),
-            maxExtrapolationMs = controller.maxExtrapolationMs,
-        )
-        if (!currentAnchor.canExtrapolate) return@LaunchedEffect
-        while (true) {
-            withFrameNanos {
-                val nowMs = clockMs()
-                effectiveTrackPositionMs.longValue = computeEffectiveTrackPositionMs(
-                    anchor = currentAnchor,
-                    nowMonotonicMs = nowMs,
-                    maxExtrapolationMs = controller.maxExtrapolationMs,
-                )
-                controller.syncActiveLineAt(nowMs)
+        // Drive <=200 ms frame-level extrapolation strictly while playing; freezes immediately on
+        // pause, buffering, error, or pending seek re-anchor, and stops once the anchor's cap is
+        // reached until a fresh PlayerPort snapshot arrives.
+        val effectiveTrackPositionMs = remember { mutableLongStateOf(uiState.anchor.anchorTrackPositionMs) }
+        LaunchedEffect(controller, uiState.anchor) {
+            val currentAnchor = uiState.anchor
+            val effectiveCapMs = controller.maxExtrapolationMs.coerceIn(0L, MAX_LYRICS_EXTRAPOLATION_MS)
+            val initialNowMs = clockMs()
+            val initialPosMs = computeEffectiveTrackPositionMs(
+                anchor = currentAnchor,
+                nowMonotonicMs = initialNowMs,
+                maxExtrapolationMs = effectiveCapMs,
+            )
+            effectiveTrackPositionMs.longValue = initialPosMs
+            if (!currentAnchor.canExtrapolate || effectiveCapMs <= 0L) return@LaunchedEffect
+            if (
+                initialNowMs - currentAnchor.capturedAtMonotonicMs >= effectiveCapMs ||
+                (currentAnchor.maxTrackPositionMs != null && initialPosMs >= currentAnchor.maxTrackPositionMs)
+            ) {
+                return@LaunchedEffect
+            }
+            while (true) {
+                var reachedCap = false
+                withFrameNanos {
+                    val nowMs = clockMs()
+                    val posMs = computeEffectiveTrackPositionMs(
+                        anchor = currentAnchor,
+                        nowMonotonicMs = nowMs,
+                        maxExtrapolationMs = effectiveCapMs,
+                    )
+                    effectiveTrackPositionMs.longValue = posMs
+                    controller.syncActiveLineAt(nowMs)
+                    val elapsedMs = nowMs - currentAnchor.capturedAtMonotonicMs
+                    val hitMaxTrack = currentAnchor.maxTrackPositionMs != null &&
+                        posMs >= currentAnchor.maxTrackPositionMs
+                    if (elapsedMs >= effectiveCapMs || hitMaxTrack) {
+                        reachedCap = true
+                    }
+                }
+                if (reachedCap) break
             }
         }
-    }
 
-    // Drive the 3-second post-manual-scroll cooldown resume strictly against controller's clock.
-    val holdUntilMs = uiState.scrollFollow.autoFollowSuspendedUntilMs
-    LaunchedEffect(controller, holdUntilMs) {
-        if (holdUntilMs != null) {
-            val remainingMs = (holdUntilMs - clockMs()).coerceAtLeast(0L)
-            if (remainingMs > 0L) {
-                delay(remainingMs)
+        // Drive the 3-second post-manual-scroll cooldown resume strictly against controller's clock.
+        val holdUntilMs = uiState.scrollFollow.autoFollowSuspendedUntilMs
+        LaunchedEffect(controller, holdUntilMs) {
+            if (holdUntilMs != null) {
+                val remainingMs = (holdUntilMs - clockMs()).coerceAtLeast(0L)
+                if (remainingMs > 0L) {
+                    delay(remainingMs)
+                }
+                controller.checkAutoFollowResume()
             }
-            controller.checkAutoFollowResume()
         }
-    }
 
-    LyricsContent(
-        uiState = uiState,
-        trackPositionProvider = { effectiveTrackPositionMs.longValue },
-        onSelectTrackMode = { mode -> controller.selectTrackMode(mode) },
-        onLineClick = { index -> controller.seekToLine(index) },
-        onRetryLyrics = { controller.retryLyrics() },
-        onTogglePlayPause = { controller.togglePlayPause() },
-        onUserScrollStarted = { controller.onUserScrollStarted() },
-        onUserScrollEnded = { controller.onUserScrollEnded() },
-        onRecenter = { controller.recenterToActiveLine() },
-        onBack = onBack,
-        animationLevel = effectiveAnimationLevel,
-        coverSlot = coverSlot,
-        modifier = modifier,
-    )
+        LyricsContent(
+            uiState = uiState,
+            trackPositionProvider = { effectiveTrackPositionMs.longValue },
+            onSelectTrackMode = { mode -> controller.selectTrackMode(mode) },
+            onLineClick = { index -> controller.seekToLine(index) },
+            onRetryLyrics = { controller.retryLyrics() },
+            onTogglePlayPause = { controller.togglePlayPause() },
+            onUserScrollStarted = { controller.onUserScrollStarted() },
+            onUserScrollEnded = { controller.onUserScrollEnded() },
+            onRecenter = { controller.recenterToActiveLine() },
+            onBack = onBack,
+            animationLevel = effectiveAnimationLevel,
+            coverSlot = coverSlot,
+            modifier = modifier,
+        )
+    }
 }
 
 /**
@@ -498,17 +520,34 @@ private fun LyricsLinesPane(
         }
     }
 
-    // Consume each monotonic scrollRequest.token at most once once viewport size is measured.
-    // Never key directly on activeLineIndex alone so manual-scroll pause/cooldown cannot be bypassed.
+    // Consume each monotonic scrollRequest.token at most once once viewport size is measured,
+    // verifying target track/entry/mode, active line, and manual-scroll pause state so stale
+    // requests can never replay during intro silence, track-mode switches, or scroll cooldown.
     val scrollRequest = scrollFollow.scrollRequest
     val isViewportMeasured = viewportHeightPx > 0
     var lastConsumedScrollToken by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(scrollRequest?.token, isViewportMeasured) {
-        val request = scrollRequest ?: return@LaunchedEffect
+    LaunchedEffect(
+        scrollRequest?.token,
+        isViewportMeasured,
+        body.entryId,
+        body.trackId,
+        body.selectedMode,
+        body.activeLineIndex,
+        scrollFollow.isAutoFollowPaused,
+    ) {
         if (!isViewportMeasured) return@LaunchedEffect
-        if (request.token <= lastConsumedScrollToken) return@LaunchedEffect
+        if (
+            !shouldConsumeLyricsScrollRequest(
+                request = scrollRequest,
+                lastConsumedToken = lastConsumedScrollToken,
+                body = body,
+                scrollFollow = scrollFollow,
+            )
+        ) {
+            return@LaunchedEffect
+        }
+        val request = scrollRequest ?: return@LaunchedEffect
         val targetIndex = request.targetLineIndex
-        if (targetIndex !in body.lines.indices) return@LaunchedEffect
 
         lastConsumedScrollToken = request.token
         val measuredItemHeight = listState.layoutInfo.visibleItemsInfo

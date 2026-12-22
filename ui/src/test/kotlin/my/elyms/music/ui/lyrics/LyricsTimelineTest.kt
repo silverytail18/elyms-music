@@ -135,8 +135,24 @@ class LyricsTimelineTest {
         assertEquals(10_000L, computeEffectiveTrackPositionMs(anchorPlaying, 1_000L))
         assertEquals(10_080L, computeEffectiveTrackPositionMs(anchorPlaying, 1_080L))
         assertEquals(10_200L, computeEffectiveTrackPositionMs(anchorPlaying, 1_200L))
-        // Capped strictly at +200ms even if snapshot is delayed
+        // Capped strictly at +200ms even if snapshot is delayed or custom cap exceeds 200ms
         assertEquals(10_200L, computeEffectiveTrackPositionMs(anchorPlaying, 2_500L))
+        assertEquals(
+            10_200L,
+            computeEffectiveTrackPositionMs(
+                anchor = anchorPlaying,
+                nowMonotonicMs = 2_500L,
+                maxExtrapolationMs = 1_000L,
+            ),
+        )
+        assertEquals(
+            10_000L,
+            computeEffectiveTrackPositionMs(
+                anchor = anchorPlaying,
+                nowMonotonicMs = 1_100L,
+                maxExtrapolationMs = -50L,
+            ),
+        )
         // Monotonic clock skew earlier than capture never moves backwards
         assertEquals(10_000L, computeEffectiveTrackPositionMs(anchorPlaying, 950L))
 

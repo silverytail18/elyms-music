@@ -181,7 +181,34 @@ data class LyricsDisplayLine(
 data class LyricsScrollRequest(
     val token: Long,
     val targetLineIndex: Int,
+    val entryId: UUID? = null,
+    val trackId: Long? = null,
+    val mode: LyricsTrackMode? = null,
 )
+
+/**
+ * Evaluates whether [request] is still valid and eligible to be consumed by the lyrics list.
+ * Guards against replaying stale scroll tokens across track/entry changes, track-mode switches,
+ * intro silence (`activeLineIndex < 0`), missing tracks, and manual-scroll pause/cooldown.
+ */
+fun shouldConsumeLyricsScrollRequest(
+    request: LyricsScrollRequest?,
+    lastConsumedToken: Long,
+    body: LyricsBodyState.Available,
+    scrollFollow: LyricsScrollFollowUiState,
+): Boolean {
+    if (request == null) return false
+    if (request.token <= lastConsumedToken) return false
+    if (scrollFollow.isAutoFollowPaused) return false
+    if (body.isSelectedTrackMissing) return false
+    if (body.activeLineIndex < 0) return false
+    if (request.entryId != null && request.entryId != body.entryId) return false
+    if (request.trackId != null && request.trackId != body.trackId) return false
+    if (request.mode != null && request.mode != body.selectedMode) return false
+    if (request.targetLineIndex != body.activeLineIndex) return false
+    if (request.targetLineIndex !in body.lines.indices) return false
+    return true
+}
 
 /**
  * User-scroll-first auto-follow policy state.
@@ -252,6 +279,59 @@ data class LyricsUiState(
     val lastSeekFeedbackToken: Long = 0L,
 ) {
     val isPlaying: Boolean get() = transport.isPlaying
+}
+
+/**
+ * Synchronously shields the rendered [LyricsUiState] on the first frame of an [AccountScope]
+ * generation switch or logout (`expectedScope == null`) so stale lyrics, errors, or scroll
+ * requests from a previous account generation are never presented.
+ */
+fun resolveScopedLyricsUiState(
+    expectedScope: AccountScope?,
+    state: LyricsUiState,
+): LyricsUiState {
+    if (expectedScope == null) {
+        if (
+            state.activeScope == null &&
+            state.body is LyricsBodyState.Empty &&
+            state.scrollFollow.scrollRequest == null
+        ) {
+            return state
+        }
+        val emptyKey = if (state.entryId == null) {
+            LyricsMessageKey.EMPTY_NO_TRACK
+        } else {
+            LyricsMessageKey.EMPTY_NO_SCOPE
+        }
+        return state.copy(
+            activeScope = null,
+            body = LyricsBodyState.Empty(messageKey = emptyKey),
+            scrollFollow = LyricsScrollFollowUiState(),
+            lastSeekFeedbackLineIndex = null,
+            lastSeekFeedbackToken = 0L,
+        )
+    }
+
+    val bodyScopeMatches = when (val body = state.body) {
+        is LyricsBodyState.Available -> body.scope == expectedScope
+        else -> true
+    }
+    if (state.activeScope == expectedScope && bodyScopeMatches) {
+        return state
+    }
+
+    val shieldedBody = if (state.entryId == null) {
+        LyricsBodyState.Empty(messageKey = LyricsMessageKey.EMPTY_NO_TRACK)
+    } else {
+        LyricsBodyState.Loading()
+    }
+    return state.copy(
+        activeScope = expectedScope,
+        body = shieldedBody,
+        scrollFollow = LyricsScrollFollowUiState(),
+        lastSeekFeedbackLineIndex = null,
+        lastSeekFeedbackToken = 0L,
+    )
 }
 
 /**

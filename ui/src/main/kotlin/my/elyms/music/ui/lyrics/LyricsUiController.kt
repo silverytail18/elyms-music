@@ -95,6 +95,11 @@ class LyricsUiController(
     private var lastSeekFeedbackLineIndex: Int? = null
     private var lastSeekFeedbackToken: Long = 0L
 
+    private var cachedLinesDocument: LyricsDocument? = null
+    private var cachedLinesMode: LyricsTrackMode? = null
+    private var cachedDisplayLines: List<LyricsDisplayLine> = emptyList()
+    private var cachedLineStartTimesMs: List<Long> = emptyList()
+
     private val _state = MutableStateFlow(buildUiState())
     val state: StateFlow<LyricsUiState> = _state.asStateFlow()
 
@@ -149,6 +154,7 @@ class LyricsUiController(
     fun selectTrackMode(mode: LyricsTrackMode) {
         if (selectedMode == mode) return
         selectedMode = mode
+        latestScrollRequest = null
         val nextActive = resolveCurrentActiveLineIndex()
         lastObservedActiveLineIndex = nextActive
         if (nextActive >= 0 && canAutoFollowNow()) {
@@ -184,7 +190,7 @@ class LyricsUiController(
         }
 
         val available = fetchOutcome as? FetchOutcome.Available ?: return false
-        val lines = extractDisplayLines(available.document, selectedMode)
+        val lines = displayLinesFor(available.document, selectedMode)
         if (lineIndex !in lines.indices) return false
 
         val line = lines[lineIndex]
@@ -284,6 +290,7 @@ class LyricsUiController(
         if (isUserScrolling) return
         isUserScrolling = true
         autoFollowSuspendedUntilMs = null
+        latestScrollRequest = null
         publishState()
     }
 
@@ -463,6 +470,7 @@ class LyricsUiController(
         currentTarget = target
         fetchOutcome = FetchOutcome.Loading(target)
         lastObservedActiveLineIndex = -1
+        latestScrollRequest = null
         publishState()
 
         activeFetchJob = coroutineScope.launch {
@@ -484,6 +492,18 @@ class LyricsUiController(
     ) {
         if (!isCurrentRequest(target, seq)) return
 
+        // Re-verify live PlayerPort snapshot before publishing so a track/entry switch that
+        // already occurred in the queue before its observe callback arrived can never leak old
+        // lyrics or old errors into visible state.
+        val liveSnapshot = playerPort.snapshot()
+        if (
+            liveSnapshot.entryId != target.entryId ||
+            liveSnapshot.trackInfo?.trackId != target.trackId
+        ) {
+            onPlayerSnapshot(liveSnapshot, forceReconcileTarget = true)
+            return
+        }
+
         when (result) {
             is LyricsResult.Available -> {
                 val doc = result.document
@@ -497,17 +517,21 @@ class LyricsUiController(
                 lastObservedActiveLineIndex = activeIndex
                 if (activeIndex >= 0 && canAutoFollowNow(nowMs)) {
                     emitScrollRequest(activeIndex)
+                } else {
+                    latestScrollRequest = null
                 }
             }
 
             LyricsResult.NoLyrics -> {
                 fetchOutcome = FetchOutcome.NoLyrics(target = target)
                 lastObservedActiveLineIndex = -1
+                latestScrollRequest = null
             }
 
             LyricsResult.Instrumental -> {
                 fetchOutcome = FetchOutcome.Instrumental(target = target)
                 lastObservedActiveLineIndex = -1
+                latestScrollRequest = null
             }
 
             is LyricsResult.Failed -> {
@@ -517,6 +541,7 @@ class LyricsUiController(
                 }
                 fetchOutcome = FetchOutcome.Failed(target = target, error = result.error)
                 lastObservedActiveLineIndex = -1
+                latestScrollRequest = null
             }
         }
         publishState()
@@ -540,6 +565,7 @@ class LyricsUiController(
         isUserScrolling = false
         autoFollowSuspendedUntilMs = null
         lastObservedActiveLineIndex = -1
+        latestScrollRequest = null
         lastSeekFeedbackLineIndex = null
     }
 
@@ -551,16 +577,34 @@ class LyricsUiController(
 
     private fun emitScrollRequest(targetLineIndex: Int) {
         if (targetLineIndex < 0) return
+        val available = fetchOutcome as? FetchOutcome.Available ?: return
         scrollRequestSeq += 1L
         latestScrollRequest = LyricsScrollRequest(
             token = scrollRequestSeq,
             targetLineIndex = targetLineIndex,
+            entryId = available.target.entryId,
+            trackId = available.document.trackId,
+            mode = selectedMode,
         )
+    }
+
+    private fun displayLinesFor(
+        document: LyricsDocument,
+        mode: LyricsTrackMode,
+    ): List<LyricsDisplayLine> {
+        if (cachedLinesDocument !== document || cachedLinesMode != mode) {
+            val extracted = extractDisplayLines(document, mode)
+            cachedLinesDocument = document
+            cachedLinesMode = mode
+            cachedDisplayLines = extracted
+            cachedLineStartTimesMs = extracted.map { it.startMs }
+        }
+        return cachedDisplayLines
     }
 
     private fun resolveCurrentActiveLineIndex(nowMs: Long = clockMs()): Int {
         val available = fetchOutcome as? FetchOutcome.Available ?: return -1
-        val lines = extractDisplayLines(available.document, selectedMode)
+        val lines = displayLinesFor(available.document, selectedMode)
         if (lines.isEmpty()) return -1
         val effectivePosMs = computeEffectiveTrackPositionMs(
             anchor = anchor,
@@ -568,7 +612,7 @@ class LyricsUiController(
             maxExtrapolationMs = maxExtrapolationMs,
         )
         return findActiveLineIndex(
-            lineStartTimesMs = lines.map { it.startMs },
+            lineStartTimesMs = cachedLineStartTimesMs,
             trackPositionMs = effectivePosMs,
         )
     }
@@ -648,7 +692,7 @@ class LyricsUiController(
             is FetchOutcome.Available -> {
                 val doc = outcome.document
                 val availability = extractTrackAvailability(doc)
-                val lines = extractDisplayLines(doc, selectedMode)
+                val lines = displayLinesFor(doc, selectedMode)
                 if (lines.isEmpty()) {
                     LyricsBodyState.Available(
                         scope = doc.scope,

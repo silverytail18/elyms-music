@@ -143,7 +143,14 @@ fun PlayerScreen(
         }
         else -> null
     }
-    val hasLyricsScreenEntry = onOpenLyrics != null || lyricsPort != null
+    val lyricsEntryClick: (() -> Unit)? = when {
+        onOpenLyrics != null -> onOpenLyrics
+        lyricsPort != null -> {
+            { activeOverlay = PlayerInScreenOverlay.Lyrics }
+        }
+        else -> null
+    }
+    val hasLyricsScreenEntry = lyricsEntryClick != null
 
     Box(modifier = modifier.fillMaxSize()) {
         when {
@@ -201,13 +208,7 @@ fun PlayerScreen(
                     },
                     onCycleRepeatMode = { controller.cycleRepeatMode() },
                     onToggleShuffle = { controller.toggleShuffle() },
-                    onLyricsEntryClick = {
-                        when {
-                            onOpenLyrics != null -> onOpenLyrics()
-                            lyricsPort != null -> activeOverlay = PlayerInScreenOverlay.Lyrics
-                            else -> controller.toggleLyricsPreview()
-                        }
-                    },
+                    onLyricsEntryClick = lyricsEntryClick,
                     onQueueEntryClick = queueEntryClick,
                     hasExternalLyricsEntry = hasLyricsScreenEntry,
                     onBack = onBack,
@@ -234,10 +235,10 @@ fun PlayerContent(
     onSeekFinish: (UUID?) -> Unit,
     onCycleRepeatMode: () -> Unit,
     onToggleShuffle: () -> Unit,
-    onLyricsEntryClick: () -> Unit,
+    onLyricsEntryClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onQueueEntryClick: (() -> Unit)? = null,
-    hasExternalLyricsEntry: Boolean = false,
+    hasExternalLyricsEntry: Boolean = onLyricsEntryClick != null,
     onBack: (() -> Unit)? = null,
     animationLevel: AnimationLevel = AnimationLevel.LEVEL_0,
     coverSlot: @Composable (coverKey: String?, modifier: Modifier) -> Unit = { coverKey, slotModifier ->
@@ -375,22 +376,21 @@ fun PlayerContent(
 
             Spacer(modifier = Modifier.height(20.dp))
 
+            val canOpenLyrics = hasExternalLyricsEntry && onLyricsEntryClick != null
             if (onQueueEntryClick != null) {
                 PlayerSecondaryEntriesRow(
-                    hasExternalLyricsEntry = hasExternalLyricsEntry,
+                    canOpenLyrics = canOpenLyrics,
                     onLyricsEntryClick = onLyricsEntryClick,
                     onQueueEntryClick = onQueueEntryClick,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+            } else {
+                PlayerLyricsEntryCard(
+                    canOpenLyrics = canOpenLyrics,
+                    onEntryClick = onLyricsEntryClick,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-
-            PlayerLyricsPreviewSection(
-                lyrics = uiState.lyrics,
-                hasExternalEntry = hasExternalLyricsEntry,
-                onEntryClick = onLyricsEntryClick,
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
         }
     }
@@ -933,8 +933,8 @@ private fun PlayerModeSection(
 
 @Composable
 private fun PlayerSecondaryEntriesRow(
-    hasExternalLyricsEntry: Boolean,
-    onLyricsEntryClick: () -> Unit,
+    canOpenLyrics: Boolean,
+    onLyricsEntryClick: (() -> Unit)?,
     onQueueEntryClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -944,10 +944,11 @@ private fun PlayerSecondaryEntriesRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         OutlinedButton(
-            onClick = onLyricsEntryClick,
+            onClick = { onLyricsEntryClick?.invoke() },
+            enabled = canOpenLyrics && onLyricsEntryClick != null,
             modifier = Modifier.weight(1f),
         ) {
-            Text(text = if (hasExternalLyricsEntry) "歌词" else "歌词预览")
+            Text(text = if (canOpenLyrics) "歌词" else "歌词不可用")
         }
         FilledTonalButton(
             onClick = onQueueEntryClick,
@@ -959,76 +960,45 @@ private fun PlayerSecondaryEntriesRow(
 }
 
 @Composable
-private fun PlayerLyricsPreviewSection(
-    lyrics: PlayerLyricsPreviewUiState,
-    hasExternalEntry: Boolean,
-    onEntryClick: () -> Unit,
+private fun PlayerLyricsEntryCard(
+    canOpenLyrics: Boolean,
+    onEntryClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val clickable = canOpenLyrics && onEntryClick != null
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onEntryClick)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = lyrics.entryLabel,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text(
-                    text = when {
-                        hasExternalEntry -> "查看歌词"
-                        lyrics.hasLyrics && lyrics.isExpanded -> "收起预览"
-                        lyrics.hasLyrics -> "展开预览"
-                        else -> "无歌词"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-
-            HorizontalDivider()
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (lyrics.hasLyrics) {
-                    val visibleLines = if (lyrics.isExpanded) {
-                        lyrics.lines
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (canOpenLyrics && onEntryClick != null) {
+                        Modifier.clickable(onClick = onEntryClick)
                     } else {
-                        lyrics.lines.take(3)
-                    }
-                    visibleLines.forEach { line ->
-                        Text(
-                            text = line,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                        Modifier
+                    },
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "歌词",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = if (clickable) "查看歌词" else "暂不可用",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (clickable) {
+                    MaterialTheme.colorScheme.primary
                 } else {
-                    Text(
-                        text = lyrics.emptyLabel,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
         }
     }
 }
