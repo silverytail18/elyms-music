@@ -35,3 +35,6 @@
 - 2026-12-22 20:52 CST **R-T17B 通过**（agy 复核意见 bdc5298，已拣入为 af39a25）：阻断项 0，QueuePort 契约可冻结。
 - 2026-12-22 20:55 CST W-T17 已派发：task_cd15673267b8/ctx_815b765755b8（agy gemini-4-neon-medium，队列 UI）。W-T18F 进行中；R-T15 仍在复核（耗时显著长于其他复核，worker 存活、持续监控中）。
 - 2026-12-22 21:17 CST 协调者运行时重启一次：known_hosts 丢失已用 accept-new 恢复；重启时在飞的审批命令已核对生效（R-T17B 提交审批通过），无重复执行。
+- 2026-12-22 21:47 CST **撤销路径裁决**：W-T17 worker 经 Orca ask 请示——已冻结 QueuePort 无恢复路径（仅 observe/snapshot/jumpTo/move/remove）。协调者裁决采用方案 A「延迟提交式撤销」（不扩契约）：撤销窗口内不调 remove、撤销零副作用、超时/离页/下一次编辑才提交；挂起项 jumpTo 先取消挂起；挂起当前项提交前播放不受影响；进程死亡未提交视为未删除；窗口时钟可注入以便单测。裁决全文经 orchestration reply 发回（msg_2b2d1cd72109）。
+- 2026-12-22 22:08 CST **W-T17 完成**（agy worker_done）：提交 6b3b77c——:ui/queue 新包（状态/控制器/QueueScreen 819 行/FakeQueuePort）、延迟提交撤销按裁决实现、播放页队列入口接线、状态层测试 2 文件。
+- 2026-12-22 22:12 CST W-T17 已 bundle 拣入为 cce551f 并推送（集成 run 待回读）；R-T17 已派发：task_f88e6e349682/ctx_2e499220fea6（Codex gpt-6.3-astra medium，简报含撤销裁决背景）。
