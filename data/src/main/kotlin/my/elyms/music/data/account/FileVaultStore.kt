@@ -25,8 +25,15 @@ internal class VaultCorruptedException : IOException("Vault image corrupted")
 internal class FileVaultStore(
     directory: File,
     private val beforePublish: () -> Unit = {},
-    private val beforeRead: () -> Unit = {}
+    private val beforeRead: () -> Unit = {},
+    private val beforeFloorPublish: () -> Unit = {}
 ) : VaultStore {
+    private sealed interface FloorRead {
+        data object Missing : FloorRead
+        data class Valid(val generation: Long) : FloorRead
+        data object Corrupted : FloorRead
+        data object Unreadable : FloorRead
+    }
     private val folder = directory.toPath().toAbsolutePath()
     private val target = folder.resolve("vault.bin")
     private val temp = folder.resolve("vault.tmp")
@@ -47,20 +54,24 @@ internal class FileVaultStore(
         writeFloorBestEffort(next.counter)
     }
 
-    /** 读取已持久化的代次高水位（不含任何账号键或凭据），缺失或损坏时返回 0。 */
+    /**
+     * 读取已持久化的代次高水位（不含任何账号键或凭据）。
+     * 缺失或确认损坏时返回 0；高水位文件存在但暂时不可读时抛出 [VaultReadException]，
+     * 防止把暂时 IO 故障误判为零代。
+     */
     @Synchronized
     fun readFloorGeneration(): Long {
-        val bytes = try {
-            Files.readAllBytes(floorTarget)
-        } catch (_: Exception) {
-            return 0L
+        return when (val state = readFloorState()) {
+            FloorRead.Missing, FloorRead.Corrupted -> 0L
+            is FloorRead.Valid -> state.generation
+            FloorRead.Unreadable -> throw VaultReadException()
         }
-        return decodeFloor(bytes) ?: 0L
     }
 
     /**
-     * 仅用于确认损坏（魔数/CRC/格式损坏、密文标签篡改或密钥确实丢失）时的受控恢复：
-     * 单调推进代次至少至 [minimumGeneration]（且不低于历史水位），避免同号重登复用旧代分区。
+     * 仅用于确认损坏（魔数/CRC/格式损坏、密文标签篡改、密钥确实丢失或主镜像缺失且残留旧代别名）
+     * 时的受控恢复：单调推进代次至少至 [minimumGeneration]（且不低于历史水位），避免同号重登复用旧代分区。
+     * 恢复替换失败时严禁删除既有损坏主文件，保留损坏现场供后续重试，杜绝误判为首次安装。
      */
     @Synchronized
     fun recoverCorrupted(minimumGeneration: Long): VaultImage {
@@ -75,8 +86,8 @@ internal class FileVaultStore(
         try {
             writeAtomically(recovered)
         } catch (_: Exception) {
+            image = null
             try { Files.deleteIfExists(temp) } catch (_: Exception) { /* 忽略 */ }
-            try { Files.deleteIfExists(target) } catch (_: Exception) { /* 忽略 */ }
             throw VaultReadException()
         }
         image = recovered
@@ -112,11 +123,14 @@ internal class FileVaultStore(
                 buffer.toByteArray()
             }
         } catch (_: NoSuchFileException) {
-            val floor = readFloorGeneration()
-            return if (floor > 0L) {
-                VaultImage(Active(generation = floor, state = State.INACTIVE), counter = floor)
-            } else {
-                VaultImage()
+            return when (val floor = readFloorState()) {
+                FloorRead.Missing -> VaultImage()
+                is FloorRead.Valid -> VaultImage(
+                    Active(generation = floor.generation, state = State.INACTIVE),
+                    counter = floor.generation
+                )
+                FloorRead.Corrupted -> throw VaultCorruptedException()
+                FloorRead.Unreadable -> throw VaultReadException()
             }
         } catch (corrupt: VaultCorruptedException) {
             throw corrupt
@@ -143,9 +157,32 @@ internal class FileVaultStore(
         }
     }
 
+    private fun readFloorState(): FloorRead {
+        val bytes = try {
+            Files.newInputStream(floorTarget).use { input ->
+                val buffer = ByteArrayOutputStream()
+                val chunk = ByteArray(64)
+                while (true) {
+                    val count = input.read(chunk)
+                    if (count < 0) break
+                    if (buffer.size() + count > HEADER_BYTES + 8) return FloorRead.Corrupted
+                    buffer.write(chunk, 0, count)
+                }
+                buffer.toByteArray()
+            }
+        } catch (_: NoSuchFileException) {
+            return FloorRead.Missing
+        } catch (_: Exception) {
+            return FloorRead.Unreadable
+        }
+        val decoded = decodeFloor(bytes) ?: return FloorRead.Corrupted
+        return FloorRead.Valid(decoded)
+    }
+
     private fun writeFloorBestEffort(generation: Long) {
         if (generation <= 0L) return
-        val effective = maxOf(generation, readFloorGeneration())
+        val existing = (readFloorState() as? FloorRead.Valid)?.generation ?: 0L
+        val effective = maxOf(generation, existing)
         try {
             Files.createDirectories(folder)
             val encoded = encodeFloor(effective)
@@ -155,6 +192,7 @@ internal class FileVaultStore(
                     stream.flush()
                     stream.fd.sync()
                 }
+                beforeFloorPublish()
                 Files.move(
                     floorTemp,
                     floorTarget,

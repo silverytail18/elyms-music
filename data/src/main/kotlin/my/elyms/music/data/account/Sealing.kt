@@ -18,10 +18,30 @@ internal interface KeyProvider {
     fun destroy(alias: String)
 }
 
-internal class AndroidKeys : KeyProvider {
-    private val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+internal class AndroidKeys(
+    private val loadStore: () -> KeyStore = {
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    }
+) : KeyProvider {
+    @Volatile private var cachedStore: KeyStore? = null
+    private val storeLock = Any()
+
+    /**
+     * 延迟且可重试地加载密钥库：首次加载暂时抛错时不缓存失败状态，
+     * 允许由 [VaultHolder.getOrInit] 统一捕获并在后续调用重试。
+     */
+    internal fun ensureLoaded(): KeyStore {
+        cachedStore?.let { return it }
+        return synchronized(storeLock) {
+            cachedStore?.let { return@synchronized it }
+            val loaded = loadStore()
+            cachedStore = loaded
+            loaded
+        }
+    }
 
     override fun create(alias: String): SecretKey {
+        val store = ensureLoaded()
         check(!store.containsAlias(alias))
         val spec = KeyGenParameterSpec.Builder(
             alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
@@ -36,9 +56,9 @@ internal class AndroidKeys : KeyProvider {
         }
     }
 
-    override fun find(alias: String) = store.getKey(alias, null) as? SecretKey
-    override fun aliases() = Collections.list(store.aliases()).toSet()
-    override fun destroy(alias: String) = store.deleteEntry(alias)
+    override fun find(alias: String) = ensureLoaded().getKey(alias, null) as? SecretKey
+    override fun aliases() = Collections.list(ensureLoaded().aliases()).toSet()
+    override fun destroy(alias: String) = ensureLoaded().deleteEntry(alias)
 }
 
 internal const val KEY_PREFIX = "my.elyms.music.account."

@@ -47,6 +47,20 @@ internal class AccountVault(private val store: VaultStore, private val keys: Key
                 if (selected == null) throw VaultCorruptedException()
                 val key = keys.find(selected.alias) ?: throw VaultCorruptedException()
                 unseal(image.active, selected, key).fill(0)
+            } else {
+                // 非活动态开放前先核对残留密钥别名：
+                // - 若密钥库暂时不可读，不吞异常，交由 VaultHolder 按暂时不可用延后重试；
+                // - 若存在代次 >= 当前 counter 的残留别名（或零代空库下仍有本应用别名），
+                //   说明主镜像缺失或水位落后，禁止直接清键后开放低代次登录，转交受控单调恢复。
+                val residualAliases = keys.aliases().filter { it.startsWith(KEY_PREFIX) }
+                val maxKeyGen = residualAliases
+                    .mapNotNull { it.removePrefix(KEY_PREFIX).toLongOrNull() }
+                    .maxOrNull() ?: 0L
+                if ((maxKeyGen > 0L && maxKeyGen >= image.counter) ||
+                    (image.counter == 0L && residualAliases.isNotEmpty())
+                ) {
+                    throw VaultCorruptedException()
+                }
             }
             val keep = listOfNotNull(selected)
             if (image.rows != keep) {

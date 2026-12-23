@@ -30,11 +30,18 @@ import my.elyms.music.sourceapi.PreparedPlayback
  */
 internal class VaultHolder(
     private val store: VaultStore,
-    private val keys: KeyProvider,
+    private val keysFactory: () -> KeyProvider,
     private val onCorruptedRecovery: () -> Unit = {}
 ) {
+    constructor(
+        store: VaultStore,
+        keys: KeyProvider,
+        onCorruptedRecovery: () -> Unit = {}
+    ) : this(store, { keys }, onCorruptedRecovery)
+
     private val lock = Any()
     @Volatile private var instance: AccountVault? = null
+    private var cachedKeys: KeyProvider? = null
 
     fun getOrInit(): AccountVault {
         instance?.let { return it }
@@ -46,22 +53,36 @@ internal class VaultHolder(
         }
     }
 
-    private fun openOrRecover(): AccountVault = try {
-        AccountVault(store, keys)
-    } catch (_: VaultCorruptedException) {
-        recoverAndOpen()
-    } catch (_: AEADBadTagException) {
-        recoverAndOpen()
-    } catch (_: VaultReadException) {
-        throw AccountUnavailableException()
-    } catch (_: GeneralSecurityException) {
-        // 非认证标签失败的密钥库异常视为暂时不可读，禁止清库扫键，允许后续重试。
-        throw AccountUnavailableException()
-    } catch (_: Exception) {
-        throw AccountUnavailableException()
+    private fun resolveKeys(): KeyProvider {
+        cachedKeys?.let { return it }
+        val created = try {
+            keysFactory()
+        } catch (_: Exception) {
+            throw AccountUnavailableException()
+        }
+        cachedKeys = created
+        return created
     }
 
-    private fun recoverAndOpen(): AccountVault {
+    private fun openOrRecover(): AccountVault {
+        val keys = resolveKeys()
+        return try {
+            AccountVault(store, keys)
+        } catch (_: VaultCorruptedException) {
+            recoverAndOpen(keys)
+        } catch (_: AEADBadTagException) {
+            recoverAndOpen(keys)
+        } catch (_: VaultReadException) {
+            throw AccountUnavailableException()
+        } catch (_: GeneralSecurityException) {
+            // 非认证标签失败的密钥库异常视为暂时不可读，禁止清库扫键，允许后续重试。
+            throw AccountUnavailableException()
+        } catch (_: Exception) {
+            throw AccountUnavailableException()
+        }
+    }
+
+    private fun recoverAndOpen(keys: KeyProvider): AccountVault {
         val maxKeyGen = try {
             keys.aliases()
                 .asSequence()
@@ -69,10 +90,15 @@ internal class VaultHolder(
                 .mapNotNull { it.removePrefix(KEY_PREFIX).toLongOrNull() }
                 .maxOrNull() ?: 0L
         } catch (_: Exception) {
-            0L
+            // 无法核对残留密钥代次时禁止按 0 代推进，保留损坏现场待重试。
+            throw AccountUnavailableException()
         }
         val fileStore = store as? FileVaultStore
-        val floorGen = fileStore?.readFloorGeneration() ?: 0L
+        val floorGen = try {
+            fileStore?.readFloorGeneration() ?: 0L
+        } catch (_: Exception) {
+            throw AccountUnavailableException()
+        }
         val memoryGen = if (fileStore == null) {
             try {
                 store.read().counter
@@ -151,13 +177,25 @@ class AccountRuntime internal constructor(
             vaultDirectory: File,
             workerScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             onCorruptedRecovery: () -> Unit = {}
+        ): AccountRuntime = createInternal(
+            store = FileVaultStore(vaultDirectory),
+            keysFactory = { AndroidKeys().apply { ensureLoaded() } },
+            workerScope = workerScope,
+            onCorruptedRecovery = onCorruptedRecovery
+        )
+
+        internal fun createInternal(
+            store: VaultStore,
+            keysFactory: () -> KeyProvider,
+            workerScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            onCorruptedRecovery: () -> Unit = {}
         ): AccountRuntime {
             val holder = VaultHolder(
-                store = FileVaultStore(vaultDirectory),
-                keys = AndroidKeys(),
+                store = store,
+                keysFactory = keysFactory,
                 onCorruptedRecovery = onCorruptedRecovery
             )
-            // 尽力在启动期完成一次初始化；若暂时不可读，保留重试能力不崩溃。
+            // 尽力在启动期完成一次初始化；若密钥库加载或磁盘暂时不可读，保留重试能力不崩溃。
             try {
                 holder.getOrInit()
             } catch (_: AccountUnavailableException) {
