@@ -1,6 +1,7 @@
 package my.elyms.music
 
 import android.content.Context
+import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -18,6 +19,24 @@ import my.elyms.music.ui.catalog.CatalogRowItem
 import my.elyms.music.ui.history.QueuePlayerHistoryReplayCommand
 
 internal val GUEST = AccountScope("guest", 0)
+
+/**
+ * 仅在凭据库确认损坏并推进代次复归空态时调用：先原子改名隔离旧账号分区目录，再尽力清理，
+ * 确保即使旧文件短暂被占用，新代重登也绝不会读到残留历史、设置、断点或缓存。
+ */
+internal fun isolateResidualAccountPartitions(filesDir: File, cacheDir: File) {
+    for (base in listOf(filesDir, cacheDir)) {
+        val accountsDir = base.resolve("accounts")
+        if (!accountsDir.exists()) continue
+        val quarantine = base.resolve("accounts-quarantine-${UUID.randomUUID()}")
+        val target = if (accountsDir.renameTo(quarantine)) quarantine else accountsDir
+        try {
+            target.deleteRecursively()
+        } catch (_: Exception) {
+            // 改名已完成隔离，后续清理尽力执行。
+        }
+    }
+}
 
 /** 访客没有私人曲库。公开推荐走同一 MusicCatalog 的 BrowsePort。 */
 internal object GuestLibrary : CatalogPort {

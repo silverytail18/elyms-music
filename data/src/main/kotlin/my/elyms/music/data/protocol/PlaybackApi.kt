@@ -4,8 +4,17 @@ import java.security.SecureRandom
 import kotlinx.serialization.json.*
 import my.elyms.music.data.catalog.CatalogFailure
 import my.elyms.music.domain.Refusal
+import my.elyms.music.sourceapi.PlaybackSourcePort
 
 class PlaybackFailure(val reason: Refusal) : Exception()
+
+/**
+ * 仅限 `:source` 模块经 ServiceLoader 注册的受控取源装配 SPI。
+ * 宿主不直接持有实名 [PlaybackApi]，也不注入材料回调。
+ */
+interface PlaybackSourceProvider {
+    fun create(api: PlaybackApi, allowDisk: Boolean = false): PlaybackSourcePort
+}
 
 // Narrow transport capability for :source. No address construction or persistence here.
 class PlaybackApi internal constructor(

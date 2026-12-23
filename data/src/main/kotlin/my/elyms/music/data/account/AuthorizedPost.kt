@@ -133,16 +133,32 @@ internal fun injectSessionIntoBody(body: String, session: Session): String {
  * 代次失配、已注销或会话不可读时立即拒绝，严禁回退 AnonymousPost。
  */
 internal class AuthorizedPost(
-    private val vault: AccountVault,
+    private val vaultProvider: () -> AccountVault,
     private val scope: AccountScope,
     private val sender: AccountHttpSender = OkHttpAccountSender(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : Post {
+    constructor(
+        vault: AccountVault,
+        scope: AccountScope,
+        sender: AccountHttpSender = OkHttpAccountSender(),
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ) : this({ vault }, scope, sender, ioDispatcher)
+
     private fun Active.matchesScope(): Boolean =
         state == State.ACTIVE && accountKey == scope.accountKey && generation == scope.generation
 
     override suspend fun send(body: String): String = withContext(ioDispatcher) {
-        val active = vault.pointer()
+        val vault = try {
+            vaultProvider()
+        } catch (_: Exception) {
+            throw CatalogFailure(ResultKind.NeedsReview)
+        }
+        val active = try {
+            vault.pointer()
+        } catch (_: Exception) {
+            throw CatalogFailure(ResultKind.NeedsReview)
+        }
         if (!active.matchesScope()) throw CatalogFailure(ResultKind.NeedsReview)
 
         var authorizedBody: String? = null

@@ -1,13 +1,21 @@
 package my.elyms.music.source
 
+import java.lang.reflect.Modifier
 import java.net.URI
+import java.util.ServiceLoader
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import my.elyms.music.data.account.AccountRuntime
 import my.elyms.music.data.protocol.PlaybackApi
+import my.elyms.music.data.protocol.PlaybackSourceProvider
+import my.elyms.music.domain.AccountScope
 import my.elyms.music.domain.Availability
 import my.elyms.music.domain.Quality
 import my.elyms.music.domain.Refusal
+import my.elyms.music.rustbridge.RustBlockTransformerFactory
 import my.elyms.music.sourceapi.BlockTransformer
 import my.elyms.music.sourceapi.FailureKind
+import my.elyms.music.sourceapi.PlaybackSourcePort
 import my.elyms.music.sourceapi.PreparedPlayback
 import my.elyms.music.sourceapi.StreamFailure
 import org.junit.Assert.*
@@ -29,7 +37,7 @@ class PlaybackSourcesTest {
     ): PlaybackSources {
         val ticket = Ticket(URI("https://example.invalid/$file"), "fixture",
             if (encrypted) "synthetic" else null, null)
-        return PlaybackSources({ _, _ -> Resolution(grant, ticket) }, binder, { bytes }, disk)
+        return PlaybackSources.createForTest({ _, _ -> Resolution(grant, ticket) }, binder, { bytes }, disk)
     }
 
     @Test fun preserveClassificationAndTranslatePreviewCoordinates() = runTest {
@@ -89,10 +97,75 @@ class PlaybackSourcesTest {
         }
     }
 
-    @Test fun publicFactoryAcceptsApiAndSessionBinder() {
-        val binder = SessionBinder { throw StreamFailure(FailureKind.DECRYPTION) }
-        val sources = PlaybackSources(PlaybackApi(), binder)
-        assertNotNull(sources)
+    @Test fun publicSurfaceHidesSessionBinderAndRawPlaybackApi() {
+        // 1. PlaybackSources 仅暴露无参匿名构造，宿主无法注入接受原始字节的回调或传入 PlaybackApi
+        val publicCtors = PlaybackSources::class.java.constructors.filter {
+            Modifier.isPublic(it.modifiers) && !it.isSynthetic
+        }
+        assertEquals(1, publicCtors.size)
+        assertEquals(0, publicCtors.single().parameterCount)
         assertNotNull(PlaybackSources())
+
+        // 2. AccountRuntime 不再向宿主返回 PlaybackApi 或 JsonObject，仅返回不透明 PlaybackSourcePort
+        val publicMethods = AccountRuntime::class.java.methods.filter { Modifier.isPublic(it.modifiers) }
+        assertTrue(publicMethods.none { it.returnType == PlaybackApi::class.java })
+        assertTrue(publicMethods.none { it.returnType == JsonObject::class.java })
+        val sourcesMethod = publicMethods.single {
+            it.name == "sources" && it.parameterTypes.contentEquals(arrayOf(AccountScope::class.java))
+        }
+        assertEquals(PlaybackSourcePort::class.java, sourcesMethod.returnType)
+
+        // 3. ServiceLoader 正确解析受控取源提供者
+        val providers = ServiceLoader.load(
+            PlaybackSourceProvider::class.java,
+            PlaybackSourceProvider::class.java.classLoader
+        ).toList()
+        assertTrue(providers.any { it is ControlledPlaybackSourceProvider })
+    }
+
+    @Test fun controlledRustBridgeFailsClosedWithoutNativeLibraryAndReleasesOnTransformFailure() = runTest {
+        // 1. 接入生产 RustBlockTransformerFactory：缺少原生库时加密曲严格失败关闭，不降级明文
+        val productionBridgeSources = resolver(
+            grant = full,
+            encrypted = true,
+            binder = SessionBinder(RustBlockTransformerFactory()::bind)
+        )
+        val bridgeErr = runCatching { productionBridgeSources.prepare(1, Quality.SQ) }.exceptionOrNull()
+        assertTrue(bridgeErr is StreamFailure)
+        assertEquals(FailureKind.DECRYPTION, (bridgeErr as StreamFailure).kind)
+        assertNull(bridgeErr.cause)
+
+        // 2. 合成取源结果：验证绑定、变换、变换失败后关闭与幂等释放
+        var closeCount = 0
+        var failTransform = false
+        val delegate = object : BlockTransformer {
+            override fun transform(offset: Long, block: ByteArray) {
+                if (failTransform) throw IllegalStateException("internal bridge fault")
+                for (i in block.indices) block[i] = (block[i].toInt() xor 0x5A).toByte()
+            }
+            override fun close() { closeCount++ }
+        }
+        val syntheticSources = resolver(grant = full, encrypted = true, disk = true) { material ->
+            assertTrue(material.isNotEmpty())
+            delegate
+        }
+        val encrypted = syntheticSources.prepare(1, Quality.SQ) as PreparedPlayback.Encrypted
+        val buf = byteArrayOf(0x01, 0x02)
+        encrypted.transformer.transform(0L, buf)
+        assertArrayEquals(byteArrayOf(0x5B, 0x58), buf)
+
+        // 变换期间底层失败 -> 自动关闭并脱敏映射为 StreamFailure(DECRYPTION)，后续调用拒收
+        failTransform = true
+        val transformErr = runCatching { encrypted.transformer.transform(0L, byteArrayOf(0x03)) }.exceptionOrNull()
+        assertTrue(transformErr is StreamFailure)
+        assertEquals(FailureKind.DECRYPTION, (transformErr as StreamFailure).kind)
+        assertNull(transformErr.cause)
+        assertEquals(1, closeCount)
+
+        // 重复关闭幂等，且无法再变换
+        encrypted.close()
+        encrypted.close()
+        assertEquals(1, closeCount)
+        assertThrows(StreamFailure::class.java) { encrypted.transformer.transform(0L, byteArrayOf(0x04)) }
     }
 }

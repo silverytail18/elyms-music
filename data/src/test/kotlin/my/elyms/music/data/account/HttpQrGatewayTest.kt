@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import my.elyms.music.data.protocol.PlaybackSourceProvider
 import my.elyms.music.data.protocol.QrCookies
 import my.elyms.music.data.protocol.QrRequests
 import my.elyms.music.data.protocol.QrValue
@@ -18,8 +19,12 @@ import my.elyms.music.data.protocol.Signal
 import my.elyms.music.data.protocol.wire
 import my.elyms.music.domain.AccountScope
 import my.elyms.music.domain.LyricsResult
+import my.elyms.music.domain.Quality
 import my.elyms.music.domain.QrLoginCommand
 import my.elyms.music.domain.QrLoginState
+import my.elyms.music.domain.Refusal
+import my.elyms.music.sourceapi.PlaybackSourcePort
+import my.elyms.music.sourceapi.PreparedPlayback
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -225,7 +230,7 @@ class HttpQrGatewayTest {
         assertTrue(sockets.opened.all { it.closed })
     }
 
-    @Test fun endToEndAccountRuntimeQrLoginCatalogLyricsAndPlaybackApi() = runTest {
+    @Test fun endToEndAccountRuntimeQrLoginCatalogLyricsAndControlledSources() = runTest {
         val dir = temp.newFolder("runtime-e2e")
         val keys = TestKeys()
         val vault = AccountVault(FileVaultStore(dir), keys)
@@ -285,6 +290,15 @@ class HttpQrGatewayTest {
         }
 
         val dispatcher = StandardTestDispatcher(testScheduler)
+        var locateCalls = 0
+        val testSourceProvider = object : PlaybackSourceProvider {
+            override fun create(api: my.elyms.music.data.protocol.PlaybackApi, allowDisk: Boolean): PlaybackSourcePort =
+                PlaybackSourcePort { _, _ ->
+                    api.locate("mid1234", 0, "C400mid1234.m4a")
+                    locateCalls++
+                    PreparedPlayback.Rejected(Refusal.UNCONFIRMED)
+                }
+        }
         val runtime = AccountRuntime.assemble(
             vault = vault,
             sender = sender,
@@ -292,7 +306,8 @@ class HttpQrGatewayTest {
             workerScope = this,
             now = { testScheduler.currentTime },
             spec = PollSpec(intervalMs = 10, limitMs = 200),
-            ioDispatcher = dispatcher
+            ioDispatcher = dispatcher,
+            sourceProvider = testSourceProvider
         )
         assertNull(runtime.accounts.current())
 
@@ -321,6 +336,17 @@ class HttpQrGatewayTest {
                 """{"cookies":{"qqmusic_uin":{"value":"505"},"qqmusic_key":{"value":"synthetic_qr_t"}}}"""
             )
         )
+        advanceTimeBy(11)
+        runCurrent()
+        // 核验归属后必须停在 CandidateConfirm 展示候选昵称，未经本人显式确认不得提交
+        assertEquals(QrLoginState.CandidateConfirm, qr.snapshot.state)
+        assertEquals("银拾测试", qr.snapshot.candidateNickname)
+        val attemptId = requireNotNull(qr.snapshot.attemptId)
+        val candidateToken = requireNotNull(qr.snapshot.candidateToken)
+        assertNull(runtime.accounts.current())
+
+        // 提交绑定本次尝试与候选的显式确认命令后才提交并发布昵称
+        qr.submit(QrLoginCommand.ConfirmCandidate(attemptId, candidateToken))
         advanceUntilIdle()
         assertEquals(QrLoginState.Committed, qr.snapshot.state)
         assertTrue(sock.closed)
@@ -329,17 +355,63 @@ class HttpQrGatewayTest {
         assertEquals(AccountScope("505", 1L), current.scope)
         assertEquals("银拾测试", current.nickname)
 
-        // 实名目录、歌词与授权取源全部按同代鉴权工作
+        // 实名目录、歌词与不透明同代取源端口全部按同代鉴权工作
         val lists = runtime.catalog.playlists(current.scope)
         assertEquals(1, lists.items.size)
         assertEquals("私有歌单", lists.items.single().title)
         assertEquals(LyricsResult.NoLyrics, runtime.lyrics.lyrics(current.scope, 1234L))
-        runtime.playbackApi(current.scope).locate("mid1234", 0, "C400mid1234.m4a")
+        val prepared = runtime.sources(current.scope).prepare(1234L, Quality.STANDARD)
+        assertTrue(prepared is PreparedPlayback.Rejected)
+        assertEquals(1, locateCalls)
 
         // 注销后同代能力失效且密钥清除
         runtime.accounts.logout(current.scope)
         assertNull(runtime.accounts.current())
         assertTrue(keys.aliases().isEmpty())
+    }
+
+    @Test fun longWaitSendsMqttKeepAlivePingReqAndStopsSendingAfterClose() = runTest {
+        var clockMs = 0L
+        val sockets = FakeQrSocketFactory()
+        val gateway = HttpQrGateway(
+            sender = AccountHttpSender { _, _, _ -> error("no http") },
+            socketFactory = sockets,
+            now = { clockMs },
+            keepAliveIntervalMs = 25_000L
+        )
+        val sub = QrRequests.Subscription("qr-keepalive-120s")
+
+        assertNull(gateway.poll("a-long", sub))
+        val sock = sockets.opened.single()
+        sock.listener.onBinary(buildConnAck(0))
+        sock.listener.onBinary(buildSubAck(1, 0))
+        // 已发送 CONNECT + SUBSCRIBE
+        assertEquals(2, sock.sent.size)
+
+        var pingCount = 0
+        var lastSeenSent = sock.sent.size
+        while (clockMs < 115_000L) {
+            clockMs += 1_500L
+            assertNull(gateway.poll("a-long", sub))
+            while (lastSeenSent < sock.sent.size) {
+                val packet = sock.sent[lastSeenSent++]
+                assertArrayEquals(byteArrayOf(0xC0.toByte(), 0x00), packet)
+                pingCount++
+                // 模拟服务端回包 PINGRESP，确认不产生伪造业务事件
+                sock.listener.onBinary(byteArrayOf(0xD0.toByte(), 0x00))
+            }
+        }
+        assertTrue("Expected at least 4 MQTT PINGREQ packets over 115s, got $pingCount", pingCount >= 4)
+
+        // 关闭后继续推进合成时钟与轮询，不再发送任何包
+        gateway.close("a-long")
+        val countAtClose = sock.sent.size
+        assertTrue(sock.closed)
+        repeat(40) {
+            clockMs += 1_500L
+            assertNull(gateway.poll("a-long", sub))
+        }
+        assertEquals(countAtClose, sock.sent.size)
     }
 
     private fun buildConnAck(reasonCode: Int): ByteArray = byteArrayOf(

@@ -27,6 +27,16 @@ class QrLoginCommandDispatcher(
         return true
     }
 
+    fun confirmCandidate(renderedSnapshot: QrLoginSnapshot): Boolean {
+        if (!isCurrentSnapshot(renderedSnapshot)) return false
+        if (renderedSnapshot.state != QrLoginState.CandidateConfirm) return false
+        val attemptId = renderedSnapshot.attemptId?.takeIf { it.isNotBlank() } ?: return false
+        val token = renderedSnapshot.candidateToken?.takeIf { it.isNotBlank() } ?: return false
+        if (renderedSnapshot.candidateNickname.isNullOrBlank()) return false
+        port.submit(QrLoginCommand.ConfirmCandidate(attemptId, token))
+        return true
+    }
+
     fun cancel(renderedSnapshot: QrLoginSnapshot): Boolean {
         if (!isCurrentSnapshot(renderedSnapshot)) return false
         if (renderedSnapshot.state !in CANCELLABLE_STATES) return false
@@ -41,7 +51,9 @@ class QrLoginCommandDispatcher(
             rendered.state == current.state &&
                 rendered.attemptId == current.attemptId &&
                 rendered.expiresAtMs == current.expiresAtMs &&
-                rendered.payload == current.payload
+                rendered.payload == current.payload &&
+                rendered.candidateNickname == current.candidateNickname &&
+                rendered.candidateToken == current.candidateToken
             )
     }
 
@@ -56,6 +68,7 @@ class QrLoginCommandDispatcher(
             QrLoginState.Starting,
             QrLoginState.ChallengeReady,
             QrLoginState.Scanned,
+            QrLoginState.CandidateConfirm,
         )
     }
 }

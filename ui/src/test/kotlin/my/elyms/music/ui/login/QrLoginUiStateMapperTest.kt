@@ -19,12 +19,34 @@ class QrLoginUiStateMapperTest {
                 attemptId = if (state == QrLoginState.Idle) null else "attempt-1",
                 expiresAtMs = if (state == QrLoginState.ChallengeReady) 25_000L else null,
                 payload = if (state == QrLoginState.ChallengeReady) FakeQrLoginPort.FAKE_QR_PNG_BASE64 else null,
+                candidateNickname = if (state == QrLoginState.CandidateConfirm) "测试昵称" else null,
+                candidateToken = if (state == QrLoginState.CandidateConfirm) "token-1" else null,
             )
             val ui = mapQrLoginUiState(snapshot, nowElapsedMs = 10_000L)
             assertEquals(state, ui.state)
             assertTrue("headline blank for $state", ui.headline.isNotBlank())
             assertTrue("detail blank for $state", ui.detail.isNotBlank())
         }
+    }
+
+    @Test
+    fun candidateConfirmShowsNicknameConfirmActionAndCancel() {
+        val ui = mapQrLoginUiState(
+            QrLoginSnapshot(
+                state = QrLoginState.CandidateConfirm,
+                attemptId = "a-confirm",
+                expiresAtMs = 30_000L,
+                candidateNickname = "银拾测试",
+                candidateToken = "tok-confirm",
+            ),
+            nowElapsedMs = 5_000L,
+        )
+        assertTrue(ui.detail.contains("银拾测试"))
+        assertEquals(QrLoginPrimaryAction.ConfirmCandidate, ui.primaryAction)
+        assertNotNull(ui.primaryActionLabel)
+        assertTrue(ui.canCancel)
+        assertFalse(ui.isLoading)
+        assertFalse(ui.isSuccess)
     }
 
     @Test

@@ -32,17 +32,31 @@ internal interface QrGateway {
 // Inject a worker scope: vault operations and the shared probe are synchronous.
 internal class QrLoginMachine(
     private val scope: CoroutineScope,
-    private val vault: AccountVault,
+    private val vaultProvider: () -> AccountVault,
     private val gateway: QrGateway,
     private val verifier: CandidateVerifier,
     private val spec: PollSpec = PollSpec(),
     private val now: () -> Long = { android.os.SystemClock.elapsedRealtime() },
-    private val pause: suspend (Long) -> Unit = { delay(it) }
+    private val pause: suspend (Long) -> Unit = { delay(it) },
+    private val onCommittedNickname: (account: String, nickname: String) -> Unit = { _, _ -> }
 ) : QrLoginPort {
-    private class Run(val generation: Long, var deadline: Long) {
+    constructor(
+        scope: CoroutineScope,
+        vault: AccountVault,
+        gateway: QrGateway,
+        verifier: CandidateVerifier,
+        spec: PollSpec = PollSpec(),
+        now: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+        pause: suspend (Long) -> Unit = { delay(it) },
+        onCommittedNickname: (account: String, nickname: String) -> Unit = { _, _ -> }
+    ) : this(scope, { vault }, gateway, verifier, spec, now, pause, onCommittedNickname)
+
+    private class Run(val vault: AccountVault, val generation: Long, var deadline: Long) {
         val id = UUID.randomUUID().toString()
         lateinit var job: Job
         var timer: Job? = null
+        var pendingToken: String? = null
+        var confirmation: CompletableDeferred<String>? = null
     }
 
     private var active: Run? = null
@@ -60,8 +74,29 @@ internal class QrLoginMachine(
                 active?.takeIf { it.id == command.attemptId }?.let { finish(it, Cancelled) }
                 return
             }
+            is QrLoginCommand.ConfirmCandidate -> {
+                val run = active ?: return
+                if (run.id != command.attemptId || view.state != CandidateConfirm) return
+                if (!valid(run)) return
+                val expectedToken = run.pendingToken ?: return
+                if (command.candidateToken.isBlank() || command.candidateToken != expectedToken) return
+                run.confirmation?.complete(command.candidateToken)
+                return
+            }
         }
-        val run = Run(vault.pointer().generation, now() + spec.limitMs)
+        val vault = try {
+            vaultProvider()
+        } catch (_: Exception) {
+            view = QrLoginSnapshot(Interrupted)
+            return
+        }
+        val generation = try {
+            vault.pointer().generation
+        } catch (_: Exception) {
+            view = QrLoginSnapshot(Interrupted)
+            return
+        }
+        val run = Run(vault, generation, now() + spec.limitMs)
         active = run
         view = QrLoginSnapshot(Starting, run.id, run.deadline)
         run.job = scope.launch(start = CoroutineStart.LAZY) { execute(run) }
@@ -84,6 +119,9 @@ internal class QrLoginMachine(
     @Synchronized private fun finish(run: Run, state: QrLoginState) {
         if (active !== run) return
         active = null
+        run.pendingToken = null
+        run.confirmation?.cancel()
+        run.confirmation = null
         view = QrLoginSnapshot(state, run.id, run.deadline)
         run.timer?.cancel()
         run.job.cancel()
@@ -91,8 +129,17 @@ internal class QrLoginMachine(
 
     private fun valid(run: Run): Boolean {
         if (active !== run || !run.job.isActive) return false
-        if (now() >= run.deadline) finish(run, Expired)
-        else if (vault.pointer().generation != run.generation) finish(run, Interrupted)
+        if (now() >= run.deadline) {
+            finish(run, Expired)
+        } else {
+            val currentGeneration = try {
+                run.vault.pointer().generation
+            } catch (_: Exception) {
+                finish(run, Interrupted)
+                return false
+            }
+            if (currentGeneration != run.generation) finish(run, Interrupted)
+        }
         return active === run
     }
 
@@ -156,15 +203,44 @@ internal class QrLoginMachine(
         try {
             if (!step(run, CandidateVerify)) return
             check(candidate.account == request.req_0.param.musicid.toString())
-            check(verifier.verify(candidate))
+            val verified = verifier.verifyOwnership(candidate)
+                ?: throw IllegalStateException("Candidate ownership verification failed")
+            val token = UUID.randomUUID().toString()
+            val deferred = CompletableDeferred<String>()
+            val awaiting = synchronized(this) {
+                if (!valid(run)) return@synchronized false
+                run.pendingToken = token
+                run.confirmation = deferred
+                view = QrLoginSnapshot(
+                    state = CandidateConfirm,
+                    attemptId = run.id,
+                    expiresAtMs = run.deadline,
+                    candidateNickname = verified.nickname,
+                    candidateToken = token
+                )
+                true
+            }
+            if (!awaiting) return
+            val confirmedToken = deferred.await()
             synchronized(this) {
                 if (!valid(run)) return
-                vault.login(run.generation, candidate.account, Channel.QR, candidate.bytes) {
+                if (run.pendingToken != token || confirmedToken != token) {
+                    finish(run, Interrupted)
+                    return
+                }
+                check(verifier.verifyConfirmed(candidate, verified, userConfirmed = true))
+                run.vault.login(run.generation, candidate.account, Channel.QR, candidate.bytes) {
                     active === run && run.job.isActive && now() < run.deadline
                 }
+                onCommittedNickname(candidate.account, verified.nickname)
                 finish(run, Committed)
             }
         } finally {
+            synchronized(this) {
+                run.pendingToken = null
+                run.confirmation?.cancel()
+                run.confirmation = null
+            }
             candidate.bytes.fill(0)
         }
     }

@@ -18,11 +18,11 @@ import my.elyms.music.data.protocol.wire
 
 /**
  * 候选账号验真探针：仅借用候选 [Candidate] 的临时凭据查询「我喜欢」与本人歌单列表，
- * 绝不读取或回退到 AccountVault 当前活动会话，也不回退匿名传输。
+ * 绝不读取或回退到 AccountVault 当前活动会话，也不回退匿名传输；
+ * 绝不代用户确认（userConfirmed 恒为 false），也不提前写入共享昵称表。
  */
 internal class MusicuCandidateProbe(
-    private val sender: AccountHttpSender = OkHttpAccountSender(),
-    private val onVerifiedNickname: (account: String, nickname: String) -> Unit = { _, _ -> }
+    private val sender: AccountHttpSender = OkHttpAccountSender()
 ) : CandidateProbe {
     override fun read(candidate: Candidate): IdentityEvidence? {
         if (candidate.account.isBlank() || candidate.bytes.isEmpty()) return null
@@ -45,17 +45,11 @@ internal class MusicuCandidateProbe(
         val liked = fetchLiked(session, encryptedUin, cookie) ?: return null
         val privateLists = fetchPlaylists(session, uin, cookie) ?: return null
 
-        val creator = liked.dirinfo.creator
-        val verifiedNick = creator?.takeIf { it.musicid.toString() == uin }?.nick?.trim()?.takeIf { it.isNotEmpty() }
-        if (verifiedNick != null) {
-            onVerifiedNickname(uin, verifiedNick)
-        }
-
         return IdentityEvidence(
             account = uin,
             liked = liked,
             privateLists = privateLists,
-            userConfirmed = true
+            userConfirmed = false
         )
     }
 

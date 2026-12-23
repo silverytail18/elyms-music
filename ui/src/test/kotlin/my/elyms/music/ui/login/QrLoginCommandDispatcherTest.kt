@@ -71,7 +71,7 @@ class QrLoginCommandDispatcherTest {
 
     @Test
     fun fakePortDrivesSuccessExpiredAndChallengeStoppedScenarios() {
-        // 1. Success sequence: ChallengeReady -> Scanned -> Confirmed -> Exchanging -> CandidateVerify -> Committed
+        // 1. Success sequence: ChallengeReady -> Scanned -> Confirmed -> Exchanging -> CandidateVerify -> CandidateConfirm -> ConfirmCandidate -> Committed
         val successPort = FakeQrLoginPort()
         successPort.programScenario(FakeQrLoginScenario.Success, attemptId = "s-1")
         val dispatcher = QrLoginCommandDispatcher(successPort)
@@ -82,7 +82,18 @@ class QrLoginCommandDispatcherTest {
         assertEquals(QrLoginState.Confirmed, successPort.advance().state)
         assertEquals(QrLoginState.Exchanging, successPort.advance().state)
         assertEquals(QrLoginState.CandidateVerify, successPort.advance().state)
-        assertEquals(QrLoginState.Committed, successPort.advance().state)
+        val pendingConfirm = successPort.advance()
+        assertEquals(QrLoginState.CandidateConfirm, pendingConfirm.state)
+        assertEquals("合成账号", pendingConfirm.candidateNickname)
+        assertEquals("candidate-s-1", pendingConfirm.candidateToken)
+        // 未确认前继续 advance 不会自动提交
+        assertEquals(QrLoginState.CandidateConfirm, successPort.advance().state)
+        // 错令牌提交无效
+        successPort.submit(QrLoginCommand.ConfirmCandidate("s-1", "wrong-token"))
+        assertEquals(QrLoginState.CandidateConfirm, successPort.snapshot.state)
+        // 显式确认后才提交
+        assertTrue(dispatcher.confirmCandidate(successPort.snapshot))
+        assertEquals(QrLoginState.Committed, successPort.snapshot.state)
 
         // 2. Expired sequence followed by Refresh
         val expiredPort = FakeQrLoginPort()
@@ -199,6 +210,8 @@ class QrLoginCommandDispatcherTest {
         port.programScenario(FakeQrLoginScenario.Success, attemptId = "commit-1")
         port.submit(QrLoginCommand.Start)
         repeat(6) { port.advance() }
+        assertEquals(QrLoginState.CandidateConfirm, port.snapshot.state)
+        port.submit(QrLoginCommand.ConfirmCandidate("commit-1", port.snapshot.candidateToken!!))
         assertEquals(QrLoginState.Committed, port.snapshot.state)
 
         port.submit(QrLoginCommand.Cancel("commit-1"))

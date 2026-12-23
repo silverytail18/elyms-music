@@ -29,9 +29,13 @@ class AssemblyIntegrationTest {
         }
         assertNull(account.current())
         login.programScenario(FakeQrLoginScenario.Success)
-        assertTrue(QrLoginCommandDispatcher(login).start(login.snapshot))
+        val loginDispatcher = QrLoginCommandDispatcher(login)
+        assertTrue(loginDispatcher.start(login.snapshot))
         assertEquals(QrLoginState.ChallengeReady, login.advance().state)
         repeat(5) { login.advance() }
+        assertEquals(QrLoginState.CandidateConfirm, login.snapshot.state)
+        assertTrue(loginDispatcher.confirmCandidate(login.snapshot))
+        assertEquals(QrLoginState.Committed, login.snapshot.state)
         val scope = checkNotNull(account.current()).scope
         val catalog = CatalogUiController(FakeCatalogPort.sample(scope), scope)
         catalog.loadPlaylists()

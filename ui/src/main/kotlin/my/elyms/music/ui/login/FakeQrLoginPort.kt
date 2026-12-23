@@ -83,7 +83,13 @@ class FakeQrLoginPort(
                 QrLoginSnapshot(QrLoginState.Confirmed, attemptId = attemptId),
                 QrLoginSnapshot(QrLoginState.Exchanging, attemptId = attemptId),
                 QrLoginSnapshot(QrLoginState.CandidateVerify, attemptId = attemptId),
-                QrLoginSnapshot(QrLoginState.Committed, attemptId = attemptId),
+                QrLoginSnapshot(
+                    state = QrLoginState.CandidateConfirm,
+                    attemptId = attemptId,
+                    expiresAtMs = expiresAt,
+                    candidateNickname = "合成账号",
+                    candidateToken = "candidate-$attemptId",
+                ),
             )
 
             FakeQrLoginScenario.Expired -> listOf(
@@ -179,6 +185,21 @@ class FakeQrLoginPort(
                     expiresAtMs = currentSnapshot.expiresAtMs,
                 )
             }
+
+            is QrLoginCommand.ConfirmCandidate -> {
+                val activeId = activeAttemptId ?: return
+                if (command.attemptId != activeId) return
+                if (currentSnapshot.state != QrLoginState.CandidateConfirm) return
+                val expectedToken = currentSnapshot.candidateToken ?: return
+                if (command.candidateToken.isBlank() || command.candidateToken != expectedToken) return
+                activeScript.clear()
+                activeAttemptId = null
+                currentSnapshot = QrLoginSnapshot(
+                    state = QrLoginState.Committed,
+                    attemptId = command.attemptId,
+                    expiresAtMs = currentSnapshot.expiresAtMs,
+                )
+            }
         }
     }
 
@@ -233,6 +254,7 @@ class FakeQrLoginPort(
             QrLoginState.Confirmed,
             QrLoginState.Exchanging,
             QrLoginState.CandidateVerify,
+            QrLoginState.CandidateConfirm,
         )
 
         // Synthetic 1x1 PNG encoded in plain Base64 for local preview/tests only.

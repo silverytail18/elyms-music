@@ -7,6 +7,7 @@ enum class QrLoginPrimaryAction {
     None,
     Start,
     Refresh,
+    ConfirmCandidate,
 }
 
 data class QrLoginUiState(
@@ -162,6 +163,30 @@ fun mapQrLoginUiState(
             primaryActionLabel = null,
             canCancel = false,
         )
+
+        QrLoginState.CandidateConfirm -> {
+            val nickname = snapshot.candidateNickname?.trim().orEmpty()
+            val canConfirm = hasAttempt && !snapshot.candidateToken.isNullOrBlank() && nickname.isNotEmpty()
+            QrLoginUiState(
+                state = snapshot.state,
+                attemptId = snapshot.attemptId,
+                headline = "请确认登录账号",
+                detail = if (nickname.isNotEmpty()) {
+                    "已核验候选账号昵称：$nickname。请确认是本人账号后再完成登录。"
+                } else {
+                    "已核验候选账号，请确认是否为本人账号。"
+                },
+                showQr = false,
+                isLoading = false,
+                isSuccess = false,
+                autoRetryStopped = false,
+                countdownSeconds = null,
+                countdownLabel = null,
+                primaryAction = if (canConfirm) QrLoginPrimaryAction.ConfirmCandidate else QrLoginPrimaryAction.None,
+                primaryActionLabel = if (canConfirm) "确认登录此账号" else null,
+                canCancel = hasAttempt,
+            )
+        }
 
         QrLoginState.Committed -> QrLoginUiState(
             state = snapshot.state,

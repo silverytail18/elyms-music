@@ -2,9 +2,11 @@ package my.elyms.music.source
 
 import java.util.concurrent.CancellationException
 import my.elyms.music.data.protocol.PlaybackApi
+import my.elyms.music.data.protocol.PlaybackSourceProvider
 import my.elyms.music.domain.Availability
 import my.elyms.music.domain.Quality
 import my.elyms.music.domain.Refusal
+import my.elyms.music.rustbridge.RustBlockTransformerFactory
 import my.elyms.music.sourceapi.BlockTransformer
 import my.elyms.music.sourceapi.FailureKind
 import my.elyms.music.sourceapi.MediaBytes
@@ -12,8 +14,8 @@ import my.elyms.music.sourceapi.PlaybackSourcePort
 import my.elyms.music.sourceapi.PreparedPlayback
 import my.elyms.music.sourceapi.StreamFailure
 
-/** 受控会话绑定能力。适配者同步借用材料，返回已独立拥有解密会话的能力。 */
-fun interface SessionBinder {
+/** 仅在取源模块内可见的受控会话绑定能力。适配者同步借用材料，返回已独立拥有解密会话的能力。 */
+internal fun interface SessionBinder {
     fun bind(material: ByteArray): BlockTransformer
 }
 
@@ -42,7 +44,7 @@ internal interface VersionedBytes : MediaBytes {
     fun verifyVersion(): String?
 }
 
-class PlaybackSources internal constructor(
+class PlaybackSources private constructor(
     private val resolve: suspend (Long, Quality) -> Resolution,
     private val sessions: SessionBinder,
     private val transport: (Ticket) -> VersionedBytes,
@@ -52,12 +54,26 @@ class PlaybackSources internal constructor(
     constructor() : this(PlaybackResolver()::resolve,
         SessionBinder { throw StreamFailure(FailureKind.DECRYPTION) }, ::HttpBytes)
 
-    /** 接受同代授权 [PlaybackApi] 与受控 [SessionBinder] 的生产装配入口。 */
-    constructor(
-        api: PlaybackApi,
-        sessions: SessionBinder,
-        allowDisk: Boolean = false
-    ) : this(PlaybackResolver(api)::resolve, sessions, ::HttpBytes, allowDisk)
+    internal companion object {
+        @JvmSynthetic
+        internal fun createForTest(
+            resolve: suspend (Long, Quality) -> Resolution,
+            sessions: SessionBinder,
+            transport: (Ticket) -> VersionedBytes,
+            allowDisk: Boolean = false
+        ): PlaybackSources = PlaybackSources(resolve, sessions, transport, allowDisk)
+
+        @JvmSynthetic
+        internal fun createControlled(
+            api: PlaybackApi,
+            allowDisk: Boolean = false
+        ): PlaybackSources = PlaybackSources(
+            resolve = PlaybackResolver(api)::resolve,
+            sessions = SessionBinder(RustBlockTransformerFactory()::bind),
+            transport = ::HttpBytes,
+            allowDisk = allowDisk
+        )
+    }
 
     override suspend fun prepare(trackId: Long, quality: Quality): PreparedPlayback = try {
         val result = resolve(trackId, quality)
@@ -97,4 +113,14 @@ class PlaybackSources internal constructor(
     } catch (_: Exception) {
         PreparedPlayback.Rejected(Refusal.UNCONFIRMED)
     }
+}
+
+/**
+ * 供 `:data` 的 `AccountRuntime` 经 ServiceLoader 装载的受控取源提供者。
+ * 原始取址响应解析与解密材料消费完全收口在 `:source` 与 `:rust-bridge` 边界内，
+ * 宿主不能注入读取材料的回调，也无法取得原始取址 JSON；桥不可用时严格失败关闭。
+ */
+class ControlledPlaybackSourceProvider : PlaybackSourceProvider {
+    override fun create(api: PlaybackApi, allowDisk: Boolean): PlaybackSourcePort =
+        PlaybackSources.createControlled(api, allowDisk)
 }

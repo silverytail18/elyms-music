@@ -1,6 +1,8 @@
 package my.elyms.music.data.account
 
+import java.security.GeneralSecurityException
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.SecretKey
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -173,12 +175,11 @@ class VaultAccountPortTest {
         assertEquals(ResultKind.NeedsReview, (err as CatalogFailure).kind)
     }
 
-    @Test fun candidateProbeUsesBorrowedCandidateOnlyAndPropagatesAuthStopped() {
+    @Test fun candidateProbeUsesBorrowedCandidateOnlyDoesNotAutoConfirmAndPropagatesAuthStopped() {
         // 先登录旧会话 11，确保探针绝不借用活动会话
         loginSynthetic(musicid = 11L, musickey = "active_session_secret_11")
 
         val seenCookies = mutableListOf<String>()
-        var rememberedNick: Pair<String, String>? = null
         val sender = AccountHttpSender { _, body, cookie ->
             seenCookies.add(requireNotNull(cookie))
             val req = wire.parseToJsonElement(body).jsonObject.getValue("req_0").jsonObject
@@ -199,7 +200,7 @@ class VaultAccountPortTest {
                 else -> error("Unexpected method $method")
             }
         }
-        val probe = MusicuCandidateProbe(sender) { account, nick -> rememberedNick = account to nick }
+        val probe = MusicuCandidateProbe(sender)
         val candidate = Candidate(
             "99",
             encodeStoredSession(syntheticSession(musicid = 99L, musickey = "candidate_only_secret_99", encryptUin = "enc_99"))
@@ -207,9 +208,14 @@ class VaultAccountPortTest {
 
         val evidence = requireNotNull(probe.read(candidate))
         assertEquals("99", evidence.account)
-        assertTrue(evidence.userConfirmed)
-        assertTrue(CandidateVerifier(probe).verify(candidate))
-        assertEquals("99" to "候选昵称", rememberedNick)
+        // 探针绝不代用户自动确认
+        assertFalse(evidence.userConfirmed)
+        val verifier = CandidateVerifier(probe)
+        assertFalse(verifier.verify(candidate))
+        val verified = requireNotNull(verifier.verifyOwnership(candidate))
+        assertEquals("候选昵称", verified.nickname)
+        assertFalse(verifier.verifyConfirmed(candidate, verified, userConfirmed = false))
+        assertTrue(verifier.verifyConfirmed(candidate, verified, userConfirmed = true))
         assertTrue(seenCookies.all { it.contains("candidate_only_secret_99") && !it.contains("active_session_secret_11") })
 
         // HTTP 451 / 429 立即传播 AuthStopped
@@ -220,5 +226,134 @@ class VaultAccountPortTest {
         val rateProbe = MusicuCandidateProbe(AccountHttpSender { _, _, _ -> HttpResponse(429, "") })
         val rateStop = assertThrows(AuthStopped::class.java) { rateProbe.read(candidate) }
         assertEquals(StopReason.RATE_LIMIT, rateStop.reason)
+    }
+
+    @Test fun transientActiveReadFailureThrowsSanitizedErrorAndRecoversWithoutDestroyingData() = runTest {
+        var failFind = false
+        val delegateKeys = TestKeys()
+        val flakyKeys = object : KeyProvider {
+            override fun create(alias: String): SecretKey = delegateKeys.create(alias)
+            override fun find(alias: String): SecretKey? {
+                if (failFind) throw GeneralSecurityException("raw keystore secret detail")
+                return delegateKeys.find(alias)
+            }
+            override fun aliases(): Set<String> = delegateKeys.aliases()
+            override fun destroy(alias: String) = delegateKeys.destroy(alias)
+        }
+        val localStore = MemoryStore()
+        val localVault = AccountVault(localStore, flakyKeys)
+        val localPort = VaultAccountPort(localVault)
+
+        val active = localVault.login(
+            0L,
+            "77",
+            Channel.QR,
+            encodeStoredSession(syntheticSession(musicid = 77L), "稳定用户")
+        )
+        val expectedScope = AccountScope("77", active.generation)
+        assertEquals(expectedScope, localPort.current()?.scope)
+
+        // 模拟宿主同步状态：读取抛异常时撤下界面但严禁销毁旧代数据
+        var destroyed = false
+        var visibleScope: AccountScope? = expectedScope
+        suspend fun hostSync() {
+            try {
+                val target = localPort.current()?.scope
+                if (target == null) {
+                    destroyed = true
+                    visibleScope = null
+                } else {
+                    visibleScope = target
+                }
+            } catch (_: AccountUnavailableException) {
+                visibleScope = null
+            }
+        }
+
+        // 活动代临时解封/找键失败：抛脱敏异常，不返回 null，不触发宿主销毁
+        failFind = true
+        val err = runCatching { localPort.current() }.exceptionOrNull()
+        assertTrue(err is AccountUnavailableException)
+        assertNull(err?.cause)
+        assertFalse(err.toString().contains("raw keystore secret"))
+
+        hostSync()
+        assertNull(visibleScope)
+        assertFalse(destroyed)
+
+        // 故障恢复后重新读取：原代次与昵称完好恢复
+        failFind = false
+        hostSync()
+        assertEquals(expectedScope, visibleScope)
+        assertFalse(destroyed)
+        assertEquals("稳定用户", localPort.current()?.nickname)
+    }
+
+    @Test fun pointerChangeDuringBorrowRereadsNewGenerationWithoutReturningNull() = runTest {
+        val backing = MemoryStore()
+        val localKeys = TestKeys()
+        var triggerSwitchOnce = false
+        var readCount = 0
+        lateinit var localVault: AccountVault
+
+        val switchingStore = object : VaultStore {
+            override fun read(): VaultImage {
+                readCount++
+                val snapshot = backing.read()
+                // 第 1 次读取供 current() 拿到第 1 代指针；第 2 次读取发生在 withSession(gen1) 内，
+                // 此时切到第 2 代使首次借用返回 false，验证 current() 确实重读并返回第 2 代。
+                if (triggerSwitchOnce && readCount == 2 && snapshot.active.generation == 1L) {
+                    triggerSwitchOnce = false
+                    localVault.login(
+                        1L,
+                        "88",
+                        Channel.QR,
+                        encodeStoredSession(syntheticSession(musicid = 88L), "新代用户")
+                    )
+                }
+                return backing.read()
+            }
+
+            override fun transaction(change: (VaultImage) -> VaultImage) = backing.transaction(change)
+        }
+
+        localVault = AccountVault(switchingStore, localKeys)
+        val localPort = VaultAccountPort(localVault)
+        localVault.login(
+            0L,
+            "77",
+            Channel.QR,
+            encodeStoredSession(syntheticSession(musicid = 77L), "旧代用户")
+        )
+
+        // 触发借用中换代：current() 应重读并返回第 2 代，绝不返回 null 误判为访客
+        readCount = 0
+        triggerSwitchOnce = true
+        val afterSwitch = requireNotNull(localPort.current())
+        assertEquals(AccountScope("88", 2L), afterSwitch.scope)
+        assertEquals("新代用户", afterSwitch.nickname)
+        assertTrue(readCount >= 4)
+
+        // 若借用中发生退出（State.INACTIVE），重读确认非活动后才返回 null
+        var triggerLogoutOnce = false
+        var logoutReadCount = 0
+        val logoutSwitchingStore = object : VaultStore {
+            override fun read(): VaultImage {
+                logoutReadCount++
+                val snapshot = backing.read()
+                if (triggerLogoutOnce && logoutReadCount == 2 && snapshot.active.generation == 2L) {
+                    triggerLogoutOnce = false
+                    localVault.logout(2L)
+                }
+                return backing.read()
+            }
+
+            override fun transaction(change: (VaultImage) -> VaultImage) = backing.transaction(change)
+        }
+        val logoutPort = VaultAccountPort(AccountVault(logoutSwitchingStore, localKeys))
+        logoutReadCount = 0
+        triggerLogoutOnce = true
+        assertNull(logoutPort.current())
+        assertTrue(logoutReadCount >= 3)
     }
 }

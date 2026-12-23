@@ -44,17 +44,38 @@ internal class AccountVault(private val store: VaultStore, private val keys: Key
             val image = store.read()
             val selected = image.rows.singleOrNull { it.matches(image.active) }
             if (image.active.state == State.ACTIVE) {
-                checkNotNull(selected)
-                unseal(image.active, selected, checkNotNull(keys.find(selected.alias))).fill(0)
+                if (selected == null) throw VaultCorruptedException()
+                val key = keys.find(selected.alias) ?: throw VaultCorruptedException()
+                unseal(image.active, selected, key).fill(0)
             }
             val keep = listOfNotNull(selected)
-            if (image.rows != keep) store.transaction { it.copy(rows = keep) }
-            sweep(selected?.alias)
+            if (image.rows != keep) {
+                try {
+                    store.transaction { it.copy(rows = keep) }
+                } catch (_: java.io.IOException) {
+                    throw VaultReadException()
+                }
+            }
+            // 启动期孤儿别名清扫失败不得回退或重置已验证通过的活动主镜像；下次启动或登录再重试。
+            sweepBestEffort(selected?.alias)
         }
     }
 
-    private fun sweep(keep: String?) {
-        keys.aliases().filter { it.startsWith(KEY_PREFIX) && it != keep }.forEach(keys::destroy)
+    private fun sweepBestEffort(keep: String?) {
+        val aliases = try {
+            keys.aliases()
+        } catch (_: Exception) {
+            return
+        }
+        for (alias in aliases) {
+            if (alias.startsWith(KEY_PREFIX) && alias != keep) {
+                try {
+                    keys.destroy(alias)
+                } catch (_: Exception) {
+                    // 单个孤儿别名清理失败不中断其余清理，也不影响主镜像有效性。
+                }
+            }
+        }
     }
 
     fun pointer(): Active = synchronized(store) { store.read().active }
@@ -85,7 +106,7 @@ internal class AccountVault(private val store: VaultStore, private val keys: Key
             blocked = false
             // After commit a failed deletion must not report the new login as rolled back.
             // Orphan aliases are retried at startup.
-            try { sweep(alias) } catch (_: java.security.GeneralSecurityException) { }
+            sweepBestEffort(alias)
             next
         } finally {
             bytes.fill(0)
@@ -147,7 +168,7 @@ internal class AccountVault(private val store: VaultStore, private val keys: Key
         } finally {
             blocked = false
         }
-        sweep(null)
+        sweepBestEffort(null)
         true
     }
 }

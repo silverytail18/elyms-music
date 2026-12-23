@@ -104,13 +104,25 @@ internal class OkHttpQrSocketFactory(client: OkHttpClient) : QrSocketFactory {
  * 并经 wss://mu.y.qq.com:443/ws/handshake 建立 MQTT 5.0 订阅通道接收扫码状态推送。
  * 每次尝试仅建立一条订阅，不自动重连；[close] 清理对应尝试的 WebSocket 与缓冲事件。
  */
+private fun defaultElapsedMs(): Long = try {
+    android.os.SystemClock.elapsedRealtime()
+} catch (_: RuntimeException) {
+    System.nanoTime() / 1_000_000L
+}
+
 internal class HttpQrGateway(
     private val sender: AccountHttpSender,
     private val socketFactory: QrSocketFactory,
     private val ct: Int = DEFAULT_QR_CT,
     private val cv: Int = DEFAULT_QR_CV,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val now: () -> Long = ::defaultElapsedMs,
+    private val keepAliveIntervalMs: Long = DEFAULT_KEEP_ALIVE_PING_MS
 ) : QrGateway {
+    init {
+        require(keepAliveIntervalMs > 0L)
+    }
+
     constructor(client: OkHttpClient = defaultAccountHttpClient()) : this(
         sender = OkHttpAccountSender(client),
         socketFactory = OkHttpQrSocketFactory(client)
@@ -141,11 +153,18 @@ internal class HttpQrGateway(
     override suspend fun poll(attemptId: String, subscription: QrRequests.Subscription): QrEvent? {
         val session = synchronized(sessionsLock) {
             if (attemptId in closedAttempts) return null
-            sessions[attemptId] ?: AttemptSession(attemptId, subscription, socketFactory).also {
+            sessions[attemptId] ?: AttemptSession(
+                attemptId = attemptId,
+                subscription = subscription,
+                socketFactory = socketFactory,
+                now = now,
+                keepAliveIntervalMs = keepAliveIntervalMs
+            ).also {
                 sessions[attemptId] = it
             }
         }
         session.ensureStarted()
+        session.maybeKeepAlive()
         return session.drainNext()
     }
 
@@ -229,13 +248,16 @@ internal class HttpQrGateway(
         const val DEFAULT_QR_CT = 11
         const val DEFAULT_QR_CV = 13020508
         const val MAX_CLOSED_MEMORY = 64
+        const val DEFAULT_KEEP_ALIVE_PING_MS = 25_000L
     }
 }
 
 private class AttemptSession(
     private val attemptId: String,
     private val subscription: QrRequests.Subscription,
-    private val socketFactory: QrSocketFactory
+    private val socketFactory: QrSocketFactory,
+    private val now: () -> Long,
+    private val keepAliveIntervalMs: Long
 ) {
     private val lock = Any()
     private val events = ArrayDeque<QrEvent>()
@@ -246,6 +268,7 @@ private class AttemptSession(
     private var wsOpened = false
     private var connectSent = false
     private var subscribeSent = false
+    private var lastActivityMs = 0L
     private var socket: QrSocket? = null
     private var terminalFailure: QrEvent? = null
     private var buffer = ByteArray(0)
@@ -260,6 +283,7 @@ private class AttemptSession(
                 val current = socket
                 if (current != null && !connectSent) {
                     connectSent = true
+                    lastActivityMs = now()
                     target = current
                     packet = Mqtt5Wire.encodeConnect(clientId, subscription)
                 }
@@ -339,6 +363,7 @@ private class AttemptSession(
                 socket = opened
                 if (wsOpened && !connectSent) {
                     connectSent = true
+                    lastActivityMs = now()
                     packet = Mqtt5Wire.encodeConnect(clientId, subscription)
                 }
             }
@@ -349,6 +374,20 @@ private class AttemptSession(
         } else if (sendBytes != null) {
             sendPacket(opened, sendBytes)
         }
+    }
+
+    fun maybeKeepAlive() {
+        var target: QrSocket? = null
+        synchronized(lock) {
+            if (closed || !subscribeSent || terminalFailure != null) return
+            val current = socket ?: return
+            val currentTime = now()
+            if (currentTime - lastActivityMs < keepAliveIntervalMs) return
+            lastActivityMs = currentTime
+            target = current
+        }
+        val activeSocket = target ?: return
+        sendPacket(activeSocket, Mqtt5Wire.encodePingReq())
     }
 
     fun drainNext(): QrEvent? {
@@ -425,6 +464,7 @@ private class AttemptSession(
                     markFailedLocked(Signal.NETWORK)
                 } else if (!subscribeSent) {
                     subscribeSent = true
+                    lastActivityMs = now()
                     outgoing.add(Mqtt5Wire.encodeSubscribe(1, subscription))
                 }
             }
@@ -443,6 +483,7 @@ private class AttemptSession(
                     return
                 }
                 if (publish.qos == 1 && publish.packetId != null) {
+                    lastActivityMs = now()
                     outgoing.add(Mqtt5Wire.encodePubAck(publish.packetId))
                 }
                 if (publish.topic != subscription.topic) return
@@ -491,6 +532,7 @@ internal object Mqtt5Wire {
     const val TYPE_PUBACK = 4
     const val TYPE_SUBSCRIBE = 8
     const val TYPE_SUBACK = 9
+    const val TYPE_PINGREQ = 12
     const val TYPE_PINGRESP = 13
     const val TYPE_DISCONNECT = 14
 
@@ -564,6 +606,11 @@ internal object Mqtt5Wire {
         2,
         ((packetId ushr 8) and 0xFF).toByte(),
         (packetId and 0xFF).toByte()
+    )
+
+    fun encodePingReq(): ByteArray = byteArrayOf(
+        (TYPE_PINGREQ shl 4).toByte(),
+        0
     )
 
     fun tryDecodeFrame(data: ByteArray, start: Int): FrameResult {

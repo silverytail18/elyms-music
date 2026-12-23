@@ -14,9 +14,7 @@ import my.elyms.music.data.catalog.musicCatalog
 import my.elyms.music.data.lyrics.publicLyrics
 import my.elyms.music.domain.*
 import my.elyms.music.playback.*
-import my.elyms.music.rustbridge.RustBlockTransformerFactory
 import my.elyms.music.source.PlaybackSources
-import my.elyms.music.source.SessionBinder
 import my.elyms.music.sourceapi.PlaybackSourcePort
 
 /** 实登层在恢复会话或登录提交时一次提供整组能力。宿主不保存身份材料。 */
@@ -68,7 +66,14 @@ class ElymsApplication : Application(), PlaybackOwner {
                         try {
                             withContext(Dispatchers.IO) { backend.logout(expected) }
                         } finally {
-                            synchronizeAccount()
+                            try {
+                                synchronizeAccount()
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (_: Exception) {
+                                // 无法确认退出后状态时保持断开，不误删既有实名数据。
+                                disconnect()
+                            }
                         }
                     }
                 }
@@ -90,15 +95,16 @@ class ElymsApplication : Application(), PlaybackOwner {
         super.onCreate()
         ensurePlaybackNotificationChannel(this)
         active = guest
-        val runtime = AccountRuntime.create(filesDir.resolve("account"))
-        val bridge = RustBlockTransformerFactory()
+        val runtime = AccountRuntime.create(
+            vaultDirectory = filesDir.resolve("account"),
+            onCorruptedRecovery = { isolateResidualAccountPartitions(filesDir, cacheDir) }
+        )
         installAccountServices(object : AccountServices {
             override val accounts = runtime.accounts
             override fun newQrLogin() = runtime.newQrLogin()
             override val catalog = runtime.catalog
             override val lyrics = runtime.lyrics
-            override fun sources(scope: AccountScope): PlaybackSourcePort =
-                PlaybackSources(runtime.playbackApi(scope), SessionBinder(bridge::bind))
+            override fun sources(scope: AccountScope): PlaybackSourcePort = runtime.sources(scope)
         })
     }
 

@@ -57,10 +57,19 @@ class QrLoginMachineTest {
     private lateinit var machine: QrLoginMachine
     private val id get() = machine.snapshot.attemptId!!
 
-    private fun TestScope.setup(probe: CandidateProbe = CandidateProbe { fakeIdentity() }) {
+    private val publishedNicknames = mutableListOf<Pair<String, String>>()
+
+    private fun TestScope.setup(probe: CandidateProbe = CandidateProbe { fakeIdentity(confirmed = false) }) {
         gateway = FakeQrGateway { testScheduler.currentTime }
-        machine = QrLoginMachine(this, vault, gateway, CandidateVerifier(probe),
-            PollSpec(10, 45), now = { testScheduler.currentTime })
+        machine = QrLoginMachine(
+            scope = this,
+            vault = vault,
+            gateway = gateway,
+            verifier = CandidateVerifier(probe),
+            spec = PollSpec(10, 45),
+            now = { testScheduler.currentTime },
+            onCommittedNickname = { account, nick -> publishedNicknames.add(account to nick) }
+        )
         machine.submit(Start)
     }
 
@@ -75,28 +84,152 @@ class QrLoginMachineTest {
         }
     }
 
-    @Test fun commitsOnceAndRestores() = runTest {
+    @Test fun commitsOnlyAfterExplicitCandidateConfirmationAndRestores() = runTest {
         setup {
             assertEquals(CandidateVerify, machine.snapshot.state)
-            fakeIdentity()
+            fakeIdentity(confirmed = false)
         }
         runCurrent()
         assertEquals(ChallengeReady, machine.snapshot.state)
         assertEquals("ZGVtbw==", machine.snapshot.payload)
         advanceTimeBy(11)
         assertEquals(Scanned, machine.snapshot.state)
+        advanceTimeBy(11)
+        runCurrent()
+        assertEquals(CandidateConfirm, machine.snapshot.state)
+        assertEquals("demo", machine.snapshot.candidateNickname)
+        val token = requireNotNull(machine.snapshot.candidateToken)
+        assertNull(machine.snapshot.payload)
+        // 未确认前不得提交会话，也不得提前发布昵称
+        assertEquals(State.INACTIVE, vault.pointer().state)
+        assertTrue(publishedNicknames.isEmpty())
+
+        // 错令牌或错尝试号被拒收，仍停留在待确认
+        machine.submit(ConfirmCandidate("wrong-attempt", token))
+        machine.submit(ConfirmCandidate(id, "wrong-token"))
+        runCurrent()
+        assertEquals(CandidateConfirm, machine.snapshot.state)
+        assertEquals(State.INACTIVE, vault.pointer().state)
+
+        // 绑定本次尝试与候选的显式确认后才提交并发布昵称
+        machine.submit(ConfirmCandidate(id, token))
         advanceUntilIdle()
         assertEquals(Committed, machine.snapshot.state)
         assertNull(machine.snapshot.payload)
+        assertNull(machine.snapshot.candidateToken)
         assertEquals(listOf(10L, 20L), gateway.polls)
         assertEquals(1, gateway.exchanges)
         assertEquals(1, gateway.closed)
         assertArrayEquals(byteArrayOf(0, 0), gateway.bytes)
+        assertEquals(listOf("7" to "demo"), publishedNicknames)
         val restarted = AccountVault(store, keys)
         val active = restarted.pointer()
         assertEquals(Channel.QR, active.channel)
         assertEquals(1L, active.generation)
         assertTrue(restarted.withSession(active) { assertArrayEquals(byteArrayOf(4, 5), it) })
+    }
+
+    @Test fun unconfirmedCancelledRefreshedAndMismatchedCandidatePreserveOldSessionAndNickname() = runTest {
+        val old = vault.login(0, "old", Channel.QQ_OAUTH, byteArrayOf(2))
+        val sharedNicknames = mutableMapOf("old" to "旧账号昵称")
+
+        fun TestScope.setupWithShared(probe: CandidateProbe) {
+            gateway = FakeQrGateway { testScheduler.currentTime }
+            machine = QrLoginMachine(
+                scope = this,
+                vault = vault,
+                gateway = gateway,
+                verifier = CandidateVerifier(probe),
+                spec = PollSpec(10, 45),
+                now = { testScheduler.currentTime },
+                onCommittedNickname = { account, nick -> sharedNicknames[account] = nick }
+            )
+            machine.submit(Start)
+        }
+
+        // 1. 未确认直到过期：保留旧会话与昵称，清零候选字节
+        setupWithShared { fakeIdentity(confirmed = false) }
+        advanceTimeBy(22)
+        runCurrent()
+        assertEquals(CandidateConfirm, machine.snapshot.state)
+        assertEquals(old, vault.pointer())
+        assertEquals(mapOf("old" to "旧账号昵称"), sharedNicknames)
+        advanceUntilIdle()
+        assertEquals(Expired, machine.snapshot.state)
+        assertEquals(old, vault.pointer())
+        assertEquals(mapOf("old" to "旧账号昵称"), sharedNicknames)
+        assertArrayEquals(byteArrayOf(0, 0), gateway.bytes)
+
+        // 2. 在待确认态主动取消：保留旧会话与昵称，清零候选字节
+        setupWithShared { fakeIdentity(confirmed = false) }
+        advanceTimeBy(22)
+        runCurrent()
+        assertEquals(CandidateConfirm, machine.snapshot.state)
+        machine.submit(Cancel(id))
+        advanceUntilIdle()
+        assertEquals(Cancelled, machine.snapshot.state)
+        assertEquals(old, vault.pointer())
+        assertEquals(mapOf("old" to "旧账号昵称"), sharedNicknames)
+        assertArrayEquals(byteArrayOf(0, 0), gateway.bytes)
+
+        // 3. 换码后旧尝试的确认命令失效：保留旧会话，仅对新尝试与新候选确认后才提交
+        setupWithShared { fakeIdentity(confirmed = false) }
+        advanceTimeBy(22)
+        runCurrent()
+        assertEquals(CandidateConfirm, machine.snapshot.state)
+        val staleAttempt = id
+        val staleToken = requireNotNull(machine.snapshot.candidateToken)
+        gateway.reply = {
+            if (gateway.polls.size % 2 == 1) QrEvent(it, "scanned") else confirmation(it)
+        }
+        machine.submit(Refresh(staleAttempt))
+        runCurrent()
+        // 对旧尝试提交确认应被忽略
+        machine.submit(ConfirmCandidate(staleAttempt, staleToken))
+        runCurrent()
+        assertEquals(ChallengeReady, machine.snapshot.state)
+        assertEquals(old, vault.pointer())
+        assertEquals(mapOf("old" to "旧账号昵称"), sharedNicknames)
+
+        // 新尝试到达待确认态后，拿旧令牌确认仍失效
+        advanceTimeBy(22)
+        runCurrent()
+        assertEquals(CandidateConfirm, machine.snapshot.state)
+        val newAttempt = id
+        val newToken = requireNotNull(machine.snapshot.candidateToken)
+        assertNotEquals(staleAttempt, newAttempt)
+        assertNotEquals(staleToken, newToken)
+        machine.submit(ConfirmCandidate(staleAttempt, staleToken))
+        machine.submit(ConfirmCandidate(newAttempt, staleToken))
+        runCurrent()
+        assertEquals(CandidateConfirm, machine.snapshot.state)
+        assertEquals(old, vault.pointer())
+        machine.submit(Cancel(newAttempt))
+        advanceUntilIdle()
+        assertEquals(old, vault.pointer())
+        assertEquals(mapOf("old" to "旧账号昵称"), sharedNicknames)
+
+        // 4. 私单归属不符：直接拒收，不进入待确认，保留旧会话与昵称
+        setupWithShared { fakeIdentity(confirmed = false, privateOwner = "999") }
+        advanceUntilIdle()
+        assertEquals(Interrupted, machine.snapshot.state)
+        assertEquals(old, vault.pointer())
+        assertEquals(mapOf("old" to "旧账号昵称"), sharedNicknames)
+        assertArrayEquals(byteArrayOf(0, 0), gateway.bytes)
+
+        // 5. 待确认期间账号代次变化（例如并发退出）：提交前复核代次并拒绝
+        setupWithShared { fakeIdentity(confirmed = false) }
+        advanceTimeBy(22)
+        runCurrent()
+        assertEquals(CandidateConfirm, machine.snapshot.state)
+        val attemptBeforeLogout = id
+        val tokenBeforeLogout = requireNotNull(machine.snapshot.candidateToken)
+        assertTrue(vault.logout(old.generation))
+        machine.submit(ConfirmCandidate(attemptBeforeLogout, tokenBeforeLogout))
+        advanceUntilIdle()
+        assertEquals(Interrupted, machine.snapshot.state)
+        assertEquals(State.INACTIVE, vault.pointer().state)
+        assertEquals(mapOf("old" to "旧账号昵称"), sharedNicknames)
     }
 
     @Test fun boundedPollingExpiresUntilExplicitRefresh() = runTest {

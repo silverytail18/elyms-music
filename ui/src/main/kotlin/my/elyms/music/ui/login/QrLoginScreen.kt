@@ -71,6 +71,7 @@ fun createQrLoginRenderFrame(
             val dispatched = when (uiState.primaryAction) {
                 QrLoginPrimaryAction.Start -> dispatcher.start(renderedSnapshot)
                 QrLoginPrimaryAction.Refresh -> dispatcher.refresh(renderedSnapshot)
+                QrLoginPrimaryAction.ConfirmCandidate -> dispatcher.confirmCandidate(renderedSnapshot)
                 QrLoginPrimaryAction.None -> false
             }
             onAfterCommand()
