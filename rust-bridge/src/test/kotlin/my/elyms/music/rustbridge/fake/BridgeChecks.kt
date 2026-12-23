@@ -10,7 +10,10 @@ import my.elyms.music.rustbridge.BridgeFailure
 import my.elyms.music.rustbridge.MaterialHandle
 import my.elyms.music.rustbridge.NativeBindings
 import my.elyms.music.rustbridge.NativeBridgeOps
+import my.elyms.music.rustbridge.RustBlockTransformerFactory
 import my.elyms.music.rustbridge.RustSessionBridge
+import my.elyms.music.sourceapi.FailureKind
+import my.elyms.music.sourceapi.StreamFailure
 
 private fun expect(reason: BridgeError, action: () -> Unit) {
     try {
@@ -486,10 +489,59 @@ private fun checkRustBridgeConcurrency() {
     check(destroySawFinished.get() == 1) { "Native destroy must run after decryptInPlace completes" }
 }
 
+private fun checkRustBlockTransformerFactory() {
+    // 1. 生产工厂在缺少原生库时必须严格失败关闭为 StreamFailure(DECRYPTION)，不附原始异常。
+    val productionFactory = RustBlockTransformerFactory()
+    for (material in listOf(ByteArray(0), byteArrayOf(7, 11, 13))) {
+        val err = runCatching { productionFactory.bind(material) }.exceptionOrNull()
+        check(err is StreamFailure && err.kind == FailureKind.DECRYPTION && err.cause == null) {
+            "Expected fail-closed StreamFailure(DECRYPTION), got $err"
+        }
+    }
+
+    // 2. 注入受控桥后端：验证变换、失败清零缓冲区与幂等关闭。
+    var failProcess = false
+    val ops = StubNativeBridgeOps(
+        onCreate = { 77L },
+        onProcess = { _, offset, block ->
+            if (failProcess) {
+                NativeBindings.STATUS_PROCESSING_FAILED
+            } else {
+                for (i in block.indices) {
+                    block[i] = (block[i].toInt() xor ((offset + i) and 0xFFL).toInt()).toByte()
+                }
+                NativeBindings.STATUS_OK
+            }
+        },
+        onDestroy = { NativeBindings.STATUS_OK },
+    )
+    val factory = RustBlockTransformerFactory(RustSessionBridge(ops))
+    val transformer = factory.bind(byteArrayOf(3, 5, 7))
+    val data = byteArrayOf(0x11, 0x22, 0x33)
+    transformer.transform(1L, data)
+    transformer.transform(1L, data)
+    check(data.contentEquals(byteArrayOf(0x11, 0x22, 0x33)))
+
+    failProcess = true
+    val badBuf = byteArrayOf(0x55, 0x66)
+    val procErr = runCatching { transformer.transform(0L, badBuf) }.exceptionOrNull()
+    check(procErr is StreamFailure && procErr.kind == FailureKind.DECRYPTION && procErr.cause == null)
+    check(badBuf.all { it == 0.toByte() }) { "Failed transform buffer must be zeroized" }
+    check(ops.destroyCalls.get() == 1) { "PROCESSING_FAILED must destroy session" }
+
+    // 销毁后幂等关闭且拒绝后续变换
+    transformer.close()
+    transformer.close()
+    check(ops.destroyCalls.get() == 1)
+    val afterClose = runCatching { transformer.transform(0L, byteArrayOf(1)) }.exceptionOrNull()
+    check(afterClose is StreamFailure && afterClose.kind == FailureKind.DECRYPTION)
+}
+
 fun main() {
     checkFakeContract()
     checkRustBridgeMissingLibrary()
     checkRustBridgeStatusMappingAndZeroize()
     checkRustBridgeDestroyFailureRecovery()
     checkRustBridgeConcurrency()
+    checkRustBlockTransformerFactory()
 }

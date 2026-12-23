@@ -1,6 +1,7 @@
 package my.elyms.music.source
 
 import java.util.concurrent.CancellationException
+import my.elyms.music.data.protocol.PlaybackApi
 import my.elyms.music.domain.Availability
 import my.elyms.music.domain.Quality
 import my.elyms.music.domain.Refusal
@@ -11,8 +12,8 @@ import my.elyms.music.sourceapi.PlaybackSourcePort
 import my.elyms.music.sourceapi.PreparedPlayback
 import my.elyms.music.sourceapi.StreamFailure
 
-/** 仅在取源模块绑定。适配者同步借用材料，返回已独立拥有会话的能力。 */
-internal fun interface SessionBinder {
+/** 受控会话绑定能力。适配者同步借用材料，返回已独立拥有解密会话的能力。 */
+fun interface SessionBinder {
     fun bind(material: ByteArray): BlockTransformer
 }
 
@@ -47,9 +48,16 @@ class PlaybackSources internal constructor(
     private val transport: (Ticket) -> VersionedBytes,
     private val allowDisk: Boolean = false
 ) : PlaybackSourcePort {
-    // SessionBridge 目前只在桥模块内可见。未装配时失败关闭，不回退到普通流。
+    // 无参匿名构造：未装配解密桥时失败关闭，不回退到普通流。
     constructor() : this(PlaybackResolver()::resolve,
         SessionBinder { throw StreamFailure(FailureKind.DECRYPTION) }, ::HttpBytes)
+
+    /** 接受同代授权 [PlaybackApi] 与受控 [SessionBinder] 的生产装配入口。 */
+    constructor(
+        api: PlaybackApi,
+        sessions: SessionBinder,
+        allowDisk: Boolean = false
+    ) : this(PlaybackResolver(api)::resolve, sessions, ::HttpBytes, allowDisk)
 
     override suspend fun prepare(trackId: Long, quality: Quality): PreparedPlayback = try {
         val result = resolve(trackId, quality)

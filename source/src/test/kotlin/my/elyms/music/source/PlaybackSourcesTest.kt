@@ -2,6 +2,7 @@ package my.elyms.music.source
 
 import java.net.URI
 import kotlinx.coroutines.test.runTest
+import my.elyms.music.data.protocol.PlaybackApi
 import my.elyms.music.domain.Availability
 import my.elyms.music.domain.Quality
 import my.elyms.music.domain.Refusal
@@ -86,5 +87,12 @@ class PlaybackSourcesTest {
             206 to "bytes 2-3/8", 206 to "bytes 2-4/4", 206 to "bytes 2-4/*")) {
             assertThrows(IllegalArgumentException::class.java) { validateRange(code, range, 3, 2, 3) }
         }
+    }
+
+    @Test fun publicFactoryAcceptsApiAndSessionBinder() {
+        val binder = SessionBinder { throw StreamFailure(FailureKind.DECRYPTION) }
+        val sources = PlaybackSources(PlaybackApi(), binder)
+        assertNotNull(sources)
+        assertNotNull(PlaybackSources())
     }
 }

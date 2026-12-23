@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package my.elyms.music.rustbridge
 
+import my.elyms.music.sourceapi.BlockTransformer
+import my.elyms.music.sourceapi.FailureKind
+import my.elyms.music.sourceapi.StreamFailure
+
 /** 仅桥内持有的能力对象。禁止序列化、记录或向 UI、domain 传递。 */
 internal class MaterialHandle private constructor(
     private var bytes: ByteArray?,
@@ -63,4 +67,66 @@ internal interface SessionBridge {
      * 空或外来句柄为空操作。调用方须在 finally 中执行。
      */
     fun destroySession(session: SessionHandle?)
+}
+
+/**
+ * 供宿主组合根向 `:source` 注入的最小受控解密会话工厂。
+ * 同步借用调用方材料构造独立拥有的 [BlockTransformer]，内部立即清零临时副本；
+ * 不向外暴露原生句柄、桥内部错误或原始密钥材料，原生库缺失或失败时严格失败关闭。
+ */
+class RustBlockTransformerFactory internal constructor(
+    private val bridge: SessionBridge,
+) {
+    constructor() : this(RustSessionBridge())
+
+    fun bind(material: ByteArray): BlockTransformer {
+        if (material.isEmpty()) throw StreamFailure(FailureKind.DECRYPTION)
+        val handle = MaterialHandle.fromBytes(material)
+        val session = try {
+            bridge.createSession(handle)
+        } catch (_: BridgeFailure) {
+            throw StreamFailure(FailureKind.DECRYPTION)
+        } catch (_: Exception) {
+            throw StreamFailure(FailureKind.DECRYPTION)
+        } finally {
+            handle.clear()
+        }
+        return BridgedBlockTransformer(bridge, session)
+    }
+}
+
+private class BridgedBlockTransformer(
+    private val bridge: SessionBridge,
+    private var session: SessionHandle?,
+) : BlockTransformer {
+    @Synchronized
+    override fun transform(offset: Long, block: ByteArray) {
+        val current = session ?: throw StreamFailure(FailureKind.DECRYPTION)
+        try {
+            bridge.decryptInPlace(current, offset, block)
+        } catch (failure: BridgeFailure) {
+            block.fill(0)
+            if (failure.reason == BridgeError.PROCESSING_FAILED) {
+                close()
+            }
+            throw StreamFailure(FailureKind.DECRYPTION)
+        } catch (_: Exception) {
+            block.fill(0)
+            close()
+            throw StreamFailure(FailureKind.DECRYPTION)
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        val current = session ?: return
+        try {
+            bridge.destroySession(current)
+            session = null
+        } catch (_: BridgeFailure) {
+            // 释放失败保留句柄以便重试；不向调用方泄露桥内部异常。
+        } catch (_: Exception) {
+            // 同上。
+        }
+    }
 }
