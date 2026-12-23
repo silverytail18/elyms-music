@@ -124,59 +124,61 @@ internal class FileVaultStore(
         return result.toByteArray()
     }
 
-    private fun decode(bytes: ByteArray): VaultImage? = try {
-        if (bytes.size < HEADER_BYTES) return null
-        val input = DataInputStream(ByteArrayInputStream(bytes))
-        if (input.readInt() != MAGIC || input.readInt() != VERSION) return null
-        val expectedCrc = input.readInt()
-        val actualCrc = CRC32().apply { update(bytes, HEADER_BYTES, bytes.size - HEADER_BYTES) }.value.toInt()
-        if (expectedCrc != actualCrc) return null
+    private fun decode(bytes: ByteArray): VaultImage? {
+        return try {
+            if (bytes.size < HEADER_BYTES) return null
+            val input = DataInputStream(ByteArrayInputStream(bytes))
+            if (input.readInt() != MAGIC || input.readInt() != VERSION) return null
+            val expectedCrc = input.readInt()
+            val actualCrc = CRC32().apply { update(bytes, HEADER_BYTES, bytes.size - HEADER_BYTES) }.value.toInt()
+            if (expectedCrc != actualCrc) return null
 
-        val counter = input.readLong()
-        val generation = input.readLong()
-        val stateOrdinal = input.readUnsignedByte()
-        val accountKey = input.readOptionalUtf()
-        val revision = input.readLong()
-        val channelRaw = input.readByte().toInt()
-        val rowCount = input.readInt()
+            val counter = input.readLong()
+            val generation = input.readLong()
+            val stateOrdinal = input.readUnsignedByte()
+            val accountKey = input.readOptionalUtf()
+            val revision = input.readLong()
+            val channelRaw = input.readByte().toInt()
+            val rowCount = input.readInt()
 
-        if (counter < 0L || generation != counter || revision < 0L) return null
-        val state = State.entries.getOrNull(stateOrdinal) ?: return null
-        val channel = when (channelRaw) {
-            NO_CHANNEL -> null
-            else -> Channel.entries.getOrNull(channelRaw) ?: return null
+            if (counter < 0L || generation != counter || revision < 0L) return null
+            val state = State.entries.getOrNull(stateOrdinal) ?: return null
+            val channel = when (channelRaw) {
+                NO_CHANNEL -> null
+                else -> Channel.entries.getOrNull(channelRaw) ?: return null
+            }
+            if (state == State.ACTIVE && (accountKey.isNullOrBlank() || channel == null || generation <= 0L)) {
+                return null
+            }
+            if (rowCount !in 0..MAX_ROWS) return null
+
+            val rows = List(rowCount) {
+                val rowAccount = input.readUTF()
+                val rowGen = input.readLong()
+                val rowRev = input.readLong()
+                val rowSchema = input.readInt()
+                val rowAlias = input.readUTF()
+                val iv = input.readBytesWithLength(MAX_META_BYTES)
+                val ciphertext = input.readBytesWithLength(MAX_CIPHERTEXT_BYTES)
+                val tag = input.readBytesWithLength(MAX_META_BYTES)
+                SealedRow(rowAccount, rowGen, rowRev, rowSchema, rowAlias, iv, ciphertext, tag)
+            }
+            if (input.available() != 0) return null
+
+            VaultImage(
+                active = Active(
+                    accountKey = accountKey,
+                    generation = generation,
+                    state = state,
+                    revision = revision,
+                    channel = channel
+                ),
+                counter = counter,
+                rows = rows
+            )
+        } catch (_: Exception) {
+            null
         }
-        if (state == State.ACTIVE && (accountKey.isNullOrBlank() || channel == null || generation <= 0L)) {
-            return null
-        }
-        if (rowCount !in 0..MAX_ROWS) return null
-
-        val rows = List(rowCount) {
-            val rowAccount = input.readUTF()
-            val rowGen = input.readLong()
-            val rowRev = input.readLong()
-            val rowSchema = input.readInt()
-            val rowAlias = input.readUTF()
-            val iv = input.readBytesWithLength(MAX_META_BYTES)
-            val ciphertext = input.readBytesWithLength(MAX_CIPHERTEXT_BYTES)
-            val tag = input.readBytesWithLength(MAX_META_BYTES)
-            SealedRow(rowAccount, rowGen, rowRev, rowSchema, rowAlias, iv, ciphertext, tag)
-        }
-        if (input.available() != 0) return null
-
-        VaultImage(
-            active = Active(
-                accountKey = accountKey,
-                generation = generation,
-                state = state,
-                revision = revision,
-                channel = channel
-            ),
-            counter = counter,
-            rows = rows
-        )
-    } catch (_: Exception) {
-        null
     }
 
     private fun DataOutputStream.writeOptionalUtf(value: String?) {

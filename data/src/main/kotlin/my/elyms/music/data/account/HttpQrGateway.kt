@@ -351,9 +351,11 @@ private class AttemptSession(
         }
     }
 
-    fun drainNext(): QrEvent? = synchronized(lock) {
-        if (closed) return null
-        events.removeFirstOrNull() ?: terminalFailure?.also { terminalFailure = null }
+    fun drainNext(): QrEvent? {
+        return synchronized(lock) {
+            if (closed) return@synchronized null
+            events.removeFirstOrNull() ?: terminalFailure?.also { terminalFailure = null }
+        }
     }
 
     fun close() {
