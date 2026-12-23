@@ -65,6 +65,7 @@ fun CatalogShellScreen(
     onTrackClick: ((CatalogRowItem) -> Unit)? = null,
     headerActions: @Composable () -> Unit = {},
     recommendations: (@Composable () -> Unit)? = null,
+    search: (@Composable () -> Unit)? = null,
 ) {
     // Isolate controller, collected state, and coroutines strictly by (scope, catalogPort)
     // so switching account or generation never shows stale data or runs stale click coroutines.
@@ -125,6 +126,7 @@ fun CatalogShellScreen(
             onTrackClick = onTrackClick,
             headerActions = headerActions,
             recommendations = recommendations,
+            search = search,
             isHistoryOpen = isHistoryOpen && historyPort != null,
             onOpenHistory = historyPort?.let { { isHistoryOpen = true } },
             onCloseHistory = { isHistoryOpen = false },
@@ -159,6 +161,7 @@ fun CatalogShellContent(
     onTrackClick: ((CatalogRowItem) -> Unit)? = null,
     headerActions: @Composable () -> Unit = {},
     recommendations: (@Composable () -> Unit)? = null,
+    search: (@Composable () -> Unit)? = null,
 ) {
     val isInHistory = uiState.selectedTab == AppTab.Mine &&
         isHistoryOpen &&
@@ -223,7 +226,7 @@ fun CatalogShellContent(
                         description = "推荐页占位，后续版本接入",
                     )
 
-                    AppTab.Search -> PlaceholderTabPane(
+                    AppTab.Search -> if (search != null) search() else PlaceholderTabPane(
                         title = AppTab.Search.title,
                         description = "搜索页占位，后续版本接入",
                     )

@@ -25,6 +25,7 @@ import my.elyms.music.ui.player.PlayerScreen
 import my.elyms.music.ui.player.PlayerUiController
 import my.elyms.music.ui.player.motion.AnimationLevel
 import my.elyms.music.ui.player.motion.PlayerExpandableContainer
+import my.elyms.music.ui.search.SearchScreen
 import my.elyms.music.ui.settings.SettingsScreen
 
 class MainActivity : ComponentActivity() {
@@ -124,6 +125,13 @@ internal fun MusicHost(
                         if (settings != null) TextButton(onClick = { inSettings = true }) { Text("设置") }
                     },
                     recommendations = { PublicCatalogHost(generation.catalog, generation.scope, select) },
+                    search = {
+                        SearchScreen(
+                            browsePort = generation.catalog,
+                            scope = generation.scope,
+                            onTrackClick = select,
+                        )
+                    },
                     modifier = Modifier.padding(bottom = barHeight)
                 )
                 if (ports != null) key(ports) {
