@@ -1,0 +1,407 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
+package my.elyms.music.data.account
+
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import my.elyms.music.data.protocol.QrCookies
+import my.elyms.music.data.protocol.QrRequests
+import my.elyms.music.data.protocol.QrValue
+import my.elyms.music.data.protocol.Signal
+import my.elyms.music.data.protocol.wire
+import my.elyms.music.domain.AccountScope
+import my.elyms.music.domain.LyricsResult
+import my.elyms.music.domain.QrLoginCommand
+import my.elyms.music.domain.QrLoginState
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class HttpQrGatewayTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    private class FakeQrSocket(
+        val url: String,
+        val listener: QrSocketListener
+    ) : QrSocket {
+        val sent = mutableListOf<ByteArray>()
+        var closed = false
+            private set
+
+        override fun send(bytes: ByteArray): Boolean {
+            if (closed) return false
+            sent.add(bytes.copyOf())
+            return true
+        }
+
+        override fun close() {
+            closed = true
+        }
+    }
+
+    private class FakeQrSocketFactory : QrSocketFactory {
+        val opened = mutableListOf<FakeQrSocket>()
+        var autoOpen = true
+
+        override fun open(url: String, listener: QrSocketListener): QrSocket {
+            val socket = FakeQrSocket(url, listener)
+            opened.add(socket)
+            if (autoOpen) listener.onOpen()
+            return socket
+        }
+    }
+
+    @Test fun createAndExchangeBuildWireRequestsAndClassifyStops() = runTest {
+        val requests = mutableListOf<String>()
+        val sender = AccountHttpSender { _, body, cookie ->
+            assertNull(cookie)
+            requests.add(body)
+            val root = wire.parseToJsonElement(body).jsonObject
+            val call = root.getValue("req_0").jsonObject
+            when (call.getValue("method").jsonPrimitive.content) {
+                "CreateQRCode" -> {
+                    val comm = root.getValue("comm").jsonObject
+                    assertEquals(23, comm.getValue("ct").jsonPrimitive.int)
+                    assertEquals(0, comm.getValue("cv").jsonPrimitive.int)
+                    val param = call.getValue("param").jsonObject
+                    assertEquals("qqmusic", param.getValue("tmeAppID").jsonPrimitive.content)
+                    HttpResponse(
+                        200,
+                        """{"code":0,"req_0":{"code":0,"data":{"qrcode":"data:image/png;base64,ZGVtbw==","qrcodeID":"qr-synthetic-1"}}}"""
+                    )
+                }
+                "Login" -> {
+                    val comm = root.getValue("comm").jsonObject
+                    assertEquals(6, comm.getValue("tmeLoginType").jsonPrimitive.int)
+                    val param = call.getValue("param").jsonObject
+                    assertEquals(77L, param.getValue("musicid").jsonPrimitive.content.toLong())
+                    assertEquals("qr-synthetic-1", param.getValue("qrCodeID").jsonPrimitive.content)
+                    assertEquals("synthetic_qr_token", param.getValue("token").jsonPrimitive.content)
+                    HttpResponse(
+                        200,
+                        """{"code":0,"req_0":{"code":0,"data":{
+                            "musicid":77,"str_musicid":"77","musickey":"synthetic_session_key",
+                            "encryptUin":"enc_77","loginType":2,"nick":"扫码用户"}}}"""
+                    )
+                }
+                else -> error("Unexpected method")
+            }
+        }
+        val gateway = HttpQrGateway(sender, FakeQrSocketFactory())
+        val challenge = gateway.create("attempt-1")
+        assertEquals("qr-synthetic-1", challenge.image.qrcodeID)
+        assertEquals("ZGVtbw==", challenge.image.qrcode.substringAfterLast(','))
+
+        val exchangeReq = QrRequests.exchange(
+            "qr-synthetic-1",
+            QrCookies(QrValue("77"), QrValue("synthetic_qr_token"))
+        )
+        val candidate = gateway.exchange(exchangeReq)
+        assertEquals("77", candidate.account)
+        val stored = decodeStoredSession(candidate.bytes)
+        assertEquals(77L, stored.session.musicid)
+        assertEquals("synthetic_session_key", stored.session.musickey)
+        assertEquals("enc_77", stored.session.encryptUin)
+        assertEquals("扫码用户", stored.nickname)
+        assertEquals(2, requests.size)
+
+        // 地区拒绝与挑战停机分类传播 AuthStopped
+        val regionGw = HttpQrGateway(AccountHttpSender { _, _, _ -> HttpResponse(451, "") }, FakeQrSocketFactory())
+        assertEquals(StopReason.REGION, runCatching { regionGw.create("a") }.exceptionOrNull().let { (it as AuthStopped).reason })
+
+        val rateGw = HttpQrGateway(AccountHttpSender { _, _, _ -> HttpResponse(429, "") }, FakeQrSocketFactory())
+        assertEquals(StopReason.RATE_LIMIT, runCatching { rateGw.create("b") }.exceptionOrNull().let { (it as AuthStopped).reason })
+
+        val challengeGw = HttpQrGateway(
+            AccountHttpSender { _, _, _ -> HttpResponse(200, """{"code":0,"req_0":{"code":20279}}""") },
+            FakeQrSocketFactory()
+        )
+        assertEquals(StopReason.CHALLENGE, runCatching { challengeGw.create("c") }.exceptionOrNull().let { (it as AuthStopped).reason })
+    }
+
+    @Test fun mqttHandshakeSyntheticFramesAndCloseCleanup() = runTest {
+        val sockets = FakeQrSocketFactory()
+        val gateway = HttpQrGateway(AccountHttpSender { _, _, _ -> error("no http") }, sockets)
+        val sub = QrRequests.Subscription("qr-demo-42")
+
+        // 首次 poll 建立一条 WebSocket 并发送 MQTT 5.0 CONNECT
+        assertNull(gateway.poll("attempt-a", sub))
+        assertEquals(1, sockets.opened.size)
+        val sock = sockets.opened.single()
+        assertEquals(QrRequests.socket, sock.url)
+        assertEquals(1, sock.sent.size)
+        val connectPacket = sock.sent[0]
+        assertEquals(0x10, connectPacket[0].toInt() and 0xFF)
+        val connectUtf8 = String(connectPacket, Charsets.UTF_8)
+        assertTrue(connectUtf8.contains("MQTT"))
+        assertTrue(connectUtf8.contains("pass"))
+        assertTrue(connectUtf8.contains("tmeAppID"))
+        assertTrue(connectUtf8.contains("qr-demo-42"))
+
+        // 注入 CONNACK(0) -> 自动发送 SUBSCRIBE
+        sock.listener.onBinary(buildConnAck(0))
+        assertEquals(2, sock.sent.size)
+        val subscribePacket = sock.sent[1]
+        assertEquals(0x82, subscribePacket[0].toInt() and 0xFF)
+        val subUtf8 = String(subscribePacket, Charsets.UTF_8)
+        assertTrue(subUtf8.contains("management.qrcode_login/qr-demo-42"))
+        assertTrue(subUtf8.contains("tmelogin"))
+        assertTrue(subUtf8.contains("unicast"))
+
+        // 注入 SUBACK(QoS 0 granted)
+        sock.listener.onBinary(buildSubAck(1, 0))
+        assertNull(gateway.poll("attempt-a", sub))
+
+        // 分片注入 scanned 推送（验证跨帧重组）与 QoS 1 cookies 推送（验证 PUBACK）
+        val scannedFrame = buildPublish(
+            topic = sub.topic,
+            qos = 0,
+            packetId = null,
+            userProps = mapOf("type" to "scanned"),
+            payload = ""
+        )
+        sock.listener.onBinary(scannedFrame.copyOfRange(0, 7))
+        assertNull(gateway.poll("attempt-a", sub))
+        sock.listener.onBinary(scannedFrame.copyOfRange(7, scannedFrame.size))
+
+        val cookiesFrame = buildPublish(
+            topic = sub.topic,
+            qos = 1,
+            packetId = 9,
+            userProps = mapOf("type" to "cookies"),
+            payload = """{"cookies":{"qqmusic_uin":{"value":"77"},"qqmusic_key":{"value":"synthetic_qr_key"}}}"""
+        )
+        sock.listener.onBinary(cookiesFrame)
+        assertEquals(3, sock.sent.size)
+        assertArrayEquals(byteArrayOf(0x40, 0x02, 0x00, 0x09), sock.sent[2])
+
+        val first = requireNotNull(gateway.poll("attempt-a", sub))
+        assertEquals("attempt-a", first.attemptId)
+        assertEquals("scanned", first.type)
+
+        val second = requireNotNull(gateway.poll("attempt-a", sub))
+        assertEquals("attempt-a", second.attemptId)
+        assertEquals("cookies", second.type)
+        assertEquals("77", second.payload.cookies?.qqmusic_uin?.value)
+        assertEquals("synthetic_qr_key", second.payload.cookies?.qqmusic_key?.value)
+
+        // close 后立即关闭底层连接，幂等且不再重开
+        gateway.close("attempt-a")
+        gateway.close("attempt-a")
+        assertTrue(sock.closed)
+        assertNull(gateway.poll("attempt-a", sub))
+        assertEquals(1, sockets.opened.size)
+    }
+
+    @Test fun socketErrorsAndMalformedFramesProduceClassifiedSignals() = runTest {
+        val sockets = FakeQrSocketFactory()
+        val gateway = HttpQrGateway(AccountHttpSender { _, _, _ -> error("no http") }, sockets)
+        val sub = QrRequests.Subscription("qr-err-1")
+
+        assertNull(gateway.poll("a-region", sub))
+        sockets.opened.last().listener.onFailure(451)
+        val regionEvent = requireNotNull(gateway.poll("a-region", sub))
+        assertTrue(Signal.REGION in regionEvent.signals)
+
+        assertNull(gateway.poll("a-rate", sub))
+        sockets.opened.last().listener.onFailure(429)
+        val rateEvent = requireNotNull(gateway.poll("a-rate", sub))
+        assertTrue(Signal.RATE_LIMIT in rateEvent.signals)
+
+        assertNull(gateway.poll("a-malformed", sub))
+        sockets.opened.last().listener.onBinary(byteArrayOf(0x36, 0x02, 0x00, 0x00)) // QoS 3 非法
+        val badEvent = requireNotNull(gateway.poll("a-malformed", sub))
+        assertTrue(Signal.MALFORMED in badEvent.signals)
+
+        gateway.close()
+        assertTrue(sockets.opened.all { it.closed })
+    }
+
+    @Test fun endToEndAccountRuntimeQrLoginCatalogLyricsAndPlaybackApi() = runTest {
+        val dir = temp.newFolder("runtime-e2e")
+        val keys = TestKeys()
+        val vault = AccountVault(FileVaultStore(dir), keys)
+        val sockets = FakeQrSocketFactory()
+        val sender = AccountHttpSender { _, body, cookie ->
+            val root = wire.parseToJsonElement(body).jsonObject
+            val call = root.getValue("req_0").jsonObject
+            val method = call.getValue("method").jsonPrimitive.content
+            when (method) {
+                "CreateQRCode" -> HttpResponse(
+                    200,
+                    """{"code":0,"req_0":{"code":0,"data":{"qrcode":"data:image/png;base64,ZGVtbw==","qrcodeID":"qr-e2e"}}}"""
+                )
+                "Login" -> HttpResponse(
+                    200,
+                    """{"code":0,"req_0":{"code":0,"data":{
+                        "musicid":505,"str_musicid":"505","musickey":"synthetic_e2e_key",
+                        "encryptUin":"enc_505","loginType":2}}}"""
+                )
+                "CgiGetDiss" -> {
+                    assertTrue(requireNotNull(cookie).contains("qm_keyst=synthetic_e2e_key"))
+                    HttpResponse(
+                        200,
+                        """{"code":0,"req_0":{"code":0,"data":{
+                            "dirinfo":{"id":10,"dirid":201,"title":"我喜欢","uin":"505","creator":{"musicid":505,"nick":"银拾测试"}},
+                            "songlist":[{"id":1234,"mid":"mid1234","title":"合成曲目"}],
+                            "songlist_size":1,"total_song_num":1,"hasmore":0,"code":0,"subcode":0}}}"""
+                    )
+                }
+                "GetPlaylistByUin" -> {
+                    assertTrue(requireNotNull(cookie).contains("qm_keyst=synthetic_e2e_key"))
+                    HttpResponse(
+                        200,
+                        """{"code":0,"req_0":{"code":0,"data":{
+                            "total":1,"bFinish":true,
+                            "v_playlist":[{"tid":20,"dirId":2,"dirName":"私有歌单","songNum":1,"uin":"505","creator":{"musicid":505,"nick":"银拾测试"}}]}}}"""
+                    )
+                }
+                "GetPlayLyricInfo" -> {
+                    assertTrue(requireNotNull(cookie).contains("qm_keyst=synthetic_e2e_key"))
+                    HttpResponse(
+                        200,
+                        """{"code":0,"req_0":{"code":0,"data":{"songID":1234,"lyric":""}}}"""
+                    )
+                }
+                "UrlGetVkey" -> {
+                    assertTrue(requireNotNull(cookie).contains("qm_keyst=synthetic_e2e_key"))
+                    val param = call.getValue("param").jsonObject
+                    assertEquals("505", param.getValue("uin").jsonPrimitive.content)
+                    HttpResponse(
+                        200,
+                        """{"code":0,"req_0":{"code":0,"data":{"retcode":0,"sip":[],"midurlinfo":[]}}}"""
+                    )
+                }
+                else -> error("Unexpected method $method")
+            }
+        }
+
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val runtime = AccountRuntime.assemble(
+            vault = vault,
+            sender = sender,
+            socketFactory = sockets,
+            workerScope = this,
+            now = { testScheduler.currentTime },
+            spec = PollSpec(intervalMs = 10, limitMs = 200),
+            ioDispatcher = dispatcher
+        )
+        assertNull(runtime.accounts.current())
+
+        val qr = runtime.newQrLogin()
+        qr.submit(QrLoginCommand.Start)
+        runCurrent()
+        assertEquals(QrLoginState.ChallengeReady, qr.snapshot.state)
+
+        // 第一次 poll 打开 WebSocket
+        advanceTimeBy(11)
+        val sock = sockets.opened.single()
+        sock.listener.onBinary(buildConnAck(0))
+        sock.listener.onBinary(buildSubAck(1, 0))
+        sock.listener.onBinary(
+            buildPublish("management.qrcode_login/qr-e2e", 0, null, mapOf("type" to "scanned"), "")
+        )
+        advanceTimeBy(11)
+        assertEquals(QrLoginState.Scanned, qr.snapshot.state)
+
+        sock.listener.onBinary(
+            buildPublish(
+                "management.qrcode_login/qr-e2e",
+                0,
+                null,
+                mapOf("type" to "cookies"),
+                """{"cookies":{"qqmusic_uin":{"value":"505"},"qqmusic_key":{"value":"synthetic_qr_t"}}}"""
+            )
+        )
+        advanceUntilIdle()
+        assertEquals(QrLoginState.Committed, qr.snapshot.state)
+        assertTrue(sock.closed)
+
+        val current = requireNotNull(runtime.accounts.current())
+        assertEquals(AccountScope("505", 1L), current.scope)
+        assertEquals("银拾测试", current.nickname)
+
+        // 实名目录、歌词与授权取源全部按同代鉴权工作
+        val lists = runtime.catalog.playlists(current.scope)
+        assertEquals(1, lists.items.size)
+        assertEquals("私有歌单", lists.items.single().title)
+        assertEquals(LyricsResult.NoLyrics, runtime.lyrics.lyrics(current.scope, 1234L))
+        runtime.playbackApi(current.scope).locate("mid1234", 0, "C400mid1234.m4a")
+
+        // 注销后同代能力失效且密钥清除
+        runtime.accounts.logout(current.scope)
+        assertNull(runtime.accounts.current())
+        assertTrue(keys.aliases().isEmpty())
+    }
+
+    private fun buildConnAck(reasonCode: Int): ByteArray = byteArrayOf(
+        0x20, 3, 0x00, reasonCode.toByte(), 0x00
+    )
+
+    private fun buildSubAck(packetId: Int, reasonCode: Int): ByteArray = byteArrayOf(
+        0x90.toByte(), 4,
+        ((packetId ushr 8) and 0xFF).toByte(),
+        (packetId and 0xFF).toByte(),
+        0x00,
+        reasonCode.toByte()
+    )
+
+    private fun buildPublish(
+        topic: String,
+        qos: Int,
+        packetId: Int?,
+        userProps: Map<String, String>,
+        payload: String
+    ): ByteArray {
+        val props = ByteArrayOutputStream()
+        for ((k, v) in userProps) {
+            props.write(0x26)
+            props.writeMqttString(k)
+            props.writeMqttString(v)
+        }
+        val propBytes = props.toByteArray()
+
+        val body = ByteArrayOutputStream()
+        body.writeMqttString(topic)
+        if (qos > 0) {
+            val id = requireNotNull(packetId)
+            body.write((id ushr 8) and 0xFF)
+            body.write(id and 0xFF)
+        }
+        body.writeVbi(propBytes.size)
+        body.write(propBytes)
+        body.write(payload.encodeToByteArray())
+        val bodyBytes = body.toByteArray()
+
+        val frame = ByteArrayOutputStream()
+        frame.write(0x30 or ((qos and 0x03) shl 1))
+        frame.writeVbi(bodyBytes.size)
+        frame.write(bodyBytes)
+        return frame.toByteArray()
+    }
+
+    private fun ByteArrayOutputStream.writeMqttString(text: String) {
+        val bytes = text.encodeToByteArray()
+        write((bytes.size ushr 8) and 0xFF)
+        write(bytes.size and 0xFF)
+        write(bytes)
+    }
+
+    private fun ByteArrayOutputStream.writeVbi(value: Int) {
+        var x = value
+        do {
+            var encoded = x and 0x7F
+            x = x ushr 7
+            if (x > 0) encoded = encoded or 0x80
+            write(encoded)
+        } while (x > 0)
+    }
+}

@@ -8,8 +8,11 @@ import my.elyms.music.domain.Refusal
 class PlaybackFailure(val reason: Refusal) : Exception()
 
 // Narrow transport capability for :source. No address construction or persistence here.
-class PlaybackApi internal constructor(private val post: Post) {
-    constructor() : this(AnonymousPost)
+class PlaybackApi internal constructor(
+    private val post: Post,
+    private val uin: String = "0"
+) {
+    constructor() : this(AnonymousPost, "0")
 
     private suspend fun request(body: String): JsonObject = try {
         checked { post.data(body, Operation.PLAYBACK) }
@@ -24,7 +27,7 @@ class PlaybackApi internal constructor(private val post: Post) {
 
     suspend fun locate(mid: String, type: Int, filename: String): JsonObject {
         val guid = (1_000_000_000L + SecureRandom().nextLong().ushr(1) % 9_000_000_000L).toString()
-        val params = Files("0", guid, listOf(filename), listOf(mid), listOf(type))
+        val params = Files(uin, guid, listOf(filename), listOf(mid), listOf(type))
         return request(Requests.playback(params, filename.startsWith("F0M0")).req_0.body())
     }
 }
