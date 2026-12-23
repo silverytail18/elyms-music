@@ -9,11 +9,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import my.elyms.music.data.account.AccountRuntime
 import my.elyms.music.data.catalog.musicCatalog
 import my.elyms.music.data.lyrics.publicLyrics
 import my.elyms.music.domain.*
 import my.elyms.music.playback.*
+import my.elyms.music.rustbridge.RustBlockTransformerFactory
 import my.elyms.music.source.PlaybackSources
+import my.elyms.music.source.SessionBinder
 import my.elyms.music.sourceapi.PlaybackSourcePort
 
 /** 实登层在恢复会话或登录提交时一次提供整组能力。宿主不保存身份材料。 */
@@ -37,7 +40,7 @@ class ElymsApplication : Application(), PlaybackOwner {
             publicLyrics { visible.value?.scope?.takeIf { it == GUEST } }, PlaybackSources())
     }
 
-    // E2 尚未提供生产授权网关。未安装时只允许访客，绝不拿匿名请求代发私库调用。
+    // 未安装实名服务时只允许访客，绝不拿匿名请求代发私库调用。
     @Volatile private var accountServices: AccountServices? = null
     internal fun newQrLogin() = accountServices?.newQrLogin()
 
@@ -87,6 +90,16 @@ class ElymsApplication : Application(), PlaybackOwner {
         super.onCreate()
         ensurePlaybackNotificationChannel(this)
         active = guest
+        val runtime = AccountRuntime.create(filesDir.resolve("account"))
+        val bridge = RustBlockTransformerFactory()
+        installAccountServices(object : AccountServices {
+            override val accounts = runtime.accounts
+            override fun newQrLogin() = runtime.newQrLogin()
+            override val catalog = runtime.catalog
+            override val lyrics = runtime.lyrics
+            override fun sources(scope: AccountScope): PlaybackSourcePort =
+                PlaybackSources(runtime.playbackApi(scope), SessionBinder(bridge::bind))
+        })
     }
 
     override fun onEngineChanged(engine: PlaybackEngine?) {

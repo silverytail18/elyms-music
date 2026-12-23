@@ -3,6 +3,7 @@ package my.elyms.music
 import android.content.Context
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -56,7 +57,7 @@ internal class PlaybackGeneration(
     val cache = PlaybackCache(app, app.cacheDir.resolve(partition).resolve("cipher"))
     val settings = SettingsStore(root.resolve("settings"), scope, cache::clear)
     val queue = QueueEngine()
-    private val metadata = mutableMapOf<Pair<Long, String>, PlayerTrackInfo>()
+    private val metadata = ConcurrentHashMap<Pair<Long, String>, PlayerTrackInfo>()
     val history = PlaybackHistory(scope, historyStore, ::info)
 
     fun info(item: QueueItem) = metadata[item.trackId to item.mediaId]

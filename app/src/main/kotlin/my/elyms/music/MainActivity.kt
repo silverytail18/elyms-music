@@ -25,6 +25,7 @@ import my.elyms.music.ui.player.PlayerScreen
 import my.elyms.music.ui.player.PlayerUiController
 import my.elyms.music.ui.player.motion.AnimationLevel
 import my.elyms.music.ui.player.motion.PlayerExpandableContainer
+import my.elyms.music.ui.settings.SettingsScreen
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as ElymsApplication
@@ -35,9 +36,15 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
                 Surface(Modifier.fillMaxSize()) {
-                    if (started) MusicHost(app, onLogin = {
-                        startActivity(Intent(this@MainActivity, LoginActivity::class.java))
-                    })
+                    if (started) MusicHost(
+                        app = app,
+                        onLogin = {
+                            startActivity(Intent(this@MainActivity, LoginActivity::class.java))
+                        },
+                        settings = { settingsPort, accountPort, scope, versionName, versionCode, onBack ->
+                            SettingsScreen(settingsPort, accountPort, scope, versionName, versionCode, onBack)
+                        }
+                    )
                 }
             }
         }
@@ -80,8 +87,10 @@ internal fun MusicHost(
         var inSettings by remember { mutableStateOf(false) }
         if (inSettings && settings != null) {
             BackHandler { inSettings = false }
-            settings(generation.settings, app.accounts, generation.scope,
-                BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) { inSettings = false }
+            Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                settings(generation.settings, app.accounts, generation.scope,
+                    BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE) { inSettings = false }
+            }
         } else {
             DisposableEffect(app) {
                 app.acquirePlayback()
