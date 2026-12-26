@@ -261,13 +261,18 @@ fun resolveEffectiveBgConfig(config: ThemeConfig, themeId: ThemeId = config.curr
 }
 
 /**
- * 规格 §5.4 内置场景开关解析：
- * 仅当当前主题为溯星澜、`fx.scene == true` 且未启用自定义背景时渲染全局/主视觉/播放内置场景。
+ * 规格 §5.4 / §7.5 内置场景开关解析：
+ * 仅当当前主题为溯星澜、`fx.scene == true`，且未启用自定义背景（或自定义背景文件不可用回退至默认）时
+ * 渲染全局/主视觉/播放内置场景。
  */
-fun shouldRenderBuiltInAstralScene(config: ThemeConfig): Boolean {
+fun shouldRenderBuiltInAstralScene(
+    config: ThemeConfig,
+    customBackgroundAvailable: Boolean = true,
+): Boolean {
     if (config.currentThemeId != ThemeId.ASTRAL) return false
     if (!config.astral.fx.scene) return false
-    return resolveEffectiveBgConfig(config, ThemeId.ASTRAL).mode != BgMode.CUSTOM
+    val isCustom = resolveEffectiveBgConfig(config, ThemeId.ASTRAL).mode == BgMode.CUSTOM
+    return !isCustom || !customBackgroundAvailable
 }
 
 /** 溯星澜四项 `fx` 开关的纯函数呈现映射结果（供 UI 与单测共用）。 */
