@@ -469,6 +469,60 @@ class LyricsUiControllerTest {
     }
 
     @Test
+    fun previewFollowsLocalPositionThroughIntroWordSeekAndExclusiveEnd() = runTest {
+        val preview = Availability.Preview(45_572L, 75_751L)
+        val doc = LyricsDocument(
+            scope = scopeGen1,
+            trackId = trackA.trackId,
+            original = Snapshot(
+                listOf(
+                    LyricLine(1_000L, "甲", Snapshot(listOf(TimedWord(1_000L, 2_000L, "甲")))),
+                    LyricLine(5_000L, "乙", Snapshot(emptyList())),
+                    LyricLine(30_179L, "窗口终点", Snapshot(emptyList())),
+                    LyricLine(45_572L, "整曲区间起点", Snapshot(emptyList())),
+                ),
+            ),
+        )
+        val player = FakePlayerPort(
+            playingSnapshot(positionMs = 0L, durationMs = 30_179L, availability = preview),
+        )
+        val controller = LyricsUiController(
+            playerPort = player,
+            lyricsPort = FakeLyricsPort().apply { setResult(trackA.trackId, LyricsResult.Available(doc)) },
+            coroutineScope = backgroundScope,
+            initialScope = scopeGen1,
+            clockMs = { 0L },
+        )
+        controller.start()
+        runCurrent()
+
+        fun activeLine() = (controller.state.value.body as LyricsBodyState.Available).activeLineIndex
+        for ((position, expected) in listOf(
+            0L to -1, 999L to -1, 1_000L to 0, 4_999L to 0, 5_000L to 1,
+            30_178L to 1, 30_179L to -1, 45_572L to -1,
+        )) {
+            player.advancePosition(position)
+            assertEquals("position=$position", expected, activeLine())
+        }
+
+        assertTrue(controller.seekToLine(0))
+        assertEquals(PlayerPortCommand.SeekTo(1_000L), player.recordedCommands.last())
+        player.advancePosition(1_500L)
+        assertEquals(0, activeLine())
+        assertEquals("00:01", controller.state.value.transport.formattedPosition)
+        val word = computeLineHighlightProgress(doc.original[0], controller.currentTrackPositionMs())
+        assertEquals(0.5f, word.overallFraction, 1e-5f)
+        assertTrue(controller.seekToFraction(1f))
+        assertEquals(PlayerPortCommand.SeekTo(30_179L), player.recordedCommands.last())
+        player.advancePosition(30_179L)
+        assertTrue(controller.seekToLine(3))
+        assertEquals(PlayerPortCommand.SeekTo(30_179L), player.recordedCommands.last())
+        assertNull(controller.state.value.lastSeekFeedbackLineIndex)
+        assertEquals(-1, activeLine())
+        controller.close()
+    }
+
+    @Test
     fun clickLineSeekDispatchesStartMsHandlesPreviewBoundsAndReanchorsOnNewSnapshot() = runTest {
         var nowMs = 10_000L
         val lyricsPort = FakeLyricsPort().apply {
@@ -522,8 +576,8 @@ class LyricsUiControllerTest {
             trackId = trackB.trackId,
             original = Snapshot(
                 listOf(
-                    LyricLine(15_000L, "试听前一句", Snapshot(emptyList())),
-                    LyricLine(35_000L, "试听内一句", Snapshot(emptyList())),
+                    LyricLine(15_000L, "片段内一句", Snapshot(emptyList())),
+                    LyricLine(35_000L, "片段外一句", Snapshot(emptyList())),
                     LyricLine(65_000L, "试听后一句", Snapshot(emptyList())),
                 ),
             ),
@@ -541,13 +595,13 @@ class LyricsUiControllerTest {
         )
         runCurrent()
 
-        assertTrue(controller.seekToLine(1)) // 35_000 - 20_000 = 15_000
-        assertTrue(controller.seekToLine(0)) // 15_000 < 20_000 -> clamped to 0
+        assertTrue(controller.seekToLine(1)) // 35_000 > 30_000 -> clamped to 30_000
+        assertTrue(controller.seekToLine(0)) // 15_000 local
         assertTrue(controller.seekToLine(2)) // 65_000 > 50_000 -> clamped to 30_000
         assertEquals(
             listOf(
+                PlayerPortCommand.SeekTo(30_000L),
                 PlayerPortCommand.SeekTo(15_000L),
-                PlayerPortCommand.SeekTo(0L),
                 PlayerPortCommand.SeekTo(30_000L),
             ),
             playerPort.recordedCommands,
