@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import my.elyms.music.ui.theme.*
+import my.elyms.music.ui.theme.astral.Chibi04EmptyMedallion
 
 internal fun Modifier.folioEnabled(enabled: Boolean): Modifier {
     if (enabled) return this
@@ -109,11 +110,16 @@ internal fun FolioEmpty(
 ) {
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
+    val astral = LocalAstralPalette.current
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 12.dp, bottom = bottom + 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Box(Modifier.size(48.dp).background(colors.surfaceRecessed, CircleShape),
-            contentAlignment = Alignment.Center) {
-            FolioIcon(icon, ElymsIcons.transport, colors.inkSecondary)
+        if (astral != null) {
+            Chibi04EmptyMedallion()
+        } else {
+            Box(Modifier.size(48.dp).background(colors.surfaceRecessed, CircleShape),
+                contentAlignment = Alignment.Center) {
+                FolioIcon(icon, ElymsIcons.transport, colors.inkSecondary)
+            }
         }
         Spacer(Modifier.height(12.dp))
         Text(title, style = type.sectionTitle.copy(fontSize = 15.5.sp), textAlign = TextAlign.Center)

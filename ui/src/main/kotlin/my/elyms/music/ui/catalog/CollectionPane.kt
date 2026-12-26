@@ -9,6 +9,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import my.elyms.music.ui.shell.*
 import my.elyms.music.ui.theme.*
+import my.elyms.music.ui.theme.astral.AstralFourPointStarIcon
 
 @Composable
 fun CollectionPane(
@@ -49,10 +50,15 @@ fun CollectionPane(
 internal fun PageFooter(onMore: (() -> Unit)?, loading: Boolean, error: String?) {
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
+    val astral = LocalAstralPalette.current
     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         when {
             loading -> Text("加载中…", style = type.metaCaption, color = colors.inkSecondary)
-            onMore == null -> Text("已加载全部", style = type.metaCaption, color = colors.inkSecondary)
+            onMore == null -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (astral != null) AstralFourPointStarIcon(7.dp, colors.inkTertiary)
+                Text("已加载全部", style = type.metaCaption, color = colors.inkSecondary)
+                if (astral != null) AstralFourPointStarIcon(7.dp, colors.inkTertiary)
+            }
             !error.isNullOrBlank() -> {
                 Text(error, style = type.bodySmall, color = colors.accentDanger)
                 Spacer(Modifier.height(8.dp))

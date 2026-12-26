@@ -15,7 +15,9 @@ import androidx.compose.ui.Modifier
 import kotlinx.coroutines.flow.MutableStateFlow
 import my.elyms.music.domain.AccountPort
 import my.elyms.music.domain.AccountScope
+import my.elyms.music.domain.AstralVariant
 import my.elyms.music.domain.SettingsPort
+import my.elyms.music.domain.ThemeId
 import my.elyms.music.ui.catalog.AppTab
 import my.elyms.music.ui.catalog.CatalogRowItem
 import my.elyms.music.ui.catalog.CatalogShellScreen
@@ -29,6 +31,7 @@ import my.elyms.music.ui.search.SearchScreen
 import my.elyms.music.ui.settings.SettingsScreen
 import my.elyms.music.ui.theme.ElymsInsets
 import my.elyms.music.ui.theme.ElymsTheme
+import my.elyms.music.ui.theme.astral.AstralSplashOverlay
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as ElymsApplication
@@ -42,19 +45,48 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             val theme by app.themes.state.collectAsState()
+            val visible by app.visible.collectAsState()
+            val ports by app.ports.collectAsState()
+            val isDataReady = started && visible != null && ports != null
+            var allowColdStartSplash by remember { mutableStateOf(true) }
+            LaunchedEffect(isDataReady) {
+                if (isDataReady && theme.config.currentThemeId != ThemeId.ASTRAL) {
+                    allowColdStartSplash = false
+                }
+            }
+            val isDarkSystemBars = theme.config.currentThemeId == ThemeId.ASTRAL &&
+                theme.config.astral.variant == AstralVariant.NOCTURNE
+            LaunchedEffect(isDarkSystemBars) {
+                val style = if (isDarkSystemBars) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
             ElymsTheme(theme.config) {
                 Surface(Modifier.fillMaxSize()) {
-                    if (started) MusicHost(
-                        app = app,
-                        onLogin = {
-                            startActivity(Intent(this@MainActivity, LoginActivity::class.java))
-                        },
-                        settings = { settingsPort, accountPort, scope, versionName, versionCode, onBack ->
-                            ThemeSettingsHost(app.themes) {
-                                SettingsScreen(settingsPort, accountPort, scope, versionName, versionCode, onBack)
+                    Box(Modifier.fillMaxSize()) {
+                        if (started) MusicHost(
+                            app = app,
+                            onLogin = {
+                                startActivity(Intent(this@MainActivity, LoginActivity::class.java))
+                            },
+                            settings = { settingsPort, accountPort, scope, versionName, versionCode, onBack ->
+                                ThemeSettingsHost(app.themes) {
+                                    SettingsScreen(settingsPort, accountPort, scope, versionName, versionCode, onBack)
+                                }
                             }
+                        )
+                        // §5.3 / §4.2 冷启动迎人层（仅溯星澜冷启呈现，不阻塞数据加载，会话内切主题不误弹；Folio 保持现状）
+                        if (allowColdStartSplash && theme.config.currentThemeId == ThemeId.ASTRAL) {
+                            AstralSplashOverlay(
+                                isDataReady = isDataReady,
+                                onFinished = { allowColdStartSplash = false },
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
-                    )
+                    }
                 }
             }
         }

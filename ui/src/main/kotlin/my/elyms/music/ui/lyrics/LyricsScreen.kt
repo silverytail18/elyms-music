@@ -115,9 +115,14 @@ import my.elyms.music.ui.theme.ElymsRadius
 import my.elyms.music.ui.theme.ElymsSpacing
 import my.elyms.music.ui.theme.FilmAura
 import my.elyms.music.ui.theme.FolioAura
+import my.elyms.music.ui.theme.LocalAstralPalette
 import my.elyms.music.ui.theme.LocalElymsColors
 import my.elyms.music.ui.theme.LocalElymsTypography
+import my.elyms.music.ui.theme.LocalThemeConfig
 import my.elyms.music.ui.theme.ShadowLayer
+import my.elyms.music.ui.theme.astral.AstralLyricsPetalMarker
+import my.elyms.music.ui.theme.astral.AstralPlayerStageBackdrop
+import my.elyms.music.ui.theme.astral.resolveAstralFxPresentation
 
 /**
  * 逐字歌词同台视景（§3.6 / §6.1 / §6.5）：
@@ -297,12 +302,22 @@ fun LyricsContent(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
+        val astral = LocalAstralPalette.current
         if (!sharedStage) {
-            FilmAuraStageBackground(
-                aura = aura,
-                level = animationLevel,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (astral != null) {
+                AstralPlayerStageBackdrop(
+                    aura = aura,
+                    inLyrics = true,
+                    level = animationLevel,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                FilmAuraStageBackground(
+                    aura = aura,
+                    level = animationLevel,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
 
         Column(
@@ -491,7 +506,9 @@ private fun LyricsHeaderStrip(
 
         if (onBackToCover != null) {
             Spacer(Modifier.width(10.dp))
-            val pillSurface = colors.surfaceElevated.copy(alpha = 0.74f)
+            val astral = LocalAstralPalette.current
+            val pillSurface = astral?.surfaceGlass ?: colors.surfaceElevated.copy(alpha = 0.74f)
+            val topLight = astral?.topEdgeHighlight ?: Color.White.copy(alpha = 0.90f)
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
@@ -500,7 +517,7 @@ private fun LyricsHeaderStrip(
                     .drawBehind {
                         val edge = ElymsSpacing.hairline.toPx()
                         drawLine(
-                            Color.White.copy(alpha = 0.90f),
+                            topLight,
                             Offset(size.height / 2f, edge / 2f),
                             Offset(size.width - size.height / 2f, edge / 2f),
                             edge,
@@ -527,7 +544,8 @@ private fun LyricsModeSegmentedBar(
     onSelectMode: (LyricsTrackMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val trackBg = Color(0x0F191612) // rgba(25,22,18,0.06) per §4.1
+    val astral = LocalAstralPalette.current
+    val trackBg = if (astral != null) astral.surfaceRecessed else Color(0x0F191612) // rgba(25,22,18,0.06) per §4.1
     SlidingPill(
         labels = LyricsTrackMode.entries.map { it.label },
         selected = lyricsModeIndex(selectedMode),
@@ -707,7 +725,10 @@ private fun LyricsLineRow(
 ) {
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
+    val astral = LocalAstralPalette.current
+    val themeConfig = LocalThemeConfig.current
     val reduced = isReducedMotionEnabled()
+    val fxPresentation = resolveAstralFxPresentation(themeConfig, reduced)
 
     val targetScale = lyricLineScale(isActive, type.lyricInactiveScale)
     val animatedScale by animateFloatAsState(
@@ -757,6 +778,22 @@ private fun LyricsLineRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(ElymsRadius.thumb))
             .background(rowBackground)
+            .then(
+                if (isActive && astral != null) {
+                    Modifier.drawBehind {
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(
+                                0.0f to astral.gemBright.copy(alpha = if (astral.isDark) 0.14f else 0.10f),
+                                0.62f to astral.accentMain.copy(alpha = 0.06f),
+                                1.0f to Color.Transparent,
+                            ),
+                            cornerRadius = CornerRadius(ElymsRadius.thumb.toPx(), ElymsRadius.thumb.toPx()),
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .clickable(enabled = seekEnabled, onClick = onClick)
             .padding(vertical = 8.dp)
             .graphicsLayer {
@@ -769,10 +806,11 @@ private fun LyricsLineRow(
                 }
             },
     ) {
+        val shadowColor = astral?.lyricSweepAfterglow ?: colors.accentEmber
         val activeStyle = type.lyricActive.copy(
             shadow = if (breathAlpha > 0f) {
                 Shadow(
-                    color = colors.accentEmber.copy(alpha = breathAlpha),
+                    color = shadowColor.copy(alpha = breathAlpha),
                     offset = Offset.Zero,
                     blurRadius = 14f,
                 )
@@ -780,40 +818,71 @@ private fun LyricsLineRow(
                 null
             },
         )
-        if (isActive) {
-            if (line.isWordTimed) {
-                ActiveWordSweepLine(
-                    line = line,
-                    style = activeStyle,
-                    unsungColor = colors.inkPrimary.copy(alpha = 0.28f),
-                    highlightColor = colors.accentEmber,
-                    trackPositionProvider = trackPositionProvider,
-                )
-            } else {
-                Text(
-                    text = line.text,
-                    style = activeStyle,
-                    color = colors.accentEmber,
-                    textAlign = TextAlign.Start,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isActive && astral != null) {
+                AstralLyricsPetalMarker()
+                Spacer(Modifier.width(9.dp))
             }
-        } else {
-            // 非活动行固定 22sp 基字号（交由 GPU scale(0.82) 呈现），使用实心不透明 inkSecondary（>= 4.5:1）。
-            Text(
-                text = line.text,
-                style = type.lyricInactive,
-                color = colors.inkSecondary,
-                textAlign = TextAlign.Start,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Box(Modifier.weight(1f)) {
+                if (isActive) {
+                    if (line.isWordTimed) {
+                        ActiveWordSweepLine(
+                            line = line,
+                            style = activeStyle,
+                            unsungColor = astral?.lyricUnsung ?: colors.inkPrimary.copy(alpha = 0.28f),
+                            highlightColor = astral?.lyricSweepMain ?: colors.accentEmber,
+                            afterglowColor = astral?.lyricSweepAfterglow,
+                            ribbonBrush = if (astral != null && fxPresentation.showLyricsMicroFlow) {
+                                astral.ribbon.toHorizontalBrush()
+                            } else {
+                                null
+                            },
+                            trackPositionProvider = trackPositionProvider,
+                        )
+                    } else {
+                        Column(Modifier.fillMaxWidth()) {
+                            Text(
+                                text = line.text,
+                                style = activeStyle,
+                                color = astral?.lyricSweepMain ?: colors.accentEmber,
+                                textAlign = TextAlign.Start,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (astral != null && fxPresentation.showLyricsMicroFlow) {
+                                Spacer(Modifier.height(4.dp))
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(0.82f)
+                                        .height(2.dp)
+                                        .clip(CircleShape)
+                                        .background(astral.ribbon.toHorizontalBrush()),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // 非活动行固定 22sp 基字号（交由 GPU scale(0.82) 呈现），使用实心不透明 inkSecondary（>= 4.5:1）。
+                    Text(
+                        text = line.text,
+                        style = type.lyricInactive,
+                        color = colors.inkSecondary,
+                        textAlign = TextAlign.Start,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
     }
 }
 
 /**
- * 活动行逐字 8% 三段柔边光学扫光（§6.5）：
- * `AccentEmber`（0..sweep）→ `54%` 暖过渡（+3.5%）→ `28% InkPrimary`（+8%..100%）。
+ * 活动行逐字柔边光学扫光（§6.5 / 溯星澜 §3.2）：
+ * - Folio：`AccentEmber`（0..sweep）→ `54%` 暖过渡（+3.5%）→ `28% InkPrimary`（+8%..100%）。
+ * - Astral：`lyricSweepMain`（夜 `#CBC4FF` / 晨 `#5350A4`）+ 前沿 `14%` 余晖至青色 `#6CE3D8` / `#2EAAC2`
+ *   + `8%` 柔边褪入未扫字，行下配 `2dp` `Ribbon` 微流（宽度 = `sweep × 0.82`，受 `fx.ribbon` 控制）。
  * 严格在 Draw 阶段读取 `trackPositionProvider()`，120 Hz 期间零重组、零重排。
  */
 @Composable
@@ -822,42 +891,145 @@ private fun ActiveWordSweepLine(
     style: TextStyle,
     unsungColor: Color,
     highlightColor: Color,
+    afterglowColor: Color? = null,
+    ribbonBrush: Brush? = null,
     trackPositionProvider: () -> Long,
 ) {
     var cachedLayout by remember(line.text, style) { mutableStateOf<TextLayoutResult?>(null) }
 
-    Box(modifier = Modifier.fillMaxWidth()) {
-        // 底层：28% 墨灰未唱基色
-        Text(
-            text = line.text,
-            style = style.copy(shadow = null),
-            color = unsungColor,
-            textAlign = TextAlign.Start,
-            onTextLayout = { cachedLayout = it },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        // 顶层：AccentEmber 经 Offscreen + DstIn 按每行真实 TimedWord 进度施加 8% 三段柔边遮罩
-        Text(
-            text = line.text,
-            style = style,
-            color = highlightColor,
-            textAlign = TextAlign.Start,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clearAndSetSemantics {}
-                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                .drawWithContent {
-                    val layout = cachedLayout ?: return@drawWithContent
-                    val positionMs = trackPositionProvider()
-                    val highlight = computeLineHighlightProgress(
-                        lineStartMs = line.startMs,
-                        lineTextLength = line.text.length,
-                        words = line.words,
-                        trackPositionMs = positionMs,
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            // 底层：未唱基色
+            Text(
+                text = line.text,
+                style = style.copy(shadow = null),
+                color = unsungColor,
+                textAlign = TextAlign.Start,
+                onTextLayout = { cachedLayout = it },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            // 顶层：经 Offscreen + DstIn 按每行真实 TimedWord 进度施加 8% 柔边遮罩；溯星澜额外叠前沿 14% 青色余晖
+            Text(
+                text = line.text,
+                style = style,
+                color = highlightColor,
+                textAlign = TextAlign.Start,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clearAndSetSemantics {}
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        val layout = cachedLayout ?: return@drawWithContent
+                        val positionMs = trackPositionProvider()
+                        val highlight = computeLineHighlightProgress(
+                            lineStartMs = line.startMs,
+                            lineTextLength = line.text.length,
+                            words = line.words,
+                            trackPositionMs = positionMs,
+                        )
+                        drawContent()
+                        if (afterglowColor != null) {
+                            drawAstralAfterglowTint(
+                                layoutResult = layout,
+                                highlight = highlight,
+                                mainColor = highlightColor,
+                                afterglowColor = afterglowColor,
+                            )
+                        }
+                        drawSoftEdgeWordSweepMask(layoutResult = layout, highlight = highlight)
+                    },
+            )
+        }
+        if (ribbonBrush != null) {
+            Spacer(Modifier.height(4.dp))
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+            ) {
+                val positionMs = trackPositionProvider()
+                val highlight = computeLineHighlightProgress(
+                    lineStartMs = line.startMs,
+                    lineTextLength = line.text.length,
+                    words = line.words,
+                    trackPositionMs = positionMs,
+                )
+                val sweep = computeOverallLineSweepFraction(highlight)
+                val barW = size.width * (sweep * 0.82f).coerceIn(0f, 0.82f)
+                if (barW > 0f) {
+                    val r = CornerRadius(size.height / 2f, size.height / 2f)
+                    drawRoundRect(
+                        brush = ribbonBrush,
+                        size = Size(barW, size.height),
+                        cornerRadius = r,
                     )
-                    drawContent()
-                    drawSoftEdgeWordSweepMask(layoutResult = layout, highlight = highlight)
-                },
+                }
+            }
+        }
+    }
+}
+
+private fun computeOverallLineSweepFraction(highlight: LineHighlightProgress): Float {
+    if (highlight.segments.isEmpty()) return 0f
+    var totalChars = 0f
+    var sweptChars = 0f
+    for (seg in highlight.segments) {
+        val len = (seg.charEnd - seg.charStart).coerceAtLeast(0).toFloat()
+        totalChars += len
+        sweptChars += len * seg.progress.coerceIn(0f, 1f)
+    }
+    return if (totalChars <= 0f) 0f else (sweptChars / totalChars).coerceIn(0f, 1f)
+}
+
+/** 在活动行 Offscreen 画布上以 `BlendMode.SrcIn` 为前沿 `14%` 施加青色余晖过渡。 */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawAstralAfterglowTint(
+    layoutResult: TextLayoutResult,
+    highlight: LineHighlightProgress,
+    mainColor: Color,
+    afterglowColor: Color,
+) {
+    val textLength = layoutResult.layoutInput.text.length
+    val lineCount = layoutResult.lineCount
+    if (textLength <= 0 || lineCount <= 0) return
+
+    val lineSweepRight = FloatArray(lineCount) { Float.NEGATIVE_INFINITY }
+    for (segment in highlight.segments) {
+        val progress = segment.progress.coerceIn(0f, 1f)
+        if (progress <= 0f || segment.charEnd <= segment.charStart) continue
+        val safeStart = segment.charStart.coerceIn(0, textLength - 1)
+        val safeEnd = (segment.charEnd - 1).coerceIn(safeStart, textLength - 1)
+        val startLine = layoutResult.getLineForOffset(safeStart)
+        val endLine = layoutResult.getLineForOffset(safeEnd)
+        for (lineIdx in startLine..endLine) {
+            val left = if (lineIdx == startLine) layoutResult.getBoundingBox(safeStart).left else layoutResult.getLineLeft(lineIdx)
+            val right = if (lineIdx == endLine) layoutResult.getBoundingBox(safeEnd).right else layoutResult.getLineRight(lineIdx)
+            val swept = left + (right - left) * progress
+            if (swept > lineSweepRight[lineIdx]) lineSweepRight[lineIdx] = swept
+        }
+    }
+    val totalW = size.width.coerceAtLeast(1f)
+    for (lineIdx in 0 until lineCount) {
+        val swept = lineSweepRight[lineIdx]
+        if (swept == Float.NEGATIVE_INFINITY) continue
+        val top = layoutResult.getLineTop(lineIdx)
+        val bottom = layoutResult.getLineBottom(lineIdx)
+        if (bottom <= top) continue
+        val lineW = (layoutResult.getLineRight(lineIdx) - layoutResult.getLineLeft(lineIdx)).coerceAtLeast(1f)
+        val leadStart = ((swept - lineW * 0.14f) / totalW).coerceIn(0f, 1f)
+        val leadEnd = (swept / totalW).coerceIn(leadStart, 1f)
+        val afterglowBrush = Brush.horizontalGradient(
+            0f to mainColor,
+            leadStart to mainColor,
+            leadEnd to afterglowColor,
+            1f to afterglowColor,
+            startX = 0f,
+            endX = totalW,
+        )
+        drawRect(
+            brush = afterglowBrush,
+            topLeft = Offset(0f, top),
+            size = Size(totalW, bottom - top),
+            blendMode = BlendMode.SrcIn,
         )
     }
 }
@@ -1167,6 +1339,8 @@ private fun LyricsBottomTransportBar(
 ) {
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
+    val astral = LocalAstralPalette.current
+    val fxPresentation = resolveAstralFxPresentation(LocalThemeConfig.current, reducedMotion)
     val accentColor by animateColorAsState(
         targetValue = aura.auraAccent,
         animationSpec = tween(
@@ -1249,11 +1423,33 @@ private fun LyricsBottomTransportBar(
                 drawRoundRect(color = colors.hairlineStrong, cornerRadius = radius)
                 val fillW = size.width * displayedFraction
                 if (fillW > 0f) {
-                    drawRoundRect(
-                        brush = Brush.horizontalGradient(listOf(accentColor, colors.accentEmber)),
-                        size = Size(fillW, size.height),
-                        cornerRadius = radius,
-                    )
+                    if (astral != null) {
+                        if (fxPresentation.useRibbonGradient) {
+                            drawRoundRect(
+                                color = Color(0x806CE3D8),
+                                topLeft = Offset(0f, -1.dp.toPx()),
+                                size = Size(fillW, size.height + 2.dp.toPx()),
+                                cornerRadius = CornerRadius(size.height, size.height),
+                            )
+                            drawRoundRect(
+                                brush = astral.ribbon.toHorizontalBrush(0f, fillW),
+                                size = Size(fillW, size.height),
+                                cornerRadius = radius,
+                            )
+                        } else {
+                            drawRoundRect(
+                                color = astral.accentMain,
+                                size = Size(fillW, size.height),
+                                cornerRadius = radius,
+                            )
+                        }
+                    } else {
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(listOf(accentColor, colors.accentEmber)),
+                            size = Size(fillW, size.height),
+                            cornerRadius = radius,
+                        )
+                    }
                 }
             }
         }

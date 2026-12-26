@@ -42,6 +42,7 @@ import my.elyms.music.ui.player.MiniCoverSlot
 import my.elyms.music.ui.player.Rhythm
 import my.elyms.music.ui.shell.*
 import my.elyms.music.ui.theme.*
+import my.elyms.music.ui.theme.astral.AstralFourPointStarIcon
 
 /**
  * 队列入口统一路由到毛砂底部抽屉实现（§3.7）：不再与整页形态两套并存。
@@ -624,6 +625,7 @@ private fun QueueEntryRow(
 ) {
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
+    val astral = LocalAstralPalette.current
     val rowShape = RoundedCornerShape(14.dp)
     val rowBgModifier = when {
         entry.isBeingDragged -> Modifier.background(colors.surfaceRecessed, rowShape)
@@ -645,6 +647,18 @@ private fun QueueEntryRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val alpha = if (entry.isDimmed) 0.55f else 1f
+        if (astral != null) {
+            Box(
+                modifier = Modifier.width(16.dp).alpha(alpha),
+                contentAlignment = Alignment.Center,
+            ) {
+                AstralFourPointStarIcon(
+                    size = 8.dp,
+                    color = if (entry.isCurrent) astral.gemBright else colors.inkTertiary,
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+        }
         CompositionLocalProvider(LocalQueueAura provides entry.aura) {
             coverSlot(
                 entry.coverKey,

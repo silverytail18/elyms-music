@@ -26,6 +26,9 @@ import my.elyms.music.ui.history.HistoryScreen
 import my.elyms.music.ui.history.QueuePlayerHistoryReplayCommand
 import my.elyms.music.ui.shell.*
 import my.elyms.music.ui.theme.*
+import my.elyms.music.ui.theme.astral.Chibi03LikedHeaderCard
+import my.elyms.music.ui.theme.astral.FavoritePetalBurstOverlay
+import my.elyms.music.ui.theme.astral.LikedPetalFallOverlay
 
 @Composable
 fun CatalogShellScreen(
@@ -346,14 +349,52 @@ private fun MineCatalogPane(
         Spacer(Modifier.height(ElymsSpacing.selectorToList))
         PeerPages(sections[selected], Modifier.weight(1f)) { section ->
             val playlists = section == MineSection.Playlists
-            CatalogListPane(
-                state = if (playlists) uiState.playlistsState else uiState.likedState,
-                isRefreshing = uiState.isRefreshing,
-                onRefresh = onRefresh,
-                onRetry = onRetry,
-                onItemClick = if (playlists) onPlaylistClick else null,
-                onRowClick = if (playlists) null else onTrackClick,
-            )
+            val astral = LocalAstralPalette.current
+            if (!playlists && astral != null) {
+                var likedPetalToken by remember { mutableIntStateOf(0) }
+                var favBurstToken by remember { mutableIntStateOf(0) }
+                LaunchedEffect(Unit) {
+                    likedPetalToken += 1
+                }
+                val likedCount = (uiState.likedState as? CatalogListUiState.Content)?.items?.size
+                Box(Modifier.fillMaxSize()) {
+                    // 面板内低层风吹落瓣（7 瓣，不拦截点击/滚动，播完自动移除）
+                    LikedPetalFallOverlay(
+                        triggerToken = likedPetalToken,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                    CatalogListPane(
+                        state = uiState.likedState,
+                        isRefreshing = uiState.isRefreshing,
+                        onRefresh = onRefresh,
+                        onRetry = onRetry,
+                        onItemClick = null,
+                        onRowClick = onTrackClick,
+                        header = {
+                            Chibi03LikedHeaderCard(
+                                trackCount = likedCount,
+                                modifier = Modifier.padding(bottom = ElymsSpacing.sectionContent),
+                            )
+                        },
+                        showFavoritePetal = true,
+                        defaultFavorited = true,
+                        onFavoriteLit = { favBurstToken += 1 },
+                    )
+                    FavoritePetalBurstOverlay(
+                        triggerToken = favBurstToken,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                }
+            } else {
+                CatalogListPane(
+                    state = if (playlists) uiState.playlistsState else uiState.likedState,
+                    isRefreshing = uiState.isRefreshing,
+                    onRefresh = onRefresh,
+                    onRetry = onRetry,
+                    onItemClick = if (playlists) onPlaylistClick else null,
+                    onRowClick = if (playlists) null else onTrackClick,
+                )
+            }
         }
     }
 }

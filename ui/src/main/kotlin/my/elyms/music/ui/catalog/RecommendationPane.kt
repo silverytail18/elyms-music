@@ -9,18 +9,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import my.elyms.music.ui.shell.*
 import my.elyms.music.ui.theme.*
+import my.elyms.music.ui.theme.astral.AstralHeroSceneBackground
+import my.elyms.music.ui.theme.astral.AstralMicroPetalPrefix
+import my.elyms.music.ui.theme.astral.AstralPetalFavoriteButton
+import my.elyms.music.ui.theme.astral.FavoritePetalBurstOverlay
+import my.elyms.music.ui.theme.astral.LocalAstralSessionFavorites
+import my.elyms.music.ui.theme.astral.rememberAstralAdaptiveSpec
 
 @Composable
 internal fun RecommendationEmpty(message: String? = null, retry: (() -> Unit)? = null) {
@@ -72,68 +82,105 @@ private fun FeaturedPlaylists(
     val bottom = primaryListBottom(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
     val type = LocalElymsTypography.current
     val colors = LocalElymsColors.current
+    val astral = LocalAstralPalette.current
+    val adaptive = if (astral != null) rememberAstralAdaptiveSpec() else null
+    val favorites = LocalAstralSessionFavorites.current
+    var favBurstToken by remember { mutableIntStateOf(0) }
+    val cardWidth = adaptive?.playlistCardWidth ?: 116.dp
     val tracks = recommendationTracks(playlists, songs)
     val featured = tracks.firstOrNull()
     val loadingMore = playlists.footerState == ListFooterState.LoadingMore
     val inset = Modifier.padding(horizontal = ElymsSpacing.page)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom)) {
-        item("hero") {
-            val playable = featured != null && onPlay != null
-            Hero(first, featured, playable, inset) {
-                if (featured != null && onPlay != null) onPlay(featured) else onPlaylist(first)
-            }
-        }
-        item("playlists") {
-            SectionHeading("精选歌单", inset.padding(top = ElymsSpacing.afterHero)) {
-                when {
-                    loadingMore -> Text("加载中…", style = type.metaCaption, color = colors.inkSecondary)
-                    onMore != null -> MetaLink("加载更多", onMore)
-                    else -> Text("共 ${playlists.items.size} 张", style = type.metaCaption, color = colors.inkSecondary)
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom)) {
+            item("hero") {
+                val playable = featured != null && onPlay != null
+                Hero(first, featured, playable, inset) {
+                    if (featured != null && onPlay != null) onPlay(featured) else onPlaylist(first)
                 }
             }
-            LazyRow(contentPadding = PaddingValues(horizontal = ElymsSpacing.page),
-                horizontalArrangement = Arrangement.spacedBy(ElymsSpacing.sectionContent)) {
-                itemsIndexed(playlists.items, key = { index, row -> catalogRowKey(playlists.scope, index, row.id) }) { _, row ->
-                    Column(Modifier.width(116.dp).folioClick(scale = 0.96f) { onPlaylist(row) }) {
-                        Box(Modifier.size(116.dp).filmCover(row.id, false), contentAlignment = Alignment.Center) {
-                            Text(row.title.take(1), color = colors.inkInverse, style = type.displayHero)
+            item("playlists") {
+                SectionHeading("精选歌单", inset.padding(top = ElymsSpacing.afterHero)) {
+                    when {
+                        loadingMore -> Text("加载中…", style = type.metaCaption, color = colors.inkSecondary)
+                        onMore != null -> MetaLink("加载更多", onMore)
+                        else -> Text("共 ${playlists.items.size} 张", style = type.metaCaption, color = colors.inkSecondary)
+                    }
+                }
+                LazyRow(contentPadding = PaddingValues(horizontal = ElymsSpacing.page),
+                    horizontalArrangement = Arrangement.spacedBy(ElymsSpacing.sectionContent)) {
+                    itemsIndexed(playlists.items, key = { index, row -> catalogRowKey(playlists.scope, index, row.id) }) { _, row ->
+                        Column(Modifier.width(cardWidth).folioClick(scale = 0.96f) { onPlaylist(row) }) {
+                            Box(Modifier.size(cardWidth).filmCover(row.id, false), contentAlignment = Alignment.Center) {
+                                Text(row.title.take(1), color = colors.inkInverse, style = type.displayHero)
+                            }
+                            Text(row.title, Modifier.padding(top = 8.dp), style = type.rowTitle,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        Text(row.title, Modifier.padding(top = 8.dp), style = type.rowTitle,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            item("songs") {
+                SectionHeading("静听片刻", inset.padding(top = ElymsSpacing.afterRail)) {
+                    MetaLink("查看歌单") { onPlaylist(first) }
+                }
+            }
+            when (songs) {
+                is CatalogListUiState.Loading -> item { Box(inset) { SkeletonRows() } }
+                is CatalogListUiState.Error -> item {
+                    Row(inset.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(songs.message, Modifier.weight(1f), style = type.bodySmall, color = colors.accentDanger)
+                        FolioAction("重试", onRetrySongs)
+                    }
+                }
+                is CatalogListUiState.Empty -> item {
+                    Text(songs.message, inset, style = type.bodySmall, color = colors.inkSecondary)
+                }
+                is CatalogListUiState.Content -> itemsIndexed(tracks,
+                    key = { index, row -> catalogRowKey(songs.scope, index, row.id) }) { index, row ->
+                    Box(inset) {
+                        PaperRow(index, tracks.lastIndex) {
+                            CatalogRow(
+                                item = row,
+                                onClick = onPlay?.let { play -> { play(row) } },
+                                trailing = if (astral != null) {
+                                    {
+                                        val isFav = favorites.isFavorited(row.id)
+                                        AstralPetalFavoriteButton(
+                                            favorited = isFav,
+                                            onToggle = {
+                                                val lit = favorites.toggle(row.id)
+                                                if (lit) favBurstToken += 1
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                        }
                     }
                 }
             }
         }
-        item("songs") {
-            SectionHeading("静听片刻", inset.padding(top = ElymsSpacing.afterRail)) {
-                MetaLink("查看歌单") { onPlaylist(first) }
-            }
-        }
-        when (songs) {
-            is CatalogListUiState.Loading -> item { Box(inset) { SkeletonRows() } }
-            is CatalogListUiState.Error -> item {
-                Row(inset.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(songs.message, Modifier.weight(1f), style = type.bodySmall, color = colors.accentDanger)
-                    FolioAction("重试", onRetrySongs)
-                }
-            }
-            is CatalogListUiState.Empty -> item {
-                Text(songs.message, inset, style = type.bodySmall, color = colors.inkSecondary)
-            }
-            is CatalogListUiState.Content -> itemsIndexed(tracks,
-                key = { index, row -> catalogRowKey(songs.scope, index, row.id) }) { index, row ->
-                Box(inset) {
-                    PaperRow(index, tracks.lastIndex) { CatalogRow(row, onPlay?.let { play -> { play(row) } }) }
-                }
-            }
+        if (astral != null) {
+            FavoritePetalBurstOverlay(
+                triggerToken = favBurstToken,
+                modifier = Modifier.matchParentSize(),
+            )
         }
     }
 }
 
 @Composable
 private fun SectionHeading(title: String, modifier: Modifier, end: @Composable () -> Unit) {
+    val astral = LocalAstralPalette.current
     Row(modifier.fillMaxWidth().padding(bottom = ElymsSpacing.sectionContent),
         verticalAlignment = Alignment.CenterVertically) {
+        if (astral != null) {
+            AstralMicroPetalPrefix(7.dp)
+            Spacer(Modifier.width(6.dp))
+        }
         Text(title, Modifier.weight(1f), style = LocalElymsTypography.current.sectionTitle)
         end()
     }
@@ -158,7 +205,76 @@ private fun Hero(
 ) {
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
+    val astral = LocalAstralPalette.current
     val item = song ?: playlist
+    if (astral != null) {
+        val adaptive = rememberAstralAdaptiveSpec()
+        val aura = remember(item.id) { FilmAura.forSong(item.id.toString()) }
+        val shape = RoundedCornerShape(ElymsRadius.hero)
+        val elevation = remember(colors, astral) { ElymsElevation.level2For(colors, astral) }
+        // §2.3 焦点 #1：推荐主视觉标题使用 HairGrad（深色主视觉罩上采用夜幕高光阶保证高对比可读）
+        val heroTitleBrush = remember { AstralNocturnePalette.hairGrad.toHorizontalBrush() }
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(adaptive.heroHeight)
+                .paperEdges(elevation, ElymsRadius.hero)
+                .clip(shape)
+                .folioClick(scale = 0.96f, onClick = onClick),
+        ) {
+            AstralHeroSceneBackground(aura = aura, modifier = Modifier.matchParentSize())
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(ElymsSpacing.page),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FolioIcon(Glyph.Compass, color = Color(0xFFF3F2FC))
+                    Text(
+                        "你好，今天听点什么？",
+                        Modifier.padding(start = 8.dp),
+                        style = type.sectionTitle,
+                        color = Color(0xFFF3F2FC),
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            item.title,
+                            style = type.displayHero.copy(brush = heroTitleBrush),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (song == null) "精选歌单" else playlist.title,
+                            Modifier.padding(top = 6.dp),
+                            style = type.metaCaption,
+                            color = Color(0xD6F2EEFF),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .size(46.dp)
+                            .background(Color(0xF0F6F4FF), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        FolioIcon(
+                            if (playable) Glyph.Play else Glyph.More,
+                            ElymsIcons.transport,
+                            color = Color(0xFF161332),
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
     Column(modifier.fillMaxWidth().heightIn(min = 224.dp).filmCover(item.id, true)
         .folioClick(scale = 0.96f, onClick = onClick).padding(ElymsSpacing.page),
         verticalArrangement = Arrangement.SpaceBetween) {

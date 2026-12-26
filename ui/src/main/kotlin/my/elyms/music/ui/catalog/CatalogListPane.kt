@@ -24,6 +24,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import my.elyms.music.ui.shell.*
 import my.elyms.music.ui.theme.*
+import my.elyms.music.ui.theme.astral.AstralFourPointStarIcon
+import my.elyms.music.ui.theme.astral.AstralPetalFavoriteButton
+import my.elyms.music.ui.theme.astral.LocalAstralSessionFavorites
 
 internal fun primaryListBottom(navigationBottom: Dp) =
     ElymsInsets.primaryBottom - ElymsInsets.safeBottom + navigationBottom
@@ -52,9 +55,15 @@ fun CatalogListPane(
     onRowClick: ((CatalogRowItem) -> Unit)? = null,
     footer: (@Composable () -> Unit)? = null,
     secondary: Boolean = false,
+    header: (@Composable () -> Unit)? = null,
+    showFavoritePetal: Boolean = false,
+    defaultFavorited: Boolean = false,
+    onFavoriteLit: (() -> Unit)? = null,
 ) {
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
+    val astral = LocalAstralPalette.current
+    val favorites = LocalAstralSessionFavorites.current
     // 次级页外层已消费系统安全区。推荐、搜索（含分页）和我的统一走这里。
     val bottom = if (secondary) ElymsInsets.secondaryBottom - ElymsInsets.safeBottom
         else primaryListBottom(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
@@ -64,6 +73,9 @@ fun CatalogListPane(
             contentPadding = PaddingValues(start = ElymsSpacing.page, end = ElymsSpacing.page,
                 top = if (secondary) ElymsSpacing.sectionContent else 0.dp, bottom = bottom),
         ) {
+            if (header != null) {
+                item(key = "list_header") { header() }
+            }
             when {
                 isRefreshing || state is CatalogListUiState.Loading -> item { SkeletonRows() }
                 state is CatalogListUiState.Content -> {
@@ -71,8 +83,25 @@ fun CatalogListPane(
                         row.itemKey.ifEmpty { catalogRowKey(state.scope, index, row.id) }
                     }) { index, row ->
                         PaperRow(index, state.items.lastIndex) {
-                            CatalogRow(row, onRowClick?.let { click -> { click(row) } }
-                                ?: onItemClick?.let { click -> { click(row.id) } })
+                            CatalogRow(
+                                item = row,
+                                onClick = onRowClick?.let { click -> { click(row) } }
+                                    ?: onItemClick?.let { click -> { click(row.id) } },
+                                trailing = if (astral != null && showFavoritePetal) {
+                                    {
+                                        val isFav = favorites.isFavorited(row.id, defaultFavorited)
+                                        AstralPetalFavoriteButton(
+                                            favorited = isFav,
+                                            onToggle = {
+                                                val lit = favorites.toggle(row.id, defaultFavorited)
+                                                if (lit) onFavoriteLit?.invoke()
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
                         }
                     }
                     item(key = "footer:${state.scope.accountKey}:${state.scope.generation}") {
@@ -104,7 +133,8 @@ fun CatalogListPane(
 @Composable
 internal fun PaperRow(index: Int, lastIndex: Int, content: @Composable () -> Unit) {
     val colors = LocalElymsColors.current
-    val paper = remember(colors) { ElymsElevation(colors).level1 }
+    val astral = LocalAstralPalette.current
+    val paper = remember(colors, astral) { ElymsElevation.level1For(colors, astral) }
     val first = index == 0
     val last = index == lastIndex
     val top = if (first) ElymsRadius.card else 0.dp
@@ -193,13 +223,22 @@ internal fun SkeletonRows(message: String = "加载中") {
 
 @Composable
 private fun CatalogListFooter(footerState: ListFooterState) {
+    val astral = LocalAstralPalette.current
+    val colors = LocalElymsColors.current
     Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically) {
         if (footerState == ListFooterState.LoadingMore) {
             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
             Spacer(Modifier.width(8.dp))
+        } else if (astral != null && footerState == ListFooterState.AllLoaded) {
+            AstralFourPointStarIcon(7.dp, colors.inkTertiary)
+            Spacer(Modifier.width(8.dp))
         }
         Text(footerState.label, style = LocalElymsTypography.current.metaCaption,
-            color = LocalElymsColors.current.inkSecondary)
+            color = colors.inkSecondary)
+        if (astral != null && footerState == ListFooterState.AllLoaded) {
+            Spacer(Modifier.width(8.dp))
+            AstralFourPointStarIcon(7.dp, colors.inkTertiary)
+        }
     }
 }
