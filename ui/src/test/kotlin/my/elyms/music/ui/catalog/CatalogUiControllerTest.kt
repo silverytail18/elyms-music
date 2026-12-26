@@ -2,6 +2,7 @@
 
 package my.elyms.music.ui.catalog
 
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -23,6 +24,21 @@ class CatalogUiControllerTest {
     private val scopeA1 = AccountScope("account-a", 1L)
     private val scopeA2 = AccountScope("account-a", 2L)
     private val scopeB1 = AccountScope("account-b", 1L)
+
+    @Test
+    fun floatingIndicatorFollowsTabAndListClearanceCountsNavigationOnce() {
+        val controller = CatalogUiController(FakeCatalogPort(), scopeA1)
+        assertEquals(2, controller.state.value.selectedTab.indicatorIndex)
+        controller.selectTab(AppTab.Recommend)
+        assertEquals(0, controller.state.value.selectedTab.indicatorIndex)
+        controller.selectTab(AppTab.Search)
+        assertEquals(1, controller.state.value.selectedTab.indicatorIndex)
+        controller.selectMineSection(MineSection.Liked)
+        assertEquals(2, controller.state.value.selectedTab.indicatorIndex)
+        assertEquals(144.dp, primaryListBottom(0.dp))
+        assertEquals(164.dp, primaryListBottom(20.dp))
+        assertEquals(192.dp, primaryListBottom(48.dp))
+    }
 
     @Test
     fun bottomBarTabSwitchingAndMinePrivateLibraryHierarchyWork() = runTest {

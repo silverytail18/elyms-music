@@ -112,6 +112,7 @@ data class PlayerTrackContent(
     val coverKey: String?,
     val hasMetadata: Boolean,
     val qualityBadge: QualityBadgeUiState?,
+    val trackId: Long? = null,
 )
 
 sealed interface PlayerContentState {
@@ -286,6 +287,7 @@ private fun mapTrackContent(
         coverKey = info?.coverKey,
         hasMetadata = info != null,
         qualityBadge = qualityBadge,
+        trackId = info?.trackId,
     )
 }
 

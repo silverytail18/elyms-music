@@ -8,6 +8,7 @@ import my.elyms.music.domain.PlayerSnapshot
 import my.elyms.music.domain.PlayerTrackInfo
 import my.elyms.music.domain.Quality
 import my.elyms.music.domain.Refusal
+import my.elyms.music.ui.theme.FilmAura
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -25,6 +26,27 @@ class MiniPlayerBarUiStateTest {
         album = "潮汐纪",
         coverKey = "cover_42",
     )
+
+    @Test
+    fun rhythmStopsOnPauseAndClearAndFilmColorFollowsTrackAcrossQueueEntries() {
+        val current = PlayerSnapshot(entryId = entryId, trackInfo = trackInfo, phase = PlayerPhase.Playing)
+        val playing = mapPlayerUiState(current).toMiniPlayerBarUiState()
+        assertTrue(playing.visible)
+        assertTrue(playing.animateRhythm)
+        assertEquals(FilmAura.forSong("42"), playing.aura)
+
+        val duplicate = current.copy(entryId = UUID(0L, 1L), phase = PlayerPhase.Paused)
+        val paused = mapPlayerUiState(duplicate).toMiniPlayerBarUiState()
+        assertTrue(paused.visible)
+        assertFalse(paused.animateRhythm)
+        assertEquals(playing.aura, paused.aura)
+
+        val next = current.copy(trackInfo = trackInfo.copy(trackId = 43L))
+        assertEquals(FilmAura.forSong("43"), mapPlayerUiState(next).toMiniPlayerBarUiState().aura)
+        val cleared = PlayerUiState().toMiniPlayerBarUiState()
+        assertFalse(cleared.visible)
+        assertFalse(cleared.animateRhythm)
+    }
 
     @Test
     fun emptyOrNoEntryStatesHideMiniPlayerBar() {
