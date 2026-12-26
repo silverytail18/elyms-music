@@ -158,9 +158,12 @@ internal fun MusicHost(
 
         BackHandler(enabled = inSettings) { inSettings = false }
 
-        // 设置页仍按原生命周期释放服务；保留目录组合，返回时恢复列表位置。
-        if (!inSettings) {
-            DisposableEffect(app) {
+        // 保持副作用调用位置固定，避免切换设置时后续壳层 lambda 读到错位的记忆槽。
+        val settingsOpen = inSettings
+        DisposableEffect(app, settingsOpen) {
+            if (settingsOpen) {
+                onDispose {}
+            } else {
                 app.acquirePlayback()
                 onDispose { app.releasePlayback() }
             }
@@ -190,7 +193,7 @@ internal fun MusicHost(
                 if (generation.scope == GUEST) TextButton(onClick = onLogin) { Text("登录") }
             },
             onOpenSettings = settings?.let { { inSettings = true } },
-            settingsOpen = inSettings,
+            settingsOpen = settingsOpen,
             secondaryBackHandler = { back -> BackHandler(onBack = back) },
             settingsContent = {
                 if (settings != null) {
