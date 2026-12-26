@@ -396,7 +396,7 @@ internal fun mapLyricsTransport(snapshot: PlayerSnapshot): LyricsTransportUiStat
         -> false
     }
 
-    val validDurationMs = snapshot.durationMs?.takeIf { it > 0L }
+    val validDurationMs = lyricsWindowEndMs(snapshot)?.takeIf { it > 0L && (snapshot.durationMs ?: 0L) > 0L }
     val clampedPosMs = if (validDurationMs != null) {
         snapshot.positionMs.coerceIn(0L, validDurationMs)
     } else {

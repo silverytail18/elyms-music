@@ -183,7 +183,7 @@ class LyricsTimelineTest {
         assertFalse(awaitingAnchor.canExtrapolate)
         assertEquals(10_000L, computeEffectiveTrackPositionMs(awaitingAnchor, 1_150L))
 
-        // Preview window offsets whole-track coordinate by preview.startMs and caps at preview.endMs
+        // Preview keeps the local clock and caps extrapolation at the window length.
         val previewSnapshot = PlayerSnapshot(
             entryId = entryId,
             phase = PlayerPhase.Playing,
@@ -196,14 +196,36 @@ class LyricsTimelineTest {
             capturedAtMonotonicMs = 5_000L,
             revision = 3L,
         )
-        assertEquals(49_900L, previewAnchor.anchorTrackPositionMs)
-        assertEquals(49_950L, computeEffectiveTrackPositionMs(previewAnchor, 5_050L))
-        // Extrapolation capped at preview.endMs (50_000L), not 50_100L
-        assertEquals(50_000L, computeEffectiveTrackPositionMs(previewAnchor, 5_200L))
+        assertEquals(29_900L, previewAnchor.anchorTrackPositionMs)
+        assertEquals(29_950L, computeEffectiveTrackPositionMs(previewAnchor, 5_050L))
+        assertEquals(30_000L, computeEffectiveTrackPositionMs(previewAnchor, 5_200L))
     }
 
     @Test
-    fun reverseSeekCoordinateMappingHandlesFullTrackPreviewClampingAndDisabledStates() {
+    fun previewAnchorAndSeekShareLocalBoundsEvenWhenDurationDiffersFromGrant() {
+        val preview = PlayerSnapshot(
+            entryId = UUID.randomUUID(),
+            phase = PlayerPhase.Playing,
+            availability = Availability.Preview(45_572L, 75_751L),
+        )
+        for (duration in listOf(25_000L, 30_179L, 180_000L)) {
+            val end = minOf(30_179L, duration)
+            for (position in listOf(-1L, 0L, 1_234L, end, end + 1L, Long.MAX_VALUE)) {
+                val snapshot = preview.copy(positionMs = position, durationMs = duration)
+                val anchor = createLyricsPlaybackAnchor(snapshot, 0L, 1L)
+                val expected = position.coerceIn(0L, end)
+                assertEquals(expected, anchor.anchorTrackPositionMs)
+                assertEquals(end, anchor.maxTrackPositionMs)
+                assertEquals(expected, resolveSeekWindowPositionMs(position, snapshot))
+                assertEquals(end, mapLyricsTransport(snapshot).durationMs)
+            }
+        }
+        assertNull(resolveSeekWindowPositionMs(1_234L, preview))
+        assertNull(mapLyricsTransport(preview).durationMs)
+    }
+
+    @Test
+    fun localSeekHandlesFullTrackPreviewClampingAndDisabledStates() {
         val fullPlaying = PlayerSnapshot(
             entryId = entryId,
             phase = PlayerPhase.Playing,
@@ -223,11 +245,8 @@ class LyricsTimelineTest {
             durationMs = 30_000L,
             availability = Availability.Preview(startMs = 20_000L, endMs = 50_000L),
         )
-        // Inside preview window: 35_000 -> 15_000 window-relative
-        assertEquals(15_000L, resolveSeekWindowPositionMs(35_000L, previewPlaying))
-        // Before preview start -> clamped to 0
-        assertEquals(0L, resolveSeekWindowPositionMs(10_000L, previewPlaying))
-        // Past preview end -> clamped to 30_000
+        assertEquals(10_000L, resolveSeekWindowPositionMs(10_000L, previewPlaying))
+        assertEquals(30_000L, resolveSeekWindowPositionMs(35_000L, previewPlaying))
         assertEquals(30_000L, resolveSeekWindowPositionMs(75_000L, previewPlaying))
 
         // Disabled when duration unknown, zero, empty queue, or non-seekable phase

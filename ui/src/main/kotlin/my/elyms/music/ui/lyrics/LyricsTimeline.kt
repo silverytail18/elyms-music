@@ -52,53 +52,36 @@ data class LyricsPlaybackAnchor(
         get() = phase == PlayerPhase.Playing && !awaitingSeekReanchor
 }
 
-/**
- * Converts a [PlayerSnapshot] into whole-track lyric timeline coordinates and creates an immutable
- * [LyricsPlaybackAnchor].
- *
- * For [Availability.Preview], adds `preview.startMs` to the window-relative `snapshot.positionMs`
- * so the whole-track lyric timeline aligns with the preview segment, and bounds extrapolation by
- * `preview.endMs`.
- */
+/** 试听从片段 0 点对词。整曲区间只限定可播长度，不给行、字或 seek 加减起点。 */
+internal fun lyricsWindowEndMs(snapshot: PlayerSnapshot): Long? {
+    val duration = snapshot.durationMs?.takeIf { it > 0L }
+    val preview = snapshot.availability as? Availability.Preview ?: return duration
+    val start = preview.startMs.coerceAtLeast(0L)
+    val span = preview.endMs.coerceAtLeast(start) - start
+    return minOf(duration ?: span, span)
+}
+
+/** Anchors lyrics to the same window-relative position as the progress bar. */
 fun createLyricsPlaybackAnchor(
     snapshot: PlayerSnapshot,
     capturedAtMonotonicMs: Long,
     revision: Long,
     awaitingSeekReanchor: Boolean = false,
 ): LyricsPlaybackAnchor {
-    val validDurationMs = snapshot.durationMs?.takeIf { it > 0L }
-    val clampedWindowPositionMs = if (validDurationMs != null) {
-        snapshot.positionMs.coerceIn(0L, validDurationMs)
-    } else {
-        snapshot.positionMs.coerceAtLeast(0L)
-    }
-
-    val (trackPositionMs, maxTrackPositionMs) = when (val availability = snapshot.availability) {
-        is Availability.Preview -> {
-            val safeStart = availability.startMs.coerceAtLeast(0L)
-            val safeEnd = availability.endMs.coerceAtLeast(safeStart)
-            val wholeTrackPos = (safeStart + clampedWindowPositionMs).coerceIn(safeStart, safeEnd)
-            wholeTrackPos to safeEnd
-        }
-
-        is Availability.Full,
-        is Availability.Blocked,
-        -> clampedWindowPositionMs to validDurationMs
-    }
-
+    val windowEndMs = lyricsWindowEndMs(snapshot)
     return LyricsPlaybackAnchor(
         entryId = snapshot.entryId,
         phase = snapshot.phase,
-        anchorTrackPositionMs = trackPositionMs,
+        anchorTrackPositionMs = snapshot.positionMs.coerceIn(0L, windowEndMs ?: Long.MAX_VALUE),
         capturedAtMonotonicMs = capturedAtMonotonicMs,
-        maxTrackPositionMs = maxTrackPositionMs,
+        maxTrackPositionMs = windowEndMs,
         awaitingSeekReanchor = awaitingSeekReanchor,
         revision = revision,
     )
 }
 
 /**
- * Computes the effective whole-track playback position (ms) at [nowMonotonicMs] from [anchor].
+ * Computes the effective window position (ms) at [nowMonotonicMs] from [anchor].
  *
  * - Returns [LyricsPlaybackAnchor.anchorTrackPositionMs] unchanged when not actively playing
  *   (Buffering / Paused / Ready / Preparing / Ended / Error / Idle) or while waiting for seek
@@ -134,34 +117,15 @@ fun isLyricsSeekEnabled(snapshot: PlayerSnapshot): Boolean =
         (snapshot.durationMs?.let { it > 0L } == true)
 
 /**
- * Converts a lyric line's whole-track [lineStartMs] into a window-relative millisecond target
- * suitable for [my.elyms.music.domain.PlayerPort.seekTo], enforcing seekability and window bounds.
- *
- * Returns `null` when seeking is disabled (empty queue, non-seekable phase, or unknown/zero duration).
- * For [Availability.Preview], subtracts `preview.startMs` and clamps strictly into the playable
- * preview window `[0, min(durationMs, endMs - startMs)]` per `docs/t15-lyrics-contract.md`.
+ * Uses the same local timestamps as line highlighting. Seeking may reach the end of the window.
+ * Returns `null` when seeking is disabled.
  */
 fun resolveSeekWindowPositionMs(
     lineStartMs: Long,
     snapshot: PlayerSnapshot,
 ): Long? {
     if (!isLyricsSeekEnabled(snapshot)) return null
-    val durationMs = snapshot.durationMs?.takeIf { it > 0L } ?: return null
-    val safeLineStart = lineStartMs.coerceAtLeast(0L)
-
-    return when (val availability = snapshot.availability) {
-        is Availability.Preview -> {
-            val safeStart = availability.startMs.coerceAtLeast(0L)
-            val safeEnd = availability.endMs.coerceAtLeast(safeStart)
-            val previewSpan = safeEnd - safeStart
-            val maxWindowMs = if (previewSpan > 0L) minOf(durationMs, previewSpan) else durationMs
-            (safeLineStart - safeStart).coerceIn(0L, maxWindowMs)
-        }
-
-        is Availability.Full,
-        is Availability.Blocked,
-        -> safeLineStart.coerceIn(0L, durationMs)
-    }
+    return lineStartMs.coerceIn(0L, lyricsWindowEndMs(snapshot) ?: return null)
 }
 
 /**

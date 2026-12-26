@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import my.elyms.music.domain.AccountScope
+import my.elyms.music.domain.Availability
 import my.elyms.music.domain.LyricsDocument
 import my.elyms.music.domain.LyricsError
 import my.elyms.music.domain.LyricsPort
@@ -177,8 +178,7 @@ class LyricsUiController(
     }
 
     /**
-     * Seeks playback to the clicked line's `startMs` (converted to window-relative coordinates and
-     * clamped to preview bounds when in `Availability.Preview`).
+     * Seeks playback to the clicked line's `startMs`, clamped to the playable window.
      *
      * Returns `true` if `PlayerPort.seekTo` was dispatched, `false` if seeking is currently
      * disabled or the line index is invalid.
@@ -199,7 +199,8 @@ class LyricsUiController(
             snapshot = latestSnapshot,
         ) ?: return false
 
-        lastSeekFeedbackLineIndex = lineIndex
+        val inWindow = isInLyricsWindow(line.startMs)
+        lastSeekFeedbackLineIndex = lineIndex.takeIf { inWindow }
         lastSeekFeedbackToken += 1L
 
         // User explicitly tapped a lyric line: resume auto-follow immediately.
@@ -216,8 +217,10 @@ class LyricsUiController(
                 revision = anchorRevision,
                 awaitingSeekReanchor = false,
             )
-            lastObservedActiveLineIndex = lineIndex
-            emitScrollRequest(lineIndex)
+            if (inWindow) {
+                lastObservedActiveLineIndex = lineIndex
+                emitScrollRequest(lineIndex)
+            }
         } else {
             // Freeze extrapolation from stale pre-seek position until post-seek snapshot arrives.
             anchorRevision += 1L
@@ -244,14 +247,9 @@ class LyricsUiController(
             onPlayerSnapshot(liveSnapshot, forceReconcileTarget = false)
         }
         if (!isLyricsSeekEnabled(latestSnapshot)) return false
-        val durationMs = latestSnapshot.durationMs?.takeIf { it > 0L } ?: return false
+        val durationMs = lyricsWindowEndMs(latestSnapshot) ?: return false
         val clamped = if (fraction.isNaN()) 0f else fraction.coerceIn(0f, 1f)
-        val rawWindowMs = (clamped.toDouble() * durationMs.toDouble()).toLong().coerceIn(0L, durationMs)
-        val wholeTrackTargetMs = when (val avail = latestSnapshot.availability) {
-            is my.elyms.music.domain.Availability.Preview -> avail.startMs.coerceAtLeast(0L) + rawWindowMs
-            else -> rawWindowMs
-        }
-        val windowTargetMs = resolveSeekWindowPositionMs(wholeTrackTargetMs, latestSnapshot) ?: return false
+        val windowTargetMs = (clamped.toDouble() * durationMs.toDouble()).toLong().coerceIn(0L, durationMs)
 
         isUserScrolling = false
         autoFollowSuspendedUntilMs = null
@@ -300,7 +298,7 @@ class LyricsUiController(
     }
 
     /**
-     * Evaluates the current effective whole-track position (ms) using the active anchor and
+     * Evaluates the current effective window position (ms) using the active anchor and
      * bounded frame-level extrapolation (<= [maxExtrapolationMs], frozen when not playing).
      */
     fun currentTrackPositionMs(nowMonotonicMs: Long = clockMs()): Long =
@@ -646,6 +644,11 @@ class LyricsUiController(
         return cachedDisplayLines
     }
 
+    // 试听终点允许定位，但该时刻以及之后的行都不参与高亮或点击反馈。
+    private fun isInLyricsWindow(positionMs: Long): Boolean =
+        latestSnapshot.availability !is Availability.Preview ||
+            positionMs in 0L until (anchor.maxTrackPositionMs ?: 0L)
+
     private fun resolveCurrentActiveLineIndex(nowMs: Long = clockMs()): Int {
         val available = fetchOutcome as? FetchOutcome.Available ?: return -1
         val lines = displayLinesFor(available.document, selectedMode)
@@ -655,6 +658,7 @@ class LyricsUiController(
             nowMonotonicMs = nowMs,
             maxExtrapolationMs = maxExtrapolationMs,
         )
+        if (!isInLyricsWindow(effectivePosMs)) return -1
         return findActiveLineIndex(
             lineStartTimesMs = cachedLineStartTimesMs,
             trackPositionMs = effectivePosMs,

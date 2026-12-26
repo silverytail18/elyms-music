@@ -1367,24 +1367,13 @@ private fun BespokeProgressSection(
 
     Column(modifier = modifier) {
         if (preview != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "${preview.label}片段 ${preview.rangeLabel}",
-                    style = type.microTime,
-                    color = colors.accentEmber,
-                )
-                Text(
-                    text = "整曲 ${formatDurationMs(preview.trackPositionMs)}",
-                    style = type.microTime,
-                    color = colors.inkTertiary,
-                )
-            }
+            // 区间只作授权范围提示，实际进度统一看下方从 0 开始的片段计时。
+            Text(
+                text = "${preview.label}片段 ${preview.rangeLabel}",
+                modifier = Modifier.padding(bottom = 4.dp),
+                style = type.microTime,
+                color = colors.accentEmber,
+            )
         }
 
         val boundEntryId = entryId
