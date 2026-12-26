@@ -394,20 +394,22 @@ class BackgroundImageStore(
                 val lumMetrics = luminanceAnalyzer(pixels, sampleForLum.width, sampleForLum.height)
 
                 // Step 5: 有损 WebP 阶梯压缩（85 → 80 → 75，硬上限 <= 1.5 MB）
-                var activeBitmap = scaled
+                val initialBitmap: Bitmap = scaled
+                var activeBitmap = initialBitmap
                 var attempt = BackgroundImagePipelineSpec.selectCompressedWebp { quality ->
-                    compressBitmapToWebp(activeBitmap, quality)
+                    compressBitmapToWebp(initialBitmap, quality)
                 }
                 if (attempt != null && !attempt.withinLimit) {
                     // 极端高频噪点图在 75 档仍超 1.5 MB 时，等比再降 0.80× 兜底保硬上限
                     val downW = (activeBitmap.width * 0.80f).roundToInt().coerceAtLeast(1)
                     val downH = (activeBitmap.height * 0.80f).roundToInt().coerceAtLeast(1)
-                    fallbackScaled = Bitmap.createScaledBitmap(activeBitmap, downW, downH, true)
-                    activeBitmap = fallbackScaled
+                    val fallbackBitmap = Bitmap.createScaledBitmap(activeBitmap, downW, downH, true)
+                    fallbackScaled = fallbackBitmap
+                    activeBitmap = fallbackBitmap
                     attempt = BackgroundImagePipelineSpec.selectCompressedWebp(
                         qualityLadder = intArrayOf(75, 68),
                     ) { quality ->
-                        compressBitmapToWebp(activeBitmap, quality)
+                        compressBitmapToWebp(fallbackBitmap, quality)
                     }
                 }
                 val encoded = attempt
