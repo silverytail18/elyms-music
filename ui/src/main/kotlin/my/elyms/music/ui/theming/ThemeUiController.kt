@@ -159,8 +159,8 @@ class ThemeUiController(
     )
 
     private fun update(
-        change: ThemeConfig.() -> ThemeConfig,
         onCommitted: ((ThemeConfig) -> Unit)? = null,
+        change: ThemeConfig.() -> ThemeConfig,
     ) {
         scope.launch {
             changes.withLock {
