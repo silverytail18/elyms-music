@@ -14,3 +14,4 @@
 - 2026-12-26 17:0x CST 对齐复核：韩国机主仓 /opt/orca-trial/music-m0/repo 已在 impl/e8-design@a9e618c（与 origin 一致、工作树干净）；e8-refs 6 件齐全；/tmp/e8-base.bundle 在位。未动 main、未合 E7。
 - 2026-12-26 17:0x CST 额度门复查：agy 周窗剩余 83.7%（重置 2026-12-27T02:36:47Z）、5h 100%；Codex 最新会话帧 5h 已用 11%（剩 89%）、周窗按开工确认剩 99%。均未触红线。
 - 2026-12-26 17:0x CST 协调者终端 coordinator-e8（term_32cbbaf3）已建于韩国机主仓 worktree；Orca run 已建：run_73a3580099e8。
+- 2026-12-26 17:07 CST **W-U1 已派发**：task_495621aeb25a/ctx_3e689b6ea891（Codex gpt-6.3-astra high，工作区 e8-codex-u1，终端 term_cc0d5557，基线 impl/e8-design@bb9d500）：Folio 令牌体系 + ElymsTheme + 主题系统骨架（ThemeConfigStore 按 THEME §6.2、主题管理页与两主题配置页、宿主接线）。简报 /opt/orca-trial/brief-e8-codex-u1.md。
