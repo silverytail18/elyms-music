@@ -1,33 +1,40 @@
 package my.elyms.music.ui.player
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.UUID
+import kotlin.math.cos
 import my.elyms.music.ui.player.motion.playerSharedCoverElement
+import my.elyms.music.ui.shell.*
+import my.elyms.music.ui.theme.*
 
 /**
  * Progress representation for the 2dp hairline bar at the bottom of [MiniPlayerBar].
@@ -53,7 +60,10 @@ data class MiniPlayerBarUiState(
     val isBusy: Boolean = false,
     val canTogglePlayPause: Boolean = false,
     val progress: MiniPlayerProgress = MiniPlayerProgress.Indeterminate,
-)
+    val aura: FilmAura = FilmAura.TokyoMidnight,
+) {
+    val animateRhythm get() = visible && isPlaying
+}
 
 /**
  * Projects [PlayerUiState] into [MiniPlayerBarUiState].
@@ -100,166 +110,176 @@ fun PlayerUiState.toMiniPlayerBarUiState(): MiniPlayerBarUiState {
         isBusy = controls.isBusy,
         canTogglePlayPause = controls.canTogglePlayPause,
         progress = barProgress,
+        aura = FilmAura.forSong(track.trackId?.toString() ?: currentEntryId.toString()),
     )
 }
 
-/**
- * Bottom mini player bar sharing [PlayerUiState] from [PlayerUiController].
- * Renders nothing when no current queue entry is active.
- */
+/** 保留原有入口和尾随封面槽。 */
 @Composable
 fun MiniPlayerBar(
     uiState: PlayerUiState,
     onTogglePlayPause: () -> Unit,
     onExpand: () -> Unit,
     modifier: Modifier = Modifier,
-    coverSlot: @Composable (coverKey: String?, modifier: Modifier) -> Unit = { coverKey, slotModifier ->
-        MiniCoverSlot(coverKey = coverKey, modifier = slotModifier)
+    coverSlot: @Composable (coverKey: String?, modifier: Modifier) -> Unit = { key, slot ->
+        MiniCoverSlot(key, slot, uiState.toMiniPlayerBarUiState().aura)
     },
 ) {
-    val miniState = uiState.toMiniPlayerBarUiState()
-    if (!miniState.visible) return
+    MiniPlayerBar(uiState, onTogglePlayPause, onExpand, null, null, modifier, coverSlot)
+}
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(onClick = onExpand),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        tonalElevation = 3.dp,
+@Composable
+fun MiniPlayerBar(
+    uiState: PlayerUiState,
+    onTogglePlayPause: () -> Unit,
+    onExpand: () -> Unit,
+    onNext: (() -> Unit)?,
+    onOpenQueue: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    coverSlot: (@Composable (String?, Modifier) -> Unit)? = null,
+) {
+    val mini = uiState.toMiniPlayerBarUiState()
+    if (!mini.visible) return
+
+    val colors = LocalElymsColors.current
+    val type = LocalElymsTypography.current
+    val fade = tween<Color>(FolioAura.CrossfadeMs, easing = ElymsMotion.standardFluid)
+    val glow by animateColorAsState(mini.aura.auraLight, fade, label = "边晕")
+    val progressColor by animateColorAsState(mini.aura.auraAccent, fade, label = "进度首色")
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.985f else 1f,
+        tween(ElymsMotion.T1, easing = ElymsMotion.standardFluid), label = "迷你条按下")
+    FolioSurface(
+        modifier.padding(horizontal = 14.dp).fillMaxWidth().height(ElymsInsets.miniBar)
+            .graphicsLayer { scaleX = scale; scaleY = scale },
+        radius = ElymsRadius.miniBar,
+        floating = true,
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                coverSlot(
-                    miniState.coverKey,
-                    Modifier
-                        .size(44.dp)
-                        .playerSharedCoverElement(miniState.coverKey),
-                )
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = miniState.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        miniState.previewBadgeLabel?.let { label ->
-                            MiniPreviewBadge(text = label)
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    Text(
-                        text = miniState.artist,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                FilledTonalButton(
-                    onClick = onTogglePlayPause,
-                    enabled = miniState.canTogglePlayPause,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .semantics {
-                            contentDescription = when {
-                                miniState.isBusy -> "加载中，点击暂停"
-                                miniState.isPlaying -> "暂停"
-                                else -> "播放"
-                            }
-                        },
-                ) {
-                    if (miniState.isBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                    } else {
-                        Text(
-                            text = if (miniState.isPlaying) "暂停" else "播放",
-                            style = MaterialTheme.typography.labelLarge,
-                        )
+        Row(
+            Modifier.fillMaxSize().drawBehind {
+                drawRect(Brush.radialGradient(
+                    listOf(glow.copy(alpha = FolioAura.MiniBarAlpha), glow.copy(alpha = 0f)),
+                    center = Offset(48.dp.toPx(), center.y), radius = 116.dp.toPx()))
+            }.clickable(interaction, indication = null, onClickLabel = "展开播放页", onClick = onExpand)
+                .padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val slot = Modifier.size(ElymsSpacing.miniCover).playerSharedCoverElement(mini.coverKey)
+            if (coverSlot != null) coverSlot(mini.coverKey, slot)
+            else MiniCoverSlot(mini.coverKey, slot, mini.aura)
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Rhythm(mini.animateRhythm)
+                    Text(mini.title, Modifier.weight(1f, fill = false), style = type.rowTitle,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    mini.previewBadgeLabel?.let { label ->
+                        val shape = RoundedCornerShape(ElymsRadius.micro)
+                        Text(label, Modifier.background(colors.accentEmberSoft, shape)
+                            .border(0.75.dp, colors.accentEmber.copy(alpha = 0.28f), shape)
+                            .padding(horizontal = 5.dp), style = type.qualityBadge,
+                            color = colors.accentEmber, maxLines = 1)
                     }
                 }
+                Text(mini.artist, style = type.metaCaption, color = colors.inkSecondary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-
-            when (val barProgress = miniState.progress) {
-                is MiniPlayerProgress.Determinate -> {
-                    LinearProgressIndicator(
-                        progress = { barProgress.fraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp),
-                    )
-                }
-
-                MiniPlayerProgress.Indeterminate -> {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp),
-                    )
-                }
+            Spacer(Modifier.width(4.dp))
+            val playLabel = when {
+                mini.isBusy -> "加载中，点击暂停"
+                mini.isPlaying -> "暂停"
+                uiState.controls.canRetry -> "重试"
+                else -> "播放"
             }
+            MiniButton(playLabel, mini.canTogglePlayPause, onTogglePlayPause, disc = true) {
+                if (mini.isBusy) CircularProgressIndicator(Modifier.size(16.dp),
+                    color = colors.inkInverse, strokeWidth = 2.dp)
+                else FolioIcon(if (mini.isPlaying) Glyph.Pause else Glyph.Play,
+                    ElymsIcons.control, colors.inkInverse)
+            }
+            if (onNext != null) MiniButton("下一首", uiState.controls.canSkipNext, onNext) {
+                FolioIcon(Glyph.Next, ElymsIcons.transport)
+            }
+            if (onOpenQueue != null) MiniButton("播放队列", true, onOpenQueue) {
+                FolioIcon(Glyph.Queue, ElymsIcons.control)
+            }
+        }
+        val track = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp)
+            .fillMaxWidth().height(2.dp).clip(CircleShape)
+        when (val progress = mini.progress) {
+            is MiniPlayerProgress.Determinate -> Canvas(track) {
+                drawRect(colors.hairline)
+                drawRect(Brush.horizontalGradient(listOf(progressColor, colors.accentEmber)),
+                    size = size.copy(width = size.width * progress.fraction))
+            }
+            MiniPlayerProgress.Indeterminate -> LinearProgressIndicator(
+                modifier = track, color = colors.accentEmber, trackColor = colors.hairline)
         }
     }
 }
 
 @Composable
-private fun MiniCoverSlot(
-    coverKey: String?,
-    modifier: Modifier = Modifier,
+private fun MiniButton(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    disc: Boolean = false,
+    content: @Composable () -> Unit,
 ) {
-    CoverSlot(
-        coverKey = coverKey,
-        modifier = modifier,
-        cornerRadius = 8.dp,
-    ) { key ->
-        DefaultCoverPlaceholder(
-            coverKey = key,
-            cornerRadius = 8.dp,
-            iconSize = 22.dp,
-        )
+    val colors = LocalElymsColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.94f else 1f,
+        tween(ElymsMotion.T1, easing = ElymsMotion.standardFluid), label = "播控按下")
+    Box(Modifier.size(40.dp).graphicsLayer {
+            alpha = if (enabled) 1f else 0.38f
+            scaleX = scale
+            scaleY = scale
+        }.clip(CircleShape).semantics { contentDescription = label }
+        .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center) {
+        if (disc) {
+            Box(Modifier.size(36.dp).background(colors.accentInk, CircleShape),
+                contentAlignment = Alignment.Center) { content() }
+        } else content()
     }
 }
 
 @Composable
-private fun MiniPreviewBadge(
-    text: String,
-) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.tertiaryContainer,
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onTertiaryContainer,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-        )
+private fun Rhythm(playing: Boolean) {
+    val color = LocalElymsColors.current.accentEmber
+    val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
+    val phase = if (playing && scale?.scaleFactor != 0f) {
+        rememberInfiniteTransition(label = "播放律动").animateFloat(
+            0f, 920f, infiniteRepeatable(tween(920, easing = LinearEasing)), label = "三柱相位")
+    } else null
+    Canvas(Modifier.size(10.dp, 11.dp)) {
+        val tip = 1.dp.toPx()
+        repeat(3) { index ->
+            val delay = when (index) {
+                0 -> 0f
+                1 -> 220f
+                else -> 460f
+            }
+            val wave = phase?.let { (1f - cos((it.value - delay) * 2f * Math.PI.toFloat() / 920f)) / 2f } ?: 0f
+            val x = tip + index * 4.dp.toPx()
+            drawLine(color, Offset(x, size.height - tip), Offset(x, size.height - (2f + 8f * wave) * tip),
+                strokeWidth = 2 * tip, cap = ElymsIcons.cap)
+        }
+    }
+}
+
+@Composable
+private fun MiniCoverSlot(key: String?, modifier: Modifier, aura: FilmAura) {
+    CoverSlot(key, modifier, cornerRadius = ElymsRadius.miniCover) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawRect(Brush.linearGradient(listOf(aura.auraLight, aura.auraWarm, aura.auraDeep, aura.auraDark)))
+            repeat(3) { ring ->
+                drawCircle(Color.White.copy(alpha = 0.42f), (5 + ring * 4).dp.toPx(),
+                    style = Stroke(ElymsSpacing.hairline.toPx()))
+            }
+        }
     }
 }
