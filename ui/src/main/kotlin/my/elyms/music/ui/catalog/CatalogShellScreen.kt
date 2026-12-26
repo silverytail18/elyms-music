@@ -46,6 +46,12 @@ fun CatalogShellScreen(
     settingsContent: @Composable () -> Unit = {},
     player: @Composable () -> Unit = {},
     secondaryBackHandler: @Composable (onBack: () -> Unit) -> Unit = {},
+    playerExpanded: Boolean = false,
+    queueOpen: Boolean = false,
+    playerOverlay: @Composable () -> Unit = {},
+    queueOverlay: @Composable () -> Unit = {},
+    requestedTab: AppTab? = null,
+    requestedTabToken: Int = 0,
 ) {
     // Isolate controller, collected state, and coroutines strictly by (scope, catalogPort)
     // so switching account or generation never shows stale data or runs stale click coroutines.
@@ -74,6 +80,14 @@ fun CatalogShellScreen(
             loads.withLock {
                 controller.loadPlaylists()
                 controller.loadLiked()
+            }
+        }
+        LaunchedEffect(requestedTab, requestedTabToken) {
+            if (requestedTab != null && requestedTabToken > 0) {
+                if (requestedTab != AppTab.Mine) {
+                    isHistoryOpen = false
+                }
+                controller.selectTab(requestedTab)
             }
         }
 
@@ -139,6 +153,10 @@ fun CatalogShellScreen(
             recommendations = recommendations,
             search = search,
             player = player,
+            playerExpanded = playerExpanded,
+            queueOpen = queueOpen,
+            playerOverlay = playerOverlay,
+            queueOverlay = queueOverlay,
             onOpenSettings = onOpenSettings,
             settingsOpen = settingsOpen,
             settingsContent = settingsContent,
@@ -183,6 +201,12 @@ fun CatalogShellContent(
     settingsContent: @Composable () -> Unit = {},
     historyHasHeader: Boolean = false,
     player: @Composable () -> Unit = {},
+    playerExpanded: Boolean = false,
+    queueOpen: Boolean = false,
+    playerOverlay: @Composable () -> Unit = {},
+    queueOverlay: @Composable () -> Unit = {},
+    requestedTab: AppTab? = null,
+    requestedTabToken: Int = 0,
 ) {
     key(uiState.activeScope) {
         val mine = uiState.selectedTab == AppTab.Mine
@@ -200,7 +224,11 @@ fun CatalogShellContent(
             if (page == SubPage.Playlist) detail = uiState
         }
         Box(modifier.fillMaxSize()) {
-            ShellLayers(page != null, uiState.selectedTab, onSelectTab, player,
+            ShellLayers(
+                pushed = page != null,
+                tab = uiState.selectedTab,
+                onSelectTab = onSelectTab,
+                player = player,
                 primary = {
                     PeerPages(uiState.selectedTab, Modifier.fillMaxSize()) { tab ->
                         Column(Modifier.fillMaxSize()) {
@@ -236,6 +264,10 @@ fun CatalogShellContent(
                         null -> Unit
                     }
                 },
+                playerExpanded = playerExpanded,
+                queueOpen = queueOpen,
+                playerOverlay = playerOverlay,
+                queueOverlay = queueOverlay,
             )
         }
     }

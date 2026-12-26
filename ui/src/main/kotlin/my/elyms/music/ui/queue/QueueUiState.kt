@@ -245,6 +245,29 @@ data class QueueUiState(
         get() = (contentState as? QueueContentState.Content)?.canReorder == true
 }
 
+/**
+ * 队列抽屉空态与按钮可用性映射（§3.7 / §4.2）：
+ * - 空队列时「清空」与循环/随机模式快切芯片进入规范禁用态（opacity 0.38 + saturate 0.4 + 阻断点击）；
+ * - 纯空态（无待撤销末曲）下按宿主能力呈现「载入精选队列」引导按钮。
+ */
+data class QueueDrawerActionsState(
+    val canClear: Boolean,
+    val canToggleRepeat: Boolean,
+    val canToggleShuffle: Boolean,
+    val showLoadFeaturedAction: Boolean,
+)
+
+fun QueueUiState.toDrawerActionsState(hasFeaturedAction: Boolean = true): QueueDrawerActionsState {
+    val hasContent = contentState is QueueContentState.Content
+    val emptyWithoutPendingUndo = contentState is QueueContentState.Empty && !contentState.hasPendingRemoval
+    return QueueDrawerActionsState(
+        canClear = hasContent,
+        canToggleRepeat = hasContent,
+        canToggleShuffle = hasContent,
+        showLoadFeaturedAction = emptyWithoutPendingUndo && hasFeaturedAction,
+    )
+}
+
 const val QUEUE_LOADING_MESSAGE = "正在载入播放队列…"
 const val QUEUE_EMPTY_MESSAGE = "当前播放队列为空"
 const val QUEUE_EMPTY_PENDING_UNDO_MESSAGE = "已从队列移出最后一首，可点击下方撤销恢复"

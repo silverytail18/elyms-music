@@ -1,6 +1,6 @@
 package my.elyms.music.ui.lyrics
 
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import java.util.UUID
 import my.elyms.music.domain.Availability
 import my.elyms.music.domain.LyricLine
@@ -9,6 +9,8 @@ import my.elyms.music.domain.PlayerSnapshot
 import my.elyms.music.domain.Quality
 import my.elyms.music.domain.Snapshot
 import my.elyms.music.domain.TimedWord
+import my.elyms.music.ui.theme.ElymsColors
+import my.elyms.music.ui.theme.FilmAura
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -276,43 +278,44 @@ class LyricsTimelineTest {
 
     @Test
     fun themeTokensMaintainOpaqueMutedGrayAndWcagContrastAtLeast4Point5() {
-        val light = DefaultLyricsColorTokens.Light
-        val dark = DefaultLyricsColorTokens.Dark
+        // U3 迁移说明（§6.1）：LyricsTheme 独立蓝紫令牌已收口删除，歌词页直接消费 ElymsColors
+        // （canvas / inkPrimary / inkSecondary / accentEmber / accentInk / inkInverse）。
+        // 等价保留全部可读性不变量：次要文本 inkSecondary 为实心不透明且对舞台纸基对比度 >= 4.5:1，
+        // 主文本与曜墨圆盘按钮对各自底色 >= 4.5:1，22sp 半粗活动行扫光色 accentEmber 达 WCAG AA 大字（>= 3.0:1）。
+        val colors = ElymsColors()
 
-        // Non-active gray must be strictly opaque (no low alpha)
-        assertEquals(1f, light.onSurfaceMuted.alpha, 1e-5f)
-        assertEquals(1f, dark.onSurfaceMuted.alpha, 1e-5f)
+        assertEquals(1f, colors.canvas.alpha, 1e-5f)
+        assertEquals(1f, colors.inkPrimary.alpha, 1e-5f)
+        assertEquals(1f, colors.inkSecondary.alpha, 1e-5f)
+        assertEquals(1f, colors.accentEmber.alpha, 1e-5f)
+        assertEquals(1f, colors.inkInverse.alpha, 1e-5f)
+        assertEquals(1f, colors.accentInk.alpha, 1e-5f)
 
-        // WCAG contrast >= 4.5:1 for both onSurfaceMuted and accentLyric against lyricBackground
-        val lightMutedContrast = wcagContrastRatio(
-            DefaultLyricsColorTokens.LIGHT_ON_SURFACE_MUTED_ARGB,
-            DefaultLyricsColorTokens.LIGHT_LYRIC_BACKGROUND_ARGB,
-        )
-        val lightAccentContrast = wcagContrastRatio(
-            DefaultLyricsColorTokens.LIGHT_ACCENT_LYRIC_ARGB,
-            DefaultLyricsColorTokens.LIGHT_LYRIC_BACKGROUND_ARGB,
-        )
-        val darkMutedContrast = wcagContrastRatio(
-            DefaultLyricsColorTokens.DARK_ON_SURFACE_MUTED_ARGB,
-            DefaultLyricsColorTokens.DARK_LYRIC_BACKGROUND_ARGB,
-        )
-        val darkAccentContrast = wcagContrastRatio(
-            DefaultLyricsColorTokens.DARK_ACCENT_LYRIC_ARGB,
-            DefaultLyricsColorTokens.DARK_LYRIC_BACKGROUND_ARGB,
-        )
+        val canvasArgb = colors.canvas.toArgb().toLong() and 0xFFFFFFFFL
+        val primaryArgb = colors.inkPrimary.toArgb().toLong() and 0xFFFFFFFFL
+        val secondaryArgb = colors.inkSecondary.toArgb().toLong() and 0xFFFFFFFFL
+        val emberArgb = colors.accentEmber.toArgb().toLong() and 0xFFFFFFFFL
+        val inverseArgb = colors.inkInverse.toArgb().toLong() and 0xFFFFFFFFL
+        val accentInkArgb = colors.accentInk.toArgb().toLong() and 0xFFFFFFFFL
 
-        assertTrue("Light muted contrast $lightMutedContrast < 4.5", lightMutedContrast >= 4.5)
-        assertTrue("Light accent contrast $lightAccentContrast < 4.5", lightAccentContrast >= 4.5)
-        assertTrue("Dark muted contrast $darkMutedContrast < 4.5", darkMutedContrast >= 4.5)
-        assertTrue("Dark accent contrast $darkAccentContrast < 4.5", darkAccentContrast >= 4.5)
+        val primaryContrast = wcagContrastRatio(primaryArgb, canvasArgb)
+        val secondaryContrast = wcagContrastRatio(secondaryArgb, canvasArgb)
+        val emberContrast = wcagContrastRatio(emberArgb, canvasArgb)
+        val orbIconContrast = wcagContrastRatio(inverseArgb, accentInkArgb)
 
-        // Guard rejects translucent onSurfaceMuted at construction time
-        var rejected = false
-        try {
-            light.copy(onSurfaceMuted = Color(0x664A556EL))
-        } catch (_: IllegalArgumentException) {
-            rejected = true
+        assertTrue("InkPrimary contrast $primaryContrast < 4.5", primaryContrast >= 4.5)
+        assertTrue("InkSecondary contrast $secondaryContrast < 4.5", secondaryContrast >= 4.5)
+        assertTrue("AccentEmber large-text (22sp SemiBold) contrast $emberContrast < 3.0", emberContrast >= 3.0)
+        assertTrue("Orb icon contrast $orbIconContrast < 4.5", orbIconContrast >= 4.5)
+
+        // 所有 6 组 FilmAura 顶光色下，实心次要文本 inkSecondary 仍稳定满足 >= 4.5:1。
+        for (aura in FilmAura.entries) {
+            val auraLightArgb = aura.auraLight.toArgb().toLong() and 0xFFFFFFFFL
+            val auraSecondaryContrast = wcagContrastRatio(secondaryArgb, auraLightArgb)
+            assertTrue(
+                "InkSecondary contrast against ${aura.name}.auraLight ($auraSecondaryContrast) < 4.5",
+                auraSecondaryContrast >= 4.5,
+            )
         }
-        assertTrue("Translucent onSurfaceMuted must be rejected", rejected)
     }
 }
