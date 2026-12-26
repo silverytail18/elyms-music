@@ -22,6 +22,8 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import my.elyms.music.ui.theme.*
 
 /** 只录制底页。两个岛在各自的背景层重放同一帧，文字、控件和边线始终清晰。 */
@@ -73,6 +75,86 @@ internal fun FolioSurface(
         if (backdrop != null) FrostedBackground(backdrop, level.blur, Modifier.matchParentSize())
         Box(Modifier.matchParentSize().background(surface))
         content()
+    }
+}
+
+/**
+ * 队列毛砂底部抽屉表面（§3.7 / §6.4）：
+ * - 顶部 26dp 双圆角；
+ * - API 31+ 对 `LocalBackdrop` 执行 26dp 模糊并叠 94% `SurfaceSheet` + `0.5dp HairlineRim` + 顶缘高光 + Level 4 上向双影；
+ * - API 29–30 自动降级为 `SurfaceElevated` 0.96 alpha + 完整上向双影 + 顶缘高光 + `0.5dp HairlineRim`。
+ */
+@Composable
+internal fun FolioSheetSurface(
+    modifier: Modifier = Modifier,
+    topRadius: Dp = ElymsRadius.sheet,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val colors = LocalElymsColors.current
+    val elevation = remember(colors) { ElymsElevation(colors) }
+    val level = remember(elevation, colors) {
+        elevation.level4.copy(rim = colors.hairlineRim)
+    }
+    val backdrop = LocalBackdrop.current
+    val surface = if (backdrop == null) colors.surfaceElevated.copy(alpha = 0.96f) else level.surface
+    val shape = RoundedCornerShape(topStart = topRadius, topEnd = topRadius)
+    Box(
+        modifier
+            .sheetEdges(level, topRadius)
+            .clip(shape),
+    ) {
+        if (backdrop != null) FrostedBackground(backdrop, level.blur, Modifier.matchParentSize())
+        Box(Modifier.matchParentSize().background(surface))
+        content()
+    }
+}
+
+private fun Modifier.sheetEdges(
+    level: ElevationLevel,
+    topRadius: Dp,
+) = drawWithCache {
+    val r = minOf(topRadius.toPx(), size.minDimension / 2f)
+    val bleed = level.shadows.maxOfOrNull { (it.blur * 2 + abs(it.y.value).dp).toPx() } ?: 0f
+    val bounds = Rect(0f, 0f, size.width, size.height)
+    val roundRect = RoundRect(
+        rect = bounds,
+        topLeft = CornerRadius(r, r),
+        topRight = CornerRadius(r, r),
+        bottomRight = CornerRadius.Zero,
+        bottomLeft = CornerRadius.Zero,
+    )
+    val outline = Path().apply { addRoundRect(roundRect) }
+    val paints = level.shadows.map { shadow ->
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            setShadowLayer(
+                shadow.blur.toPx(),
+                shadow.x.toPx(),
+                shadow.y.toPx(),
+                shadow.color.copy(alpha = shadow.alpha).toArgb(),
+            )
+        }
+    }
+    val edge = level.edgeWidth.toPx()
+    onDrawWithContent {
+        clipRect(-bleed, -bleed, size.width + bleed, size.height) {
+            clipPath(outline, ClipOp.Difference) {
+                paints.forEachIndexed { index, paint ->
+                    val spread = level.shadows[index].spread.toPx()
+                    drawContext.canvas.nativeCanvas.drawRoundRect(
+                        bounds.left - spread,
+                        bounds.top - spread,
+                        bounds.right + spread,
+                        bounds.bottom + r,
+                        r,
+                        r,
+                        paint,
+                    )
+                }
+            }
+        }
+        drawContent()
+        if (level.rim != Color.Transparent) drawPath(outline, level.rim, style = Stroke(edge))
+        drawLine(level.highlight, Offset(r, edge / 2f), Offset(size.width - r, edge / 2f), edge)
     }
 }
 

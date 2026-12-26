@@ -15,7 +15,10 @@ import androidx.compose.ui.unit.Dp
 import my.elyms.music.ui.theme.ElymsIcons
 import my.elyms.music.ui.theme.LocalElymsColors
 
-internal enum class Glyph { Compass, Search, Book, History, Refresh, Settings, Back, More, Play, Pause, Next, Queue, Close, Drag }
+internal enum class Glyph {
+    Compass, Search, Book, History, Refresh, Settings, Back, More,
+    ChevronDown, Play, Pause, Previous, Next, Repeat, Shuffle, Lyrics, Queue, Close, Drag,
+}
 
 @Composable
 internal fun FolioIcon(
@@ -77,28 +80,81 @@ internal fun FolioIcon(
                     line(9f, 6f, 15f, 12f)
                     line(15f, 12f, 9f, 18f)
                 }
+                Glyph.ChevronDown -> {
+                    line(6f, 9.5f, 12f, 15.5f)
+                    line(12f, 15.5f, 18f, 9.5f)
+                }
                 Glyph.Play -> {
                     val dx = ElymsIcons.playOffset.toPx() / factor
                     drawPath(Path().apply {
-                        moveTo(5f + dx, 3f)
-                        lineTo(20f + dx, 12f)
-                        lineTo(5f + dx, 21f)
+                        moveTo(6.5f + dx, 4.4f)
+                        lineTo(19.5f + dx, 12f)
+                        lineTo(6.5f + dx, 19.6f)
                         close()
                     }, color)
                 }
                 Glyph.Pause -> {
-                    for (x in listOf(5f, 15f)) drawRect(color, Offset(x, 4f), Size(4f, 16f))
+                    for (x in listOf(6f, 14f)) drawRect(color, Offset(x, 4.5f), Size(4f, 15f))
                 }
-                Glyph.Next -> {
+                Glyph.Previous -> {
+                    line(6f, 6.5f, 6f, 17.5f)
                     val triangle = Path().apply {
-                        moveTo(5f, 5f)
-                        lineTo(16f, 12f)
-                        lineTo(5f, 19f)
+                        moveTo(18f, 7.2f)
+                        lineTo(10f, 12f)
+                        lineTo(18f, 16.8f)
                         close()
                     }
                     drawPath(triangle, color.copy(alpha = ElymsIcons.TransportFillAlpha))
                     outline(triangle)
-                    line(19f, 5f, 19f, 19f)
+                }
+                Glyph.Next -> {
+                    val triangle = Path().apply {
+                        moveTo(6f, 7.2f)
+                        lineTo(14f, 12f)
+                        lineTo(6f, 16.8f)
+                        close()
+                    }
+                    drawPath(triangle, color.copy(alpha = ElymsIcons.TransportFillAlpha))
+                    outline(triangle)
+                    line(18f, 6.5f, 18f, 17.5f)
+                }
+                Glyph.Repeat -> {
+                    line(17f, 3f, 20.5f, 6.5f)
+                    line(20.5f, 6.5f, 17f, 10f)
+                    outline(Path().apply {
+                        moveTo(3.5f, 11f)
+                        lineTo(3.5f, 10f)
+                        cubicTo(3.5f, 8.07f, 5.07f, 6.5f, 7f, 6.5f)
+                        lineTo(20.5f, 6.5f)
+                    })
+                    line(7f, 21f, 3.5f, 17.5f)
+                    line(3.5f, 17.5f, 7f, 14f)
+                    outline(Path().apply {
+                        moveTo(20.5f, 13f)
+                        lineTo(20.5f, 14f)
+                        cubicTo(20.5f, 15.93f, 18.93f, 17.5f, 17f, 17.5f)
+                        lineTo(3.5f, 17.5f)
+                    })
+                }
+                Glyph.Shuffle -> {
+                    outline(Path().apply {
+                        moveTo(16.5f, 4f)
+                        lineTo(20f, 4f)
+                        lineTo(20f, 7.5f)
+                    })
+                    line(4f, 19.5f, 20f, 4f)
+                    outline(Path().apply {
+                        moveTo(20f, 16.5f)
+                        lineTo(20f, 20f)
+                        lineTo(16.5f, 20f)
+                    })
+                    line(14.8f, 14.8f, 20f, 20f)
+                    line(4f, 4.5f, 9.2f, 9.7f)
+                }
+                Glyph.Lyrics -> {
+                    line(4f, 7f, 20f, 7f)
+                    line(4f, 12f, 16f, 12f)
+                    line(4f, 17f, 13f, 17f)
                 }
                 Glyph.Close -> {
                     line(6f, 6f, 18f, 18f)
@@ -109,12 +165,10 @@ internal fun FolioIcon(
                     line(3f, 15f, 21f, 15f)
                 }
                 Glyph.Queue -> {
-                    line(3f, 5f, 20f, 5f)
-                    line(3f, 11f, 12f, 11f)
-                    line(3f, 17f, 9f, 17f)
-                    line(18f, 10f, 18f, 18f)
-                    line(18f, 10f, 21f, 11f)
-                    drawCircle(color, 2.6f, Offset(16f, 18f))
+                    line(4f, 7f, 16f, 7f)
+                    line(4f, 12f, 20f, 12f)
+                    line(4f, 17f, 14f, 17f)
+                    drawCircle(color, 2f, Offset(19f, 17f), style = stroke)
                 }
             }
         }

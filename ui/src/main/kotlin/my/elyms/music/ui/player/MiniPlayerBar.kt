@@ -11,7 +11,6 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -23,7 +22,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -32,7 +30,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.UUID
 import kotlin.math.cos
-import my.elyms.music.ui.player.motion.playerSharedCoverElement
 import my.elyms.music.ui.shell.*
 import my.elyms.music.ui.theme.*
 
@@ -51,6 +48,7 @@ sealed interface MiniPlayerProgress {
 data class MiniPlayerBarUiState(
     val visible: Boolean = false,
     val entryId: UUID? = null,
+    val trackId: Long? = null,
     val title: String = "",
     val artist: String = "",
     val coverKey: String? = null,
@@ -63,6 +61,7 @@ data class MiniPlayerBarUiState(
     val aura: FilmAura = FilmAura.TokyoMidnight,
 ) {
     val animateRhythm get() = visible && isPlaying
+    val sharedCoverKey get() = sharedStageCoverKey(trackId, entryId)
 }
 
 /**
@@ -101,6 +100,7 @@ fun PlayerUiState.toMiniPlayerBarUiState(): MiniPlayerBarUiState {
     return MiniPlayerBarUiState(
         visible = true,
         entryId = currentEntryId,
+        trackId = track.trackId,
         title = track.title,
         artist = track.artist,
         coverKey = track.coverKey,
@@ -143,15 +143,22 @@ fun MiniPlayerBar(
 
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
-    val fade = tween<Color>(FolioAura.CrossfadeMs, easing = ElymsMotion.standardFluid)
+    val reducedMotion = isReducedMotionEnabled()
+    val fade = tween<Color>(
+        durationMillis = resolveStageDuration(FolioAura.CrossfadeMs, reducedMotion),
+        easing = if (reducedMotion) LinearEasing else ElymsMotion.standardFluid,
+    )
     val progressColor by animateColorAsState(mini.aura.auraAccent, fade, label = "进度首色")
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.985f else 1f,
-        tween(ElymsMotion.T1, easing = ElymsMotion.standardFluid), label = "迷你条按下")
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.985f else 1f,
+        animationSpec = tween(resolveStageDuration(ElymsMotion.T1, reducedMotion), easing = ElymsMotion.standardFluid),
+        label = "迷你条按下",
+    )
     FolioSurface(
         modifier.padding(horizontal = 14.dp).fillMaxWidth().height(ElymsInsets.miniBar)
-            .graphicsLayer { scaleX = scale; scaleY = scale },
+            .then(if (scale != 1f) Modifier.graphicsLayer { scaleX = scale; scaleY = scale } else Modifier),
         radius = ElymsRadius.miniBar,
         floating = true,
     ) {
@@ -160,7 +167,7 @@ fun MiniPlayerBar(
                 .padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val slot = Modifier.size(ElymsSpacing.miniCover).playerSharedCoverElement(mini.coverKey)
+            val slot = Modifier.size(ElymsSpacing.miniCover).stageSharedCover(mini.trackId, mini.entryId, mini.coverKey)
             if (coverSlot != null) coverSlot(mini.coverKey, slot)
             else MiniCoverSlot(mini.coverKey, slot, mini.aura)
             Spacer(Modifier.width(11.dp))
@@ -188,12 +195,16 @@ fun MiniPlayerBar(
                 uiState.controls.canRetry -> "重试"
                 else -> "播放"
             }
-            MiniButton(playLabel, mini.canTogglePlayPause, onTogglePlayPause, disc = true) {
-                if (mini.isBusy) CircularProgressIndicator(Modifier.size(16.dp),
-                    color = colors.inkInverse, strokeWidth = 2.dp)
-                else FolioIcon(if (mini.isPlaying) Glyph.Pause else Glyph.Play,
-                    ElymsIcons.control, colors.inkInverse)
-            }
+            InkPlayOrb(
+                size = 36.dp,
+                touchSize = 40.dp,
+                isPlaying = mini.isPlaying,
+                isBusy = mini.isBusy,
+                enabled = mini.canTogglePlayPause,
+                label = playLabel,
+                onClick = onTogglePlayPause,
+                reducedMotion = reducedMotion,
+            )
             if (onNext != null) MiniButton("下一首", uiState.controls.canSkipNext, onNext) {
                 FolioIcon(Glyph.Next, ElymsIcons.transport)
             }
@@ -220,25 +231,23 @@ private fun MiniButton(
     label: String,
     enabled: Boolean,
     onClick: () -> Unit,
-    disc: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val colors = LocalElymsColors.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.94f else 1f,
-        tween(ElymsMotion.T1, easing = ElymsMotion.standardFluid), label = "播控按下")
-    Box(Modifier.size(40.dp).graphicsLayer {
-            alpha = if (enabled) 1f else 0.38f
+    val reducedMotion = isReducedMotionEnabled()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.94f else 1f,
+        animationSpec = tween(resolveStageDuration(ElymsMotion.T1, reducedMotion), easing = ElymsMotion.standardFluid),
+        label = "播控按下",
+    )
+    Box(Modifier.size(40.dp).folioEnabled(enabled).graphicsLayer {
             scaleX = scale
             scaleY = scale
         }.clip(CircleShape).semantics { contentDescription = label }
         .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center) {
-        if (disc) {
-            Box(Modifier.size(36.dp).background(colors.accentInk, CircleShape),
-                contentAlignment = Alignment.Center) { content() }
-        } else content()
+        content()
     }
 }
 
@@ -274,20 +283,21 @@ internal fun MiniCoverSlot(
     radius: androidx.compose.ui.unit.Dp = ElymsRadius.miniCover,
 ) {
     CoverSlot(key, modifier, cornerRadius = radius) {
-        Canvas(Modifier.fillMaxSize()) {
-            drawRect(Brush.linearGradient(listOf(aura.auraLight, aura.auraWarm, aura.auraDeep, aura.auraDark)))
-            repeat(3) { ring ->
-                drawCircle(Color.White.copy(alpha = 0.42f), (5 + ring * 4).dp.toPx(),
-                    style = Stroke(ElymsSpacing.hairline.toPx()))
-            }
-        }
+        FilmCoverArtwork(aura = aura)
     }
 }
 
 @Composable
 internal fun Modifier.edgeGlow(aura: FilmAura, active: Boolean = true): Modifier {
-    val glow by animateColorAsState(aura.auraLight.copy(alpha = if (active) FolioAura.MiniBarAlpha else 0f),
-        tween(FolioAura.CrossfadeMs, easing = ElymsMotion.standardFluid), label = "边晕")
+    val reduced = isReducedMotionEnabled()
+    val glow by animateColorAsState(
+        targetValue = aura.auraLight.copy(alpha = if (active) FolioAura.MiniBarAlpha else 0f),
+        animationSpec = tween(
+            durationMillis = resolveStageDuration(FolioAura.CrossfadeMs, reduced),
+            easing = if (reduced) LinearEasing else ElymsMotion.standardFluid,
+        ),
+        label = "边晕",
+    )
     return drawBehind {
         if (glow.alpha > 0f) drawRect(Brush.radialGradient(
             listOf(glow, glow.copy(alpha = 0f)), center = Offset(48.dp.toPx(), center.y), radius = 116.dp.toPx()))
