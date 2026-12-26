@@ -149,4 +149,83 @@ class ElymsElevation(colors: ElymsColors) {
         listOf(ShadowLayer((-2).dp, 8.dp, 0.04f), ShadowLayer((-12).dp, 36.dp, 0.11f)),
         blur = 26.dp, highlight = topEdge,
     )
+
+    companion object {
+        /**
+         * 溯星澜卡片表面采用 `14dp` 模糊与 `0.5dp` 顶光，双岛 `22dp` 模糊 + `HairlineRim`，抽屉 `26dp` 模糊。
+         * Folio（`astral == null`）逐值返回原 [ElymsElevation] 级别。
+         */
+        fun level1For(colors: ElymsColors, astral: AstralPalette?): ElevationLevel {
+            if (astral == null) return ElymsElevation(colors).level1
+            val s = astral.shadowBase
+            val shadows = if (astral.isDark) {
+                listOf(
+                    ShadowLayer(1.dp, 2.dp, 0.34f, color = s),
+                    ShadowLayer(6.dp, 16.dp, 0.24f, color = s),
+                    ShadowLayer(14.dp, 28.dp, 0.20f, color = s),
+                )
+            } else {
+                listOf(
+                    ShadowLayer(1.dp, 2.dp, 0.04f, color = s),
+                    ShadowLayer(6.dp, 16.dp, 0.05f, color = s),
+                    ShadowLayer(12.dp, 26.dp, 0.05f, color = s),
+                )
+            }
+            return ElevationLevel(
+                surface = colors.surfaceElevated,
+                shadows = shadows,
+                blur = 14.dp,
+                highlight = astral.topEdgeHighlight,
+                rim = colors.hairlineRim,
+            )
+        }
+
+        fun level2For(colors: ElymsColors, astral: AstralPalette?): ElevationLevel {
+            if (astral == null) return ElymsElevation(colors).level2
+            val s = astral.shadowBase
+            val shadows = if (astral.isDark) {
+                listOf(
+                    ShadowLayer(2.dp, 6.dp, 0.42f, color = s),
+                    ShadowLayer(10.dp, 24.dp, 0.38f, color = s),
+                    ShadowLayer(20.dp, 42.dp, 0.36f, color = s),
+                )
+            } else {
+                listOf(
+                    ShadowLayer(2.dp, 5.dp, 0.06f, color = s),
+                    ShadowLayer(10.dp, 24.dp, 0.09f, color = s),
+                    ShadowLayer(18.dp, 36.dp, 0.08f, color = s),
+                )
+            }
+            return ElevationLevel(
+                surface = colors.surfaceGlass,
+                shadows = shadows,
+                blur = 22.dp,
+                highlight = astral.topEdgeHighlight,
+                rim = colors.hairlineRim,
+            )
+        }
+
+        fun level4For(colors: ElymsColors, astral: AstralPalette?): ElevationLevel {
+            if (astral == null) return ElymsElevation(colors).level4.copy(rim = colors.hairlineRim)
+            val s = astral.shadowBase
+            val shadows = if (astral.isDark) {
+                listOf(
+                    ShadowLayer((-2).dp, 10.dp, 0.32f, color = s),
+                    ShadowLayer((-14).dp, 40.dp, 0.52f, color = s),
+                )
+            } else {
+                listOf(
+                    ShadowLayer((-2).dp, 8.dp, 0.05f, color = s),
+                    ShadowLayer((-12).dp, 34.dp, 0.12f, color = s),
+                )
+            }
+            return ElevationLevel(
+                surface = colors.surfaceSheet,
+                shadows = shadows,
+                blur = 26.dp,
+                highlight = astral.topEdgeHighlight,
+                rim = colors.hairlineRim,
+            )
+        }
+    }
 }

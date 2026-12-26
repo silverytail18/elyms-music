@@ -67,12 +67,20 @@ internal fun FolioSurface(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = LocalElymsColors.current
-    val elevation = remember(colors) { ElymsElevation(colors) }
-    val level = if (floating) elevation.level2 else elevation.level1
-    val backdrop = if (floating) LocalBackdrop.current else null
-    val surface = if (floating && backdrop == null) colors.surfaceElevated.copy(alpha = 0.96f) else level.surface
+    val astral = LocalAstralPalette.current
+    val level = remember(colors, astral, floating) {
+        if (floating) ElymsElevation.level2For(colors, astral)
+        else ElymsElevation.level1For(colors, astral)
+    }
+    val useBlur = floating || astral != null
+    val backdrop = if (useBlur) LocalBackdrop.current else null
+    val surface = when {
+        floating && backdrop == null -> (astral?.surfaceSolid ?: colors.surfaceElevated).copy(alpha = 0.96f)
+        astral != null && backdrop == null -> astral.surfaceSolid.copy(alpha = if (astral.isDark) 0.90f else 0.94f)
+        else -> level.surface
+    }
     Box(modifier.paperEdges(level, radius).clip(RoundedCornerShape(radius))) {
-        if (backdrop != null) FrostedBackground(backdrop, level.blur, Modifier.matchParentSize())
+        if (backdrop != null && level.blur > 0.dp) FrostedBackground(backdrop, level.blur, Modifier.matchParentSize())
         Box(Modifier.matchParentSize().background(surface))
         content()
     }
@@ -81,8 +89,8 @@ internal fun FolioSurface(
 /**
  * 队列毛砂底部抽屉表面（§3.7 / §6.4）：
  * - 顶部 26dp 双圆角；
- * - API 31+ 对 `LocalBackdrop` 执行 26dp 模糊并叠 94% `SurfaceSheet` + `0.5dp HairlineRim` + 顶缘高光 + Level 4 上向双影；
- * - API 29–30 自动降级为 `SurfaceElevated` 0.96 alpha + 完整上向双影 + 顶缘高光 + `0.5dp HairlineRim`。
+ * - API 31+ 对 `LocalBackdrop` 执行 26dp 模糊并叠 `SurfaceSheet` + `0.5dp HairlineRim` + 顶缘高光 + Level 4 上向双影；
+ * - API 29–30 自动降级为高不透明实体表面 + 完整上向双影 + 顶缘高光 + `0.5dp HairlineRim`。
  */
 @Composable
 internal fun FolioSheetSurface(
@@ -91,12 +99,16 @@ internal fun FolioSheetSurface(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = LocalElymsColors.current
-    val elevation = remember(colors) { ElymsElevation(colors) }
-    val level = remember(elevation, colors) {
-        elevation.level4.copy(rim = colors.hairlineRim)
+    val astral = LocalAstralPalette.current
+    val level = remember(colors, astral) {
+        ElymsElevation.level4For(colors, astral)
     }
     val backdrop = LocalBackdrop.current
-    val surface = if (backdrop == null) colors.surfaceElevated.copy(alpha = 0.96f) else level.surface
+    val surface = if (backdrop == null) {
+        (astral?.surfaceSolid ?: colors.surfaceElevated).copy(alpha = 0.96f)
+    } else {
+        level.surface
+    }
     val shape = RoundedCornerShape(topStart = topRadius, topEnd = topRadius)
     Box(
         modifier

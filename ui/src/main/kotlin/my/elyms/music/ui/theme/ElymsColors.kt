@@ -28,8 +28,8 @@ data class ElymsColors(
     val accentSage: Color = Color(0xFF2E5B57),
     val accentSageSoft: Color = accentSage.copy(alpha = 0.105f),
     val accentDanger: Color = Color(0xFFA63A32),
+    val shimmer: Color = Color(0xFFF7F4EE),
 ) {
-    val shimmer = Color(0xFFF7F4EE)
     val dangerOutline = accentDanger.copy(alpha = 0.28f)
     val dangerPressed = accentDanger.copy(alpha = 0.13f)
 }
