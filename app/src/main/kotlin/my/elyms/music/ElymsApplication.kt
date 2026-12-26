@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import my.elyms.music.data.account.AccountRuntime
+import my.elyms.music.data.account.OAuthLogin
 import my.elyms.music.data.catalog.musicCatalog
 import my.elyms.music.data.lyrics.publicLyrics
 import my.elyms.music.data.settings.ThemeConfigStore
@@ -23,6 +24,7 @@ import my.elyms.music.ui.theming.ThemeUiController
 internal interface AccountServices {
     val accounts: AccountPort
     fun newQrLogin(): QrLoginPort
+    fun newOAuthLogin(): OAuthLogin
     val catalog: MusicCatalog
     val lyrics: LyricsPort
     fun sources(scope: AccountScope): PlaybackSourcePort
@@ -45,6 +47,7 @@ class ElymsApplication : Application(), PlaybackOwner {
     // 未安装实名服务时只允许访客，绝不拿匿名请求代发私库调用。
     @Volatile private var accountServices: AccountServices? = null
     internal fun newQrLogin() = accountServices?.newQrLogin()
+    internal fun newOAuthLogin() = accountServices?.newOAuthLogin()
 
     internal fun installAccountServices(services: AccountServices) {
         check(accountServices == null)
@@ -106,6 +109,7 @@ class ElymsApplication : Application(), PlaybackOwner {
         installAccountServices(object : AccountServices {
             override val accounts = runtime.accounts
             override fun newQrLogin() = runtime.newQrLogin()
+            override fun newOAuthLogin() = runtime.newOAuthLogin()
             override val catalog = runtime.catalog
             override val lyrics = runtime.lyrics
             override fun sources(scope: AccountScope): PlaybackSourcePort = runtime.sources(scope)

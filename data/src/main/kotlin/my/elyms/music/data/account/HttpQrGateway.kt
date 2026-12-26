@@ -9,14 +9,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.intOrNull
 import my.elyms.music.data.protocol.Gateway
 import my.elyms.music.data.protocol.Layer
-import my.elyms.music.data.protocol.Operation
 import my.elyms.music.data.protocol.QrExchange
 import my.elyms.music.data.protocol.QrImage
 import my.elyms.music.data.protocol.QrPayload
@@ -24,10 +18,7 @@ import my.elyms.music.data.protocol.QrProperties
 import my.elyms.music.data.protocol.QrRequests
 import my.elyms.music.data.protocol.Request
 import my.elyms.music.data.protocol.Response
-import my.elyms.music.data.protocol.ResultKind
-import my.elyms.music.data.protocol.Session
 import my.elyms.music.data.protocol.Signal
-import my.elyms.music.data.protocol.classify
 import my.elyms.music.data.protocol.wire
 import okhttp3.OkHttpClient
 import okhttp3.WebSocket
@@ -135,7 +126,7 @@ internal class HttpQrGateway(
     override suspend fun create(attemptId: String): Challenge = withContext(ioDispatcher) {
         val requestBody = wire.encodeToString(QrRequests.create(ct, cv))
         val http = sender.post(Gateway.STANDARD.url, requestBody, null)
-        checkHttpStatus(http.code)
+        checkLoginHttpStatus(http.code)
         val response = try {
             wire.decodeFromString<Response<QrImage>>(http.body)
         } catch (error: SerializationException) {
@@ -169,30 +160,7 @@ internal class HttpQrGateway(
     }
 
     override suspend fun exchange(request: Request<QrExchange>): Candidate = withContext(ioDispatcher) {
-        val requestBody = wire.encodeToString(request)
-        val http = sender.post(Gateway.STANDARD.url, requestBody, null)
-        checkHttpStatus(http.code)
-        val response = try {
-            wire.decodeFromString<Response<JsonObject>>(http.body)
-        } catch (error: SerializationException) {
-            throw IOException("Invalid Login exchange response", error)
-        }
-        checkLoginCode(Layer.ENVELOPE, response.code)
-        checkLoginCode(Layer.CALL, response.req_0?.code)
-        val data = response.req_0?.data ?: throw IOException("Missing Login session data")
-        if ("code" in data) {
-            checkLoginCode(Layer.DATA, (data["code"] as? JsonPrimitive)?.intOrNull)
-        }
-        val session = try {
-            wire.decodeFromJsonElement<Session>(data)
-        } catch (error: SerializationException) {
-            throw IOException("Invalid Session payload", error)
-        }
-        if (session.musicid <= 0L || session.musickey.isBlank()) {
-            throw IOException("Invalid Session credentials")
-        }
-        val nick = (data["nick"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-        Candidate(session.musicid.toString(), encodeStoredSession(session, nick))
+        exchangeLogin(sender, wire.encodeToString(request))
     }
 
     override fun close(attemptId: String) {
@@ -223,24 +191,6 @@ internal class HttpQrGateway(
                 iterator.next()
                 iterator.remove()
             }
-        }
-    }
-
-    private fun checkHttpStatus(code: Int) {
-        when (code) {
-            200 -> Unit
-            451 -> throw AuthStopped(StopReason.REGION)
-            429 -> throw AuthStopped(StopReason.RATE_LIMIT)
-            else -> throw IOException("HTTP error $code")
-        }
-    }
-
-    private fun checkLoginCode(layer: Layer, code: Int?) {
-        when (classify(Operation.LOGIN, layer, code)) {
-            ResultKind.Success -> Unit
-            ResultKind.RegionDenied -> throw AuthStopped(StopReason.REGION)
-            ResultKind.ChallengeStopped -> throw AuthStopped(StopReason.CHALLENGE)
-            else -> throw IOException("Login protocol error")
         }
     }
 
