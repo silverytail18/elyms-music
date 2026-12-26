@@ -1,6 +1,8 @@
 package my.elyms.music.ui.player
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
@@ -312,7 +314,7 @@ fun PlayerScreen(
                 ) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         val coverExitDuration = resolveStageDuration(if (!stageVisible) ElymsMotion.T3 else 180, reduced)
-                        AnimatedVisibility(
+                        StageLayerVisibility(
                             visible = stageVisible && !isInLyrics,
                             enter = fadeIn(
                                 tween(
@@ -328,57 +330,55 @@ fun PlayerScreen(
                                 ),
                             ),
                         ) {
-                            CompositionLocalProvider(LocalStageAnimatedVisibilityScope provides this) {
-                                PlayerCoverStageBody(
-                                    uiState = uiState,
-                                    aura = aura,
-                                    controlsProgress = coverControlsProgress,
-                                    onTogglePlayPause = { controller.togglePlayPause() },
-                                    onSkipPrevious = { controller.previous() },
-                                    onSkipNext = { controller.next() },
-                                    onRetry = { controller.retry() },
-                                    onSeekChange = { entryId, fraction ->
-                                        if (entryId != null) {
-                                            val current = activeGestureHolder.gesture
-                                            val gesture = if (current != null && current.entryId == entryId) {
-                                                current
-                                            } else {
-                                                controller.beginSeekGesture(expectedEntryId = entryId)?.also {
-                                                    activeGestureHolder.gesture = it
-                                                }
-                                            }
-                                            if (gesture != null) {
-                                                controller.updateSeekFraction(gesture, fraction)
+                            PlayerCoverStageBody(
+                                uiState = uiState,
+                                aura = aura,
+                                controlsProgress = coverControlsProgress,
+                                onTogglePlayPause = { controller.togglePlayPause() },
+                                onSkipPrevious = { controller.previous() },
+                                onSkipNext = { controller.next() },
+                                onRetry = { controller.retry() },
+                                onSeekChange = { entryId, fraction ->
+                                    if (entryId != null) {
+                                        val current = activeGestureHolder.gesture
+                                        val gesture = if (current != null && current.entryId == entryId) {
+                                            current
+                                        } else {
+                                            controller.beginSeekGesture(expectedEntryId = entryId)?.also {
+                                                activeGestureHolder.gesture = it
                                             }
                                         }
-                                    },
-                                    onSeekFinish = { entryId ->
-                                        val gesture = activeGestureHolder.gesture
-                                        if (entryId != null && gesture != null && gesture.entryId == entryId) {
-                                            activeGestureHolder.gesture = null
-                                            controller.finishSeek(gesture)
+                                        if (gesture != null) {
+                                            controller.updateSeekFraction(gesture, fraction)
                                         }
-                                    },
-                                    onSeekCancel = { entryId ->
-                                        val gesture = activeGestureHolder.gesture
-                                        if (entryId != null && gesture != null && gesture.entryId == entryId) {
-                                            activeGestureHolder.gesture = null
-                                            controller.cancelSeek(gesture)
-                                        }
-                                    },
-                                    onCycleRepeatMode = { controller.cycleRepeatMode() },
-                                    onToggleShuffle = { controller.toggleShuffle() },
-                                    onLyricsEntryClick = lyricsEntryClick,
-                                    onQueueEntryClick = queueEntryClick,
-                                    hasExternalLyricsEntry = hasLyricsScreenEntry,
-                                    coverSlot = coverSlot,
-                                )
-                            }
+                                    }
+                                },
+                                onSeekFinish = { entryId ->
+                                    val gesture = activeGestureHolder.gesture
+                                    if (entryId != null && gesture != null && gesture.entryId == entryId) {
+                                        activeGestureHolder.gesture = null
+                                        controller.finishSeek(gesture)
+                                    }
+                                },
+                                onSeekCancel = { entryId ->
+                                    val gesture = activeGestureHolder.gesture
+                                    if (entryId != null && gesture != null && gesture.entryId == entryId) {
+                                        activeGestureHolder.gesture = null
+                                        controller.cancelSeek(gesture)
+                                    }
+                                },
+                                onCycleRepeatMode = { controller.cycleRepeatMode() },
+                                onToggleShuffle = { controller.toggleShuffle() },
+                                onLyricsEntryClick = lyricsEntryClick,
+                                onQueueEntryClick = queueEntryClick,
+                                hasExternalLyricsEntry = hasLyricsScreenEntry,
+                                coverSlot = coverSlot,
+                            )
                         }
 
                         if (lyricsPort != null) {
                             val lyricsExitDuration = resolveStageDuration(if (!stageVisible) ElymsMotion.T3 else 180, reduced)
-                            AnimatedVisibility(
+                            StageLayerVisibility(
                                 visible = stageVisible && isInLyrics,
                                 enter = fadeIn(
                                     tween(
@@ -394,21 +394,19 @@ fun PlayerScreen(
                                     ),
                                 ),
                             ) {
-                                CompositionLocalProvider(LocalStageAnimatedVisibilityScope provides this) {
-                                    LyricsScreen(
-                                        playerPort = port,
-                                        lyricsPort = lyricsPort,
-                                        accountScope = lyricsScope,
-                                        onBack = { setInLyrics(false) },
-                                        animationLevel = effectiveAnimationLevel,
-                                        enableHighRefresh = false,
-                                        coverSlot = coverSlot,
-                                        sharedStage = true,
-                                        nestedScrollConnection = pullState.nestedScrollConnection,
-                                        stagedProgress = lyricsStagedProgress,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
+                                LyricsScreen(
+                                    playerPort = port,
+                                    lyricsPort = lyricsPort,
+                                    accountScope = lyricsScope,
+                                    onBack = { setInLyrics(false) },
+                                    animationLevel = effectiveAnimationLevel,
+                                    enableHighRefresh = false,
+                                    coverSlot = coverSlot,
+                                    sharedStage = true,
+                                    nestedScrollConnection = pullState.nestedScrollConnection,
+                                    stagedProgress = lyricsStagedProgress,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                             }
                         }
                     }
@@ -1496,6 +1494,29 @@ fun DefaultCoverPlaceholder(
 
 private class ActiveSeekGestureHolder {
     var gesture: SeekGesture? = null
+}
+
+/**
+ * 移出 `ColumnScope` 上下文调用顶层 [AnimatedVisibility]，避免在 `Column { Box { ... } }` 中
+ * 被 `ColumnScope.AnimatedVisibility` 扩展重载遮蔽并触发 `@LayoutScopeMarker` 隐式接收者编译错误，
+ * 同时向子树注入当前层的 [LocalStageAnimatedVisibilityScope]。
+ */
+@Composable
+private fun StageLayerVisibility(
+    visible: Boolean,
+    enter: EnterTransition,
+    exit: ExitTransition,
+    content: @Composable () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = enter,
+        exit = exit,
+    ) {
+        CompositionLocalProvider(LocalStageAnimatedVisibilityScope provides this) {
+            content()
+        }
+    }
 }
 
 /**
