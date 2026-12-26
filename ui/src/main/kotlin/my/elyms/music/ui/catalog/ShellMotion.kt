@@ -30,6 +30,7 @@ import my.elyms.music.ui.player.isReducedMotionEnabled
 import my.elyms.music.ui.player.resolveStageDuration
 import my.elyms.music.ui.shell.*
 import my.elyms.music.ui.theme.*
+import my.elyms.music.ui.theme.astral.AstralGlobalBackdrop
 
 internal val AppTab.indicatorIndex get() = AppTab.entries.indexOf(this)
 
@@ -189,7 +190,9 @@ private fun ShellLayersBody(
     queueOverlay: @Composable () -> Unit,
 ) {
     val colors = LocalElymsColors.current
+    val astral = LocalAstralPalette.current
     val reduced = isReducedMotionEnabled()
+    val sceneBackdrop = if (astral != null) rememberBackdrop() else null
     val dockBackdrop = rememberBackdrop()
     val sheetBackdrop = rememberBackdrop()
     val transition = updateTransition(pushed, label = "次级页")
@@ -281,11 +284,18 @@ private fun ShellLayersBody(
                         .recordPage(dockBackdrop)
                         .then(if (pushed || playerExpanded) Modifier.clearAndSetSemantics {} else Modifier),
                 ) {
-                    Box(
-                        Modifier.fillMaxSize().windowInsetsPadding(
-                            WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-                        ).imePadding(),
-                    ) { primary() }
+                    if (astral != null) {
+                        Box(Modifier.fillMaxSize().recordPage(sceneBackdrop)) {
+                            AstralGlobalBackdrop(Modifier.fillMaxSize())
+                        }
+                    }
+                    CompositionLocalProvider(LocalBackdrop provides sceneBackdrop) {
+                        Box(
+                            Modifier.fillMaxSize().windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                            ).imePadding(),
+                        ) { primary() }
+                    }
                     Box(
                         Modifier.align(Alignment.BottomCenter)
                             .fillMaxWidth()
@@ -392,7 +402,12 @@ private fun ShellLayersBody(
                                     ),
                                 ),
                         )
-                        Box(Modifier.fillMaxSize().background(colors.canvas).safeDrawingPadding()) { secondary() }
+                        val secondaryBg = if (astral != null) {
+                            Modifier.background(Brush.verticalGradient(listOf(astral.sky0, astral.sky1, astral.sky2)))
+                        } else {
+                            Modifier.background(colors.canvas)
+                        }
+                        Box(Modifier.fillMaxSize().then(secondaryBg).safeDrawingPadding()) { secondary() }
                     }
                     if (!pushed) InputShield()
                 }

@@ -28,6 +28,8 @@ val LocalElymsColors = staticCompositionLocalOf { folio }
 val LocalElymsTypography = staticCompositionLocalOf { type }
 val LocalElymsMotion = staticCompositionLocalOf { ElymsMotion }
 val LocalThemeConfig = compositionLocalOf { ThemeConfig() }
+/** 溯星澜激活时提供完整变体令牌表；柔光留声册激活时恒为 `null`（§9 切换纪律）。 */
+val LocalAstralPalette = staticCompositionLocalOf<AstralPalette?> { null }
 
 internal val folioScheme = with(folio) {
     lightColorScheme(
@@ -74,15 +76,19 @@ private val materialShapes = with(ElymsRadius) {
     )
 }
 
-// U1 两个主题共用 Folio 渲染，配置独立发布。U4 在此选择溯星澜变体。
+// §9 切换纪律：通过 CompositionLocalProvider 整表替换令牌并挂载/卸载主题槽，不做跨主题渐变过渡。
 @Composable
 fun ElymsTheme(config: ThemeConfig = ThemeConfig(), content: @Composable () -> Unit) {
+    val astral = resolveAstralPalette(config)
+    val colors = astral?.toElymsColors() ?: folio
+    val scheme = astral?.toMaterialColorScheme() ?: folioScheme
     CompositionLocalProvider(
         LocalThemeConfig provides config,
-        LocalElymsColors provides folio,
+        LocalElymsColors provides colors,
+        LocalAstralPalette provides astral,
         LocalElymsTypography provides type,
         LocalElymsMotion provides ElymsMotion,
     ) {
-        MaterialTheme(colorScheme = folioScheme, typography = materialType, shapes = materialShapes, content = content)
+        MaterialTheme(colorScheme = scheme, typography = materialType, shapes = materialShapes, content = content)
     }
 }

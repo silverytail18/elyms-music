@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -103,8 +104,21 @@ import my.elyms.music.ui.theme.ElymsRadius
 import my.elyms.music.ui.theme.ElymsSpacing
 import my.elyms.music.ui.theme.FilmAura
 import my.elyms.music.ui.theme.FolioAura
+import my.elyms.music.ui.theme.LocalAstralPalette
 import my.elyms.music.ui.theme.LocalElymsColors
 import my.elyms.music.ui.theme.LocalElymsTypography
+import my.elyms.music.ui.theme.LocalThemeConfig
+import my.elyms.music.ui.theme.astral.AstralAdaptiveSpec
+import my.elyms.music.ui.theme.astral.AstralCoverSheenRim
+import my.elyms.music.ui.theme.astral.AstralPetalFavoriteButton
+import my.elyms.music.ui.theme.astral.AstralPlayerStageBackdrop
+import my.elyms.music.ui.theme.astral.AstralStardustLayer
+import my.elyms.music.ui.theme.astral.Chibi01PlayerCompanion
+import my.elyms.music.ui.theme.astral.CompanionPlaybackState
+import my.elyms.music.ui.theme.astral.FavoritePetalBurstOverlay
+import my.elyms.music.ui.theme.astral.LocalAstralSessionFavorites
+import my.elyms.music.ui.theme.astral.rememberAstralAdaptiveSpec
+import my.elyms.music.ui.theme.astral.resolveAstralFxPresentation
 
 /**
  * 全屏播放舞台（§3.5 / §3.6 / §5.2）：
@@ -278,6 +292,9 @@ fun PlayerScreen(
 
     val parentMode = LocalStageTransitionMode.current
     val resolvedTransitionMode = if (!stageVisible) parentMode else stageTransitionMode
+    val astral = LocalAstralPalette.current
+    val adaptive = if (astral != null) rememberAstralAdaptiveSpec() else null
+    val wideSplitActive = astral != null && adaptive?.isWidePlayerLayout == true && lyricsPort != null
 
     Box(
         modifier = modifier
@@ -290,11 +307,26 @@ fun PlayerScreen(
                 .applyPlayerPullTransform(pullState, effectiveQueueScale)
                 .playerPullToDismiss(pullState, enabled = stageVisible && (onBack != null || onDismissByDrag != null)),
         ) {
-            FilmAuraStageBackground(
-                aura = aura,
-                level = effectiveAnimationLevel,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (astral != null) {
+                AstralPlayerStageBackdrop(
+                    aura = aura,
+                    inLyrics = isInLyrics && !wideSplitActive,
+                    level = effectiveAnimationLevel,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (!isInLyrics || wideSplitActive) {
+                    AstralStardustLayer(
+                        isPlaying = uiState.controls.isPlaying,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            } else {
+                FilmAuraStageBackground(
+                    aura = aura,
+                    level = effectiveAnimationLevel,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
 
             Column(
                 modifier = Modifier
@@ -312,74 +344,76 @@ fun PlayerScreen(
                     LocalStageSharedElementEnabled provides (!pullState.isDismissing && LocalStageSharedElementEnabled.current),
                     LocalPlayerCoverAura provides aura,
                 ) {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        val coverExitDuration = resolveStageDuration(if (!stageVisible) ElymsMotion.T3 else 180, reduced)
-                        StageLayerVisibility(
-                            visible = stageVisible && !isInLyrics,
-                            enter = fadeIn(
-                                tween(
-                                    durationMillis = resolveStageDuration(ElymsMotion.T2, reduced),
-                                    delayMillis = resolveStageDuration(40, reduced),
-                                    easing = if (reduced) LinearEasing else ElymsMotion.standardFluid,
-                                ),
-                            ),
-                            exit = fadeOut(
-                                tween(
-                                    durationMillis = coverExitDuration,
-                                    easing = if (reduced) LinearEasing else ElymsMotion.exitCrisp,
-                                ),
-                            ),
-                        ) {
-                            PlayerCoverStageBody(
-                                uiState = uiState,
-                                aura = aura,
-                                controlsProgress = coverControlsProgress,
-                                onTogglePlayPause = { controller.togglePlayPause() },
-                                onSkipPrevious = { controller.previous() },
-                                onSkipNext = { controller.next() },
-                                onRetry = { controller.retry() },
-                                onSeekChange = { entryId, fraction ->
-                                    if (entryId != null) {
-                                        val current = activeGestureHolder.gesture
-                                        val gesture = if (current != null && current.entryId == entryId) {
-                                            current
-                                        } else {
-                                            controller.beginSeekGesture(expectedEntryId = entryId)?.also {
-                                                activeGestureHolder.gesture = it
+                    if (wideSplitActive && lyricsPort != null) {
+                        // §8.2 宽屏 >=600dp 左右分栏（左 42% 封面与播控 / 右 58% 常驻逐字歌词）
+                        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            Box(modifier = Modifier.weight(AstralAdaptiveSpec.WIDE_LEFT_WEIGHT)) {
+                                PlayerCoverStageBody(
+                                    uiState = uiState,
+                                    aura = aura,
+                                    controlsProgress = 1f,
+                                    onTogglePlayPause = { controller.togglePlayPause() },
+                                    onSkipPrevious = { controller.previous() },
+                                    onSkipNext = { controller.next() },
+                                    onRetry = { controller.retry() },
+                                    onSeekChange = { entryId, fraction ->
+                                        if (entryId != null) {
+                                            val current = activeGestureHolder.gesture
+                                            val gesture = if (current != null && current.entryId == entryId) {
+                                                current
+                                            } else {
+                                                controller.beginSeekGesture(expectedEntryId = entryId)?.also {
+                                                    activeGestureHolder.gesture = it
+                                                }
+                                            }
+                                            if (gesture != null) {
+                                                controller.updateSeekFraction(gesture, fraction)
                                             }
                                         }
-                                        if (gesture != null) {
-                                            controller.updateSeekFraction(gesture, fraction)
+                                    },
+                                    onSeekFinish = { entryId ->
+                                        val gesture = activeGestureHolder.gesture
+                                        if (entryId != null && gesture != null && gesture.entryId == entryId) {
+                                            activeGestureHolder.gesture = null
+                                            controller.finishSeek(gesture)
                                         }
-                                    }
-                                },
-                                onSeekFinish = { entryId ->
-                                    val gesture = activeGestureHolder.gesture
-                                    if (entryId != null && gesture != null && gesture.entryId == entryId) {
-                                        activeGestureHolder.gesture = null
-                                        controller.finishSeek(gesture)
-                                    }
-                                },
-                                onSeekCancel = { entryId ->
-                                    val gesture = activeGestureHolder.gesture
-                                    if (entryId != null && gesture != null && gesture.entryId == entryId) {
-                                        activeGestureHolder.gesture = null
-                                        controller.cancelSeek(gesture)
-                                    }
-                                },
-                                onCycleRepeatMode = { controller.cycleRepeatMode() },
-                                onToggleShuffle = { controller.toggleShuffle() },
-                                onLyricsEntryClick = lyricsEntryClick,
-                                onQueueEntryClick = queueEntryClick,
-                                hasExternalLyricsEntry = hasLyricsScreenEntry,
-                                coverSlot = coverSlot,
-                            )
+                                    },
+                                    onSeekCancel = { entryId ->
+                                        val gesture = activeGestureHolder.gesture
+                                        if (entryId != null && gesture != null && gesture.entryId == entryId) {
+                                            activeGestureHolder.gesture = null
+                                            controller.cancelSeek(gesture)
+                                        }
+                                    },
+                                    onCycleRepeatMode = { controller.cycleRepeatMode() },
+                                    onToggleShuffle = { controller.toggleShuffle() },
+                                    onLyricsEntryClick = null,
+                                    onQueueEntryClick = queueEntryClick,
+                                    hasExternalLyricsEntry = false,
+                                    coverSlot = coverSlot,
+                                )
+                            }
+                            Box(modifier = Modifier.weight(AstralAdaptiveSpec.WIDE_RIGHT_WEIGHT)) {
+                                LyricsScreen(
+                                    playerPort = port,
+                                    lyricsPort = lyricsPort,
+                                    accountScope = lyricsScope,
+                                    onBack = null,
+                                    animationLevel = effectiveAnimationLevel,
+                                    enableHighRefresh = false,
+                                    coverSlot = coverSlot,
+                                    sharedStage = true,
+                                    nestedScrollConnection = pullState.nestedScrollConnection,
+                                    stagedProgress = 1f,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
                         }
-
-                        if (lyricsPort != null) {
-                            val lyricsExitDuration = resolveStageDuration(if (!stageVisible) ElymsMotion.T3 else 180, reduced)
+                    } else {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            val coverExitDuration = resolveStageDuration(if (!stageVisible) ElymsMotion.T3 else 180, reduced)
                             StageLayerVisibility(
-                                visible = stageVisible && isInLyrics,
+                                visible = stageVisible && !isInLyrics,
                                 enter = fadeIn(
                                     tween(
                                         durationMillis = resolveStageDuration(ElymsMotion.T2, reduced),
@@ -389,24 +423,89 @@ fun PlayerScreen(
                                 ),
                                 exit = fadeOut(
                                     tween(
-                                        durationMillis = lyricsExitDuration,
+                                        durationMillis = coverExitDuration,
                                         easing = if (reduced) LinearEasing else ElymsMotion.exitCrisp,
                                     ),
                                 ),
                             ) {
-                                LyricsScreen(
-                                    playerPort = port,
-                                    lyricsPort = lyricsPort,
-                                    accountScope = lyricsScope,
-                                    onBack = { setInLyrics(false) },
-                                    animationLevel = effectiveAnimationLevel,
-                                    enableHighRefresh = false,
+                                PlayerCoverStageBody(
+                                    uiState = uiState,
+                                    aura = aura,
+                                    controlsProgress = coverControlsProgress,
+                                    onTogglePlayPause = { controller.togglePlayPause() },
+                                    onSkipPrevious = { controller.previous() },
+                                    onSkipNext = { controller.next() },
+                                    onRetry = { controller.retry() },
+                                    onSeekChange = { entryId, fraction ->
+                                        if (entryId != null) {
+                                            val current = activeGestureHolder.gesture
+                                            val gesture = if (current != null && current.entryId == entryId) {
+                                                current
+                                            } else {
+                                                controller.beginSeekGesture(expectedEntryId = entryId)?.also {
+                                                    activeGestureHolder.gesture = it
+                                                }
+                                            }
+                                            if (gesture != null) {
+                                                controller.updateSeekFraction(gesture, fraction)
+                                            }
+                                        }
+                                    },
+                                    onSeekFinish = { entryId ->
+                                        val gesture = activeGestureHolder.gesture
+                                        if (entryId != null && gesture != null && gesture.entryId == entryId) {
+                                            activeGestureHolder.gesture = null
+                                            controller.finishSeek(gesture)
+                                        }
+                                    },
+                                    onSeekCancel = { entryId ->
+                                        val gesture = activeGestureHolder.gesture
+                                        if (entryId != null && gesture != null && gesture.entryId == entryId) {
+                                            activeGestureHolder.gesture = null
+                                            controller.cancelSeek(gesture)
+                                        }
+                                    },
+                                    onCycleRepeatMode = { controller.cycleRepeatMode() },
+                                    onToggleShuffle = { controller.toggleShuffle() },
+                                    onLyricsEntryClick = lyricsEntryClick,
+                                    onQueueEntryClick = queueEntryClick,
+                                    hasExternalLyricsEntry = hasLyricsScreenEntry,
                                     coverSlot = coverSlot,
-                                    sharedStage = true,
-                                    nestedScrollConnection = pullState.nestedScrollConnection,
-                                    stagedProgress = lyricsStagedProgress,
-                                    modifier = Modifier.fillMaxSize(),
                                 )
+                            }
+
+                            if (lyricsPort != null) {
+                                val lyricsExitDuration = resolveStageDuration(if (!stageVisible) ElymsMotion.T3 else 180, reduced)
+                                StageLayerVisibility(
+                                    visible = stageVisible && isInLyrics,
+                                    enter = fadeIn(
+                                        tween(
+                                            durationMillis = resolveStageDuration(ElymsMotion.T2, reduced),
+                                            delayMillis = resolveStageDuration(40, reduced),
+                                            easing = if (reduced) LinearEasing else ElymsMotion.standardFluid,
+                                        ),
+                                    ),
+                                    exit = fadeOut(
+                                        tween(
+                                            durationMillis = lyricsExitDuration,
+                                            easing = if (reduced) LinearEasing else ElymsMotion.exitCrisp,
+                                        ),
+                                    ),
+                                ) {
+                                    LyricsScreen(
+                                        playerPort = port,
+                                        lyricsPort = lyricsPort,
+                                        accountScope = lyricsScope,
+                                        onBack = { setInLyrics(false) },
+                                        animationLevel = effectiveAnimationLevel,
+                                        enableHighRefresh = false,
+                                        coverSlot = coverSlot,
+                                        sharedStage = true,
+                                        nestedScrollConnection = pullState.nestedScrollConnection,
+                                        stagedProgress = lyricsStagedProgress,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
                             }
                         }
                     }
@@ -455,13 +554,27 @@ fun PlayerContent(
     val aura = remember(track?.trackId, uiState.entryId) {
         FilmAura.forSong(track?.trackId?.toString() ?: uiState.entryId?.toString() ?: "0")
     }
+    val astral = LocalAstralPalette.current
     CompositionLocalProvider(LocalPlayerCoverAura provides aura) {
         Box(modifier = modifier.fillMaxSize()) {
-            FilmAuraStageBackground(
-                aura = aura,
-                level = animationLevel,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (astral != null) {
+                AstralPlayerStageBackdrop(
+                    aura = aura,
+                    inLyrics = false,
+                    level = animationLevel,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                AstralStardustLayer(
+                    isPlaying = uiState.controls.isPlaying,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                FilmAuraStageBackground(
+                    aura = aura,
+                    level = animationLevel,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -562,7 +675,9 @@ private fun GhostCircleButton(
     onClick: () -> Unit,
 ) {
     val colors = LocalElymsColors.current
-    val surface = colors.surfaceElevated.copy(alpha = 0.56f)
+    val astral = LocalAstralPalette.current
+    val surface = astral?.surfaceGlass ?: colors.surfaceElevated.copy(alpha = 0.56f)
+    val topLight = astral?.topEdgeHighlight ?: Color.White.copy(alpha = 0.90f)
     Box(
         modifier = Modifier
             .size(36.dp)
@@ -572,7 +687,7 @@ private fun GhostCircleButton(
             .drawBehind {
                 val edge = ElymsSpacing.hairline.toPx()
                 drawLine(
-                    Color.White.copy(alpha = 0.90f),
+                    topLight,
                     Offset(size.width * 0.25f, edge / 2f),
                     Offset(size.width * 0.75f, edge / 2f),
                     edge,
@@ -607,6 +722,26 @@ private fun PlayerCoverStageBody(
     coverSlot: @Composable (coverKey: String?, modifier: Modifier) -> Unit,
 ) {
     val reduced = isReducedMotionEnabled()
+    val astral = LocalAstralPalette.current
+    val adaptive = if (astral != null) rememberAstralAdaptiveSpec() else null
+    val shortScreen = adaptive?.isShortScreen == true
+    var favoriteHopToken by remember { mutableIntStateOf(0) }
+    var favBurstToken by remember { mutableIntStateOf(0) }
+    val companionState = when {
+        uiState.controls.isPlaying -> CompanionPlaybackState.PLAYING
+        uiState.contentState is PlayerContentState.Content -> CompanionPlaybackState.PAUSED
+        else -> CompanionPlaybackState.IDLE
+    }
+    val onFavoriteLit: () -> Unit = {
+        favoriteHopToken += 1
+        favBurstToken += 1
+    }
+    val coverToTitleGap = if (shortScreen) 10.dp else ElymsSpacing.coverToTitle
+    val titleToProgressGap = if (shortScreen) 14.dp else ElymsSpacing.titleToProgress
+    val progressToControlsGap = if (shortScreen) 10.dp else ElymsSpacing.progressToControls
+    val controlsToModeGap = if (shortScreen) 8.dp else ElymsSpacing.controlsToMode
+    val modeToEntryGap = if (shortScreen) 10.dp else ElymsSpacing.modeToEntry
+
     val shiftPx = with(LocalDensity.current) { 8.dp.toPx() }
     val controlsModifier = if (controlsProgress < 1f && !reduced) {
         Modifier.graphicsLayer {
@@ -621,45 +756,113 @@ private fun PlayerCoverStageBody(
     }
     val canOpenLyrics = hasExternalLyricsEntry && onLyricsEntryClick != null
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = ElymsSpacing.playerPage)
-            .padding(top = 8.dp)
-            .navigationBarsPadding()
-            .padding(bottom = ElymsInsets.playerBottom - ElymsInsets.safeBottom),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        when (val body = uiState.contentState) {
-            is PlayerContentState.Empty -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(312.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    FolioEmpty(
-                        icon = Glyph.Queue,
-                        title = playerMessageText(body.messageKey),
-                        description = "从推荐、搜索或我的歌单点播任意曲目开始聆听",
-                    )
-                }
-            }
-
-            is PlayerContentState.Loading -> {
-                if (body.kind == PlayerLoadingKind.AwaitingItem || body.content == null) {
-                    AwaitingItemLoadingPane(
-                        message = playerMessageText(body.messageKey),
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = ElymsSpacing.playerPage)
+                .padding(top = if (shortScreen) 2.dp else 8.dp)
+                .navigationBarsPadding()
+                .padding(bottom = ElymsInsets.playerBottom - ElymsInsets.safeBottom),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            when (val body = uiState.contentState) {
+                is PlayerContentState.Empty -> {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(312.dp),
-                    )
-                } else {
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        FolioEmpty(
+                            icon = Glyph.Queue,
+                            title = playerMessageText(body.messageKey),
+                            description = "从推荐、搜索或我的歌单点播任意曲目开始聆听",
+                        )
+                    }
+                }
+
+                is PlayerContentState.Loading -> {
+                    if (body.kind == PlayerLoadingKind.AwaitingItem || body.content == null) {
+                        AwaitingItemLoadingPane(
+                            message = playerMessageText(body.messageKey),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(312.dp),
+                        )
+                    } else {
+                        PlayerHeroCoverSection(
+                            track = body.content,
+                            aura = aura,
+                            isPlaying = uiState.controls.isPlaying,
+                            companionState = companionState,
+                            favoriteHopToken = favoriteHopToken,
+                            onCoverClick = if (canOpenLyrics) onLyricsEntryClick else null,
+                            coverSlot = coverSlot,
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(controlsModifier),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Spacer(Modifier.height(coverToTitleGap))
+                            TrackIdentityBlock(
+                                track = body.content,
+                                isPreview = uiState.progress.isPreview,
+                                statusBanner = {
+                                    LoadingStatusPill(message = playerMessageText(body.messageKey))
+                                },
+                                onFavoriteLit = onFavoriteLit,
+                            )
+                        }
+                    }
+                }
+
+                is PlayerContentState.Error -> {
+                    if (body.content != null) {
+                        PlayerHeroCoverSection(
+                            track = body.content,
+                            aura = aura,
+                            isPlaying = false,
+                            companionState = CompanionPlaybackState.IDLE,
+                            favoriteHopToken = favoriteHopToken,
+                            onCoverClick = if (canOpenLyrics) onLyricsEntryClick else null,
+                            coverSlot = coverSlot,
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(controlsModifier),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        if (body.content != null) {
+                            Spacer(Modifier.height(coverToTitleGap))
+                            TrackIdentityBlock(
+                                track = body.content,
+                                isPreview = false,
+                                statusBanner = null,
+                                onFavoriteLit = onFavoriteLit,
+                            )
+                            Spacer(Modifier.height(12.dp))
+                        }
+                        PlayerErrorBanner(
+                            message = playerMessageText(body.messageKey),
+                            canRetry = body.canRetry,
+                            onRetry = onRetry,
+                        )
+                    }
+                }
+
+                is PlayerContentState.Content -> {
                     PlayerHeroCoverSection(
                         track = body.content,
                         aura = aura,
                         isPlaying = uiState.controls.isPlaying,
+                        companionState = companionState,
+                        favoriteHopToken = favoriteHopToken,
                         onCoverClick = if (canOpenLyrics) onLyricsEntryClick else null,
                         coverSlot = coverSlot,
                     )
@@ -669,122 +872,72 @@ private fun PlayerCoverStageBody(
                             .then(controlsModifier),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Spacer(Modifier.height(ElymsSpacing.coverToTitle))
+                        Spacer(Modifier.height(coverToTitleGap))
                         TrackIdentityBlock(
                             track = body.content,
                             isPreview = uiState.progress.isPreview,
-                            statusBanner = {
-                                LoadingStatusPill(message = playerMessageText(body.messageKey))
-                            },
-                        )
-                    }
-                }
-            }
-
-            is PlayerContentState.Error -> {
-                if (body.content != null) {
-                    PlayerHeroCoverSection(
-                        track = body.content,
-                        aura = aura,
-                        isPlaying = false,
-                        onCoverClick = if (canOpenLyrics) onLyricsEntryClick else null,
-                        coverSlot = coverSlot,
-                    )
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(controlsModifier),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    if (body.content != null) {
-                        Spacer(Modifier.height(ElymsSpacing.coverToTitle))
-                        TrackIdentityBlock(
-                            track = body.content,
-                            isPreview = false,
                             statusBanner = null,
+                            onFavoriteLit = onFavoriteLit,
                         )
-                        Spacer(Modifier.height(12.dp))
                     }
-                    PlayerErrorBanner(
-                        message = playerMessageText(body.messageKey),
-                        canRetry = body.canRetry,
-                        onRetry = onRetry,
-                    )
                 }
             }
 
-            is PlayerContentState.Content -> {
-                PlayerHeroCoverSection(
-                    track = body.content,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(controlsModifier),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(Modifier.height(titleToProgressGap))
+
+                BespokeProgressSection(
+                    entryId = uiState.entryId,
+                    progress = uiState.progress,
                     aura = aura,
-                    isPlaying = uiState.controls.isPlaying,
-                    onCoverClick = if (canOpenLyrics) onLyricsEntryClick else null,
-                    coverSlot = coverSlot,
+                    onSeekChange = onSeekChange,
+                    onSeekFinish = onSeekFinish,
+                    onSeekCancel = onSeekCancel,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(controlsModifier),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Spacer(Modifier.height(ElymsSpacing.coverToTitle))
-                    TrackIdentityBlock(
-                        track = body.content,
-                        isPreview = uiState.progress.isPreview,
-                        statusBanner = null,
-                    )
-                }
+
+                Spacer(Modifier.height(progressToControlsGap))
+
+                FiveButtonTransportRow(
+                    controls = uiState.controls,
+                    mode = uiState.mode,
+                    onCycleRepeatMode = onCycleRepeatMode,
+                    onSkipPrevious = onSkipPrevious,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSkipNext = onSkipNext,
+                    onToggleShuffle = onToggleShuffle,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Spacer(Modifier.height(controlsToModeGap))
+
+                Text(
+                    text = "${uiState.mode.repeatLabel} · ${uiState.mode.shuffleLabel}",
+                    style = LocalElymsTypography.current.microTime.copy(letterSpacing = 0.04.em),
+                    color = LocalElymsColors.current.inkTertiary,
+                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                )
+
+                Spacer(Modifier.height(modeToEntryGap))
+
+                PlayerBottomCapsules(
+                    canOpenLyrics = canOpenLyrics,
+                    onLyricsClick = onLyricsEntryClick,
+                    onQueueClick = onQueueEntryClick,
+                )
             }
         }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(controlsModifier),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Spacer(Modifier.height(ElymsSpacing.titleToProgress))
-
-            BespokeProgressSection(
-                entryId = uiState.entryId,
-                progress = uiState.progress,
-                aura = aura,
-                onSeekChange = onSeekChange,
-                onSeekFinish = onSeekFinish,
-                onSeekCancel = onSeekCancel,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Spacer(Modifier.height(ElymsSpacing.progressToControls))
-
-            FiveButtonTransportRow(
-                controls = uiState.controls,
-                mode = uiState.mode,
-                onCycleRepeatMode = onCycleRepeatMode,
-                onSkipPrevious = onSkipPrevious,
-                onTogglePlayPause = onTogglePlayPause,
-                onSkipNext = onSkipNext,
-                onToggleShuffle = onToggleShuffle,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Spacer(Modifier.height(ElymsSpacing.controlsToMode))
-
-            Text(
-                text = "${uiState.mode.repeatLabel} · ${uiState.mode.shuffleLabel}",
-                style = LocalElymsTypography.current.microTime.copy(letterSpacing = 0.04.em),
-                color = LocalElymsColors.current.inkTertiary,
-                maxLines = 1,
-                textAlign = TextAlign.Center,
-            )
-
-            Spacer(Modifier.height(ElymsSpacing.modeToEntry))
-
-            PlayerBottomCapsules(
-                canOpenLyrics = canOpenLyrics,
-                onLyricsClick = onLyricsEntryClick,
-                onQueueClick = onQueueEntryClick,
+        if (astral != null) {
+            FavoritePetalBurstOverlay(
+                triggerToken = favBurstToken,
+                originFraction = Offset(0.72f, 0.52f),
+                modifier = Modifier.matchParentSize(),
             )
         }
     }
@@ -796,10 +949,15 @@ private fun PlayerHeroCoverSection(
     track: PlayerTrackContent,
     aura: FilmAura,
     isPlaying: Boolean,
+    companionState: CompanionPlaybackState,
+    favoriteHopToken: Int,
     onCoverClick: (() -> Unit)?,
     coverSlot: @Composable (coverKey: String?, modifier: Modifier) -> Unit,
 ) {
     val colors = LocalElymsColors.current
+    val astral = LocalAstralPalette.current
+    val adaptive = if (astral != null) rememberAstralAdaptiveSpec() else null
+    val coverSize = adaptive?.playerCover ?: ElymsSpacing.playerCover
     val elevation = remember(colors) { ElymsElevation(colors) }
     val reduced = isReducedMotionEnabled()
     val sharedScope = LocalStageSharedTransitionScope.current
@@ -833,44 +991,65 @@ private fun PlayerHeroCoverSection(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
+            .padding(vertical = if (adaptive?.isShortScreen == true) 4.dp else 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        // 共享元素锚点外层保持零 translationY/scale，缩放作用于内层载体（§6.3）。
-        Box(
-            modifier = Modifier
-                .size(ElymsSpacing.playerCover)
-                .stageSharedCover(track.trackId, track.entryId, track.coverKey),
-            contentAlignment = Alignment.Center,
-        ) {
+        Box(contentAlignment = Alignment.Center) {
+            // 共享元素锚点外层保持零 translationY/scale，缩放作用于内层载体（§6.3）。
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (coverScale != 1f) {
-                            Modifier.graphicsLayer {
-                                scaleX = coverScale
-                                scaleY = coverScale
-                            }
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .paperEdges(shadowLevel, heroCornerRadius)
-                    .clip(RoundedCornerShape(heroCornerRadius))
-                    .then(
-                        if (onCoverClick != null) {
-                            Modifier.clickable(
-                                role = Role.Button,
-                                onClickLabel = "切换逐字歌词",
-                                onClick = onCoverClick,
-                            )
-                        } else {
-                            Modifier
-                        },
-                    ),
+                    .size(coverSize)
+                    .stageSharedCover(track.trackId, track.entryId, track.coverKey),
+                contentAlignment = Alignment.Center,
             ) {
-                coverSlot(track.coverKey, Modifier.fillMaxSize())
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (coverScale != 1f) {
+                                Modifier.graphicsLayer {
+                                    scaleX = coverScale
+                                    scaleY = coverScale
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .paperEdges(shadowLevel, heroCornerRadius)
+                        .clip(RoundedCornerShape(heroCornerRadius))
+                        .then(
+                            if (onCoverClick != null) {
+                                Modifier.clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "切换逐字歌词",
+                                    onClick = onCoverClick,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        ),
+                ) {
+                    coverSlot(track.coverKey, Modifier.fillMaxSize())
+                    // §2.3 焦点 #3：溯星澜封面 1dp 顺形发丝流光边（取代冲突圆环）
+                    if (astral != null) {
+                        AstralCoverSheenRim(
+                            cornerRadius = heroCornerRadius,
+                            isPlaying = isPlaying,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
+            // §4.2 · 01 戴耳机听歌陪伴栖息位（封面区右下外缘，不遮封面视觉中心；<700dp 自动隐藏）
+            if (astral != null && adaptive != null && !adaptive.hideCompanion01) {
+                Chibi01PlayerCompanion(
+                    playbackState = companionState,
+                    width = adaptive.companion01,
+                    favoriteHopToken = favoriteHopToken,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset(x = 20.dp, y = 10.dp),
+                )
             }
         }
     }
@@ -881,9 +1060,12 @@ private fun TrackIdentityBlock(
     track: PlayerTrackContent,
     isPreview: Boolean,
     statusBanner: (@Composable () -> Unit)?,
+    onFavoriteLit: () -> Unit = {},
 ) {
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
+    val astral = LocalAstralPalette.current
+    val favorites = LocalAstralSessionFavorites.current
     val subtitle = if (track.album.isNullOrBlank()) track.artist else "${track.artist} · ${track.album}"
 
     Column(
@@ -895,15 +1077,37 @@ private fun TrackIdentityBlock(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = track.title,
-                style = type.playerTitle,
-                color = colors.inkPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.weight(1f, fill = false),
-            )
+            if (astral != null) {
+                // §2.3 焦点 #2：播放页曲名应用 HairGrad
+                val titleBrush = remember(astral) { astral.hairGrad.toHorizontalBrush() }
+                Text(
+                    text = track.title,
+                    style = type.playerTitle.copy(brush = titleBrush),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                val favId = track.trackId ?: track.title.hashCode().toLong()
+                val isFav = favorites.isFavorited(favId)
+                AstralPetalFavoriteButton(
+                    favorited = isFav,
+                    onToggle = {
+                        val lit = favorites.toggle(favId)
+                        if (lit) onFavoriteLit()
+                    },
+                )
+            } else {
+                Text(
+                    text = track.title,
+                    style = type.playerTitle,
+                    color = colors.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
             track.qualityBadge?.let { badge ->
                 PlayerMicroBadge(
                     label = badge.label,
@@ -912,10 +1116,16 @@ private fun TrackIdentityBlock(
                 )
             }
             if (isPreview) {
+                val previewInk = if (astral != null) {
+                    if (astral.isDark) astral.petal else astral.petalDeep
+                } else {
+                    colors.accentEmber
+                }
+                val previewBg = astral?.petalSoft ?: colors.accentEmberSoft
                 PlayerMicroBadge(
                     label = PREVIEW_BADGE_LABEL,
-                    ink = colors.accentEmber,
-                    background = colors.accentEmberSoft,
+                    ink = previewInk,
+                    background = previewBg,
                 )
             }
         }
@@ -1064,7 +1274,9 @@ private fun BespokeProgressSection(
 ) {
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
+    val astral = LocalAstralPalette.current
     val reduced = isReducedMotionEnabled()
+    val fxPresentation = resolveAstralFxPresentation(LocalThemeConfig.current, reduced)
     val preview = progress.previewWindow
 
     val accentColor by animateColorAsState(
@@ -1187,41 +1399,102 @@ private fun BespokeProgressSection(
                     )
                 }
 
-                // 已播轨 auraAccent → AccentEmber 水平渐变
+                // 已播轨：溯星澜支持 Ribbon + 青色辉光（fx.ribbon 关闭回落纯色 AccentMain 零辉光）；Folio 维持 auraAccent → AccentEmber
                 val thumbX = (size.width * fraction).coerceIn(0f, size.width)
                 if (thumbX > 0f) {
-                    drawRoundRect(
-                        brush = Brush.horizontalGradient(listOf(accentColor, colors.accentEmber)),
-                        topLeft = Offset(0f, trackTop),
-                        size = Size(thumbX, trackH),
-                        cornerRadius = radius,
-                    )
+                    if (astral != null) {
+                        if (fxPresentation.useRibbonGradient) {
+                            drawRoundRect(
+                                brush = Brush.verticalGradient(
+                                    0f to Color.Transparent,
+                                    0.5f to Color(0x806CE3D8),
+                                    1f to Color.Transparent,
+                                    startY = trackTop - 5.dp.toPx(),
+                                    endY = trackTop + trackH + 5.dp.toPx(),
+                                ),
+                                topLeft = Offset(0f, trackTop - 5.dp.toPx()),
+                                size = Size(thumbX, trackH + 10.dp.toPx()),
+                                cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+                            )
+                            drawRoundRect(
+                                brush = astral.ribbon.toHorizontalBrush(0f, thumbX),
+                                topLeft = Offset(0f, trackTop),
+                                size = Size(thumbX, trackH),
+                                cornerRadius = radius,
+                            )
+                        } else {
+                            drawRoundRect(
+                                color = astral.accentMain,
+                                topLeft = Offset(0f, trackTop),
+                                size = Size(thumbX, trackH),
+                                cornerRadius = radius,
+                            )
+                        }
+                    } else {
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(listOf(accentColor, colors.accentEmber)),
+                            topLeft = Offset(0f, trackTop),
+                            size = Size(thumbX, trackH),
+                            cornerRadius = radius,
+                        )
+                    }
                 }
 
-                // 手柄：12dp 圆环（SurfaceElevated + 2.5dp AccentInk 描边），拖动 1.38× + 6dp 外光环
+                // 手柄：溯星澜为 12dp 瓷白圆环配青蓝描边 + 辉光，拖动扩 1.38× 并现 6dp 宝石光环；Folio 保持原样
                 val baseThumbR = 6.dp.toPx()
                 val scaledR = baseThumbR * thumbScale
                 val center = Offset(thumbX.coerceIn(scaledR, (size.width - scaledR).coerceAtLeast(scaledR)), centerY)
-                if (thumbScale > 1.01f) {
-                    val haloProgress = ((thumbScale - 1f) / 0.38f).coerceIn(0f, 1f)
+                if (astral != null) {
+                    if (fxPresentation.useRibbonGradient) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0f to Color(0x806CE3D8),
+                                1f to Color.Transparent,
+                                center = center,
+                                radius = scaledR + 10.dp.toPx(),
+                            ),
+                            radius = scaledR + 10.dp.toPx(),
+                            center = center,
+                        )
+                    }
+                    if (thumbScale > 1.01f) {
+                        val haloProgress = ((thumbScale - 1f) / 0.38f).coerceIn(0f, 1f)
+                        val dragHaloColor = if (fxPresentation.useRibbonGradient) astral.gemSoft else astral.accentMainSoft
+                        drawCircle(
+                            color = dragHaloColor.copy(alpha = dragHaloColor.alpha * haloProgress),
+                            radius = scaledR + 6.dp.toPx() * haloProgress,
+                            center = center,
+                        )
+                    }
+                    drawCircle(color = Color(0xFFFAF9FF), radius = scaledR, center = center)
                     drawCircle(
-                        color = colors.accentEmberSoft.copy(alpha = colors.accentEmberSoft.alpha * haloProgress),
-                        radius = scaledR + 6.dp.toPx() * haloProgress,
+                        color = if (fxPresentation.useRibbonGradient) astral.gemBright else astral.accentMain,
+                        radius = scaledR - 1.25.dp.toPx(),
                         center = center,
+                        style = Stroke(width = 2.25.dp.toPx()),
+                    )
+                } else {
+                    if (thumbScale > 1.01f) {
+                        val haloProgress = ((thumbScale - 1f) / 0.38f).coerceIn(0f, 1f)
+                        drawCircle(
+                            color = colors.accentEmberSoft.copy(alpha = colors.accentEmberSoft.alpha * haloProgress),
+                            radius = scaledR + 6.dp.toPx() * haloProgress,
+                            center = center,
+                        )
+                    }
+                    drawCircle(
+                        color = Color(0xFF191612).copy(alpha = 0.16f),
+                        radius = scaledR + 1.dp.toPx(),
+                        center = Offset(center.x, center.y + 1.5.dp.toPx()),
+                    )
+                    drawCircle(color = colors.surfaceElevated, radius = scaledR, center = center)
+                    drawCircle(
+                        color = colors.accentInk,
+                        radius = scaledR - 1.25.dp.toPx(),
+                        center = center,
+                        style = Stroke(width = 2.5.dp.toPx()),
                     )
                 }
-                drawCircle(
-                    color = Color(0xFF191612).copy(alpha = 0.16f),
-                    radius = scaledR + 1.dp.toPx(),
-                    center = Offset(center.x, center.y + 1.5.dp.toPx()),
-                )
-                drawCircle(color = colors.surfaceElevated, radius = scaledR, center = center)
-                drawCircle(
-                    color = colors.accentInk,
-                    radius = scaledR - 1.25.dp.toPx(),
-                    center = center,
-                    style = Stroke(width = 2.5.dp.toPx()),
-                )
             }
         }
 
@@ -1393,7 +1666,9 @@ private fun StageEntryCapsule(
 ) {
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
-    val surface = colors.surfaceElevated.copy(alpha = 0.74f)
+    val astral = LocalAstralPalette.current
+    val surface = astral?.surfaceGlass ?: colors.surfaceElevated.copy(alpha = 0.74f)
+    val topLight = astral?.topEdgeHighlight ?: Color.White.copy(alpha = 0.90f)
     Row(
         modifier = Modifier
             .folioEnabled(enabled)
@@ -1403,7 +1678,7 @@ private fun StageEntryCapsule(
             .drawBehind {
                 val edge = ElymsSpacing.hairline.toPx()
                 drawLine(
-                    Color.White.copy(alpha = 0.90f),
+                    topLight,
                     Offset(size.height / 2f, edge / 2f),
                     Offset(size.width - size.height / 2f, edge / 2f),
                     edge,

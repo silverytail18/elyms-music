@@ -17,11 +17,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -35,12 +37,18 @@ import my.elyms.music.ui.shell.Glyph
 import my.elyms.music.ui.shell.folioEnabled
 import my.elyms.music.ui.theme.ElymsMotion
 import my.elyms.music.ui.theme.ElymsSpacing
+import my.elyms.music.ui.theme.LocalAstralPalette
 import my.elyms.music.ui.theme.LocalElymsColors
 import my.elyms.music.ui.theme.ShadowLayer
 
 private val OrbTopColor = Color(0xFF2D2A27)
 private val OrbBottomColor = Color(0xFF161412)
 private val OrbInnerHighlight = Color.White.copy(alpha = 0.24f)
+private val AstralOrbTopColor = Color(0xFF342E62)
+private val AstralOrbBottomColor = Color(0xFF191636)
+private val AstralOrbInk = Color(0xFFF6F4FF)
+private val AstralOrbHighlight = Color(0x57F2F0FF)
+private val AstralOrbRim = Color(0x5CBDAEEB)
 
 /**
  * 规格 §4.1 曜墨圆盘播放键共用组件，统一播放页（64dp）、歌词页（48dp）与迷你条（36dp）三处材质：
@@ -61,6 +69,7 @@ internal fun InkPlayOrb(
     reducedMotion: Boolean = false,
 ) {
     val colors = LocalElymsColors.current
+    val astral = LocalAstralPalette.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressDuration = if (reducedMotion) 0 else ElymsMotion.T1
@@ -70,6 +79,11 @@ internal fun InkPlayOrb(
         label = "曜墨圆盘按下",
     )
 
+    val topCol = if (astral != null) AstralOrbTopColor else OrbTopColor
+    val botCol = if (astral != null) AstralOrbBottomColor else OrbBottomColor
+    val innerHighlight = if (astral != null) AstralOrbHighlight else OrbInnerHighlight
+    val glyphColor = if (astral != null) AstralOrbInk else colors.inkInverse
+    val showTwelveOClockGem = astral != null && size >= 44.dp
     val shadows = remember(size) { orbShadowsFor(size) }
     val playExtent = when {
         size >= 60.dp -> 24.dp
@@ -113,14 +127,14 @@ internal fun InkPlayOrb(
                     val radius = this.size.minDimension / 2f
                     val center = Offset(this.size.width / 2f, this.size.height / 2f)
                     val gradient = Brush.linearGradient(
-                        colors = listOf(OrbTopColor, OrbBottomColor),
+                        colors = listOf(topCol, botCol),
                         start = Offset(this.size.width * 0.2f, 0f),
                         end = Offset(this.size.width * 0.8f, this.size.height),
                     )
                     val edgeWidth = ElymsSpacing.hairline.toPx()
                     val paints = shadows.map { shadow ->
                         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            color = OrbBottomColor.toArgb()
+                            color = botCol.toArgb()
                             setShadowLayer(
                                 shadow.blur.toPx(),
                                 shadow.x.toPx(),
@@ -136,6 +150,14 @@ internal fun InkPlayOrb(
                             drawContext.canvas.nativeCanvas.drawCircle(center.x, center.y, r, paint)
                         }
                         drawCircle(brush = gradient, radius = radius, center = center)
+                        if (astral != null) {
+                            drawCircle(
+                                color = AstralOrbRim,
+                                radius = radius - 0.375.dp.toPx(),
+                                center = center,
+                                style = Stroke(width = 0.75.dp.toPx()),
+                            )
+                        }
                         // 按下态明度 1.08× 轻提亮（无涟漪扩散）。
                         if (pressAmount > 0f) {
                             drawCircle(
@@ -144,10 +166,10 @@ internal fun InkPlayOrb(
                                 center = center,
                             )
                         }
-                        // 顶部 0.5dp 24% 白色内折光边。
+                        // 顶部 0.5dp 内折光边。
                         val inset = edgeWidth / 2f
                         drawArc(
-                            color = OrbInnerHighlight,
+                            color = innerHighlight,
                             startAngle = 210f,
                             sweepAngle = 120f,
                             useCenter = false,
@@ -155,6 +177,32 @@ internal fun InkPlayOrb(
                             size = Size(this.size.width - edgeWidth, this.size.height - edgeWidth),
                             style = Stroke(width = edgeWidth),
                         )
+                        // §3.1 溯星澜播放圆盘 12 点位 4dp 微宝石点（播放态青光亮起，暂停即收敛）
+                        if (showTwelveOClockGem && astral != null) {
+                            val gemSide = 4.dp.toPx()
+                            val gemCenter = Offset(center.x, 5.dp.toPx() + gemSide / 2f)
+                            val gemAlpha = if (isPlaying) 0.92f else 0.35f
+                            if (isPlaying) {
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        0f to astral.gemBright.copy(alpha = 0.72f),
+                                        1f to Color.Transparent,
+                                        center = gemCenter,
+                                        radius = gemSide * 1.6f,
+                                    ),
+                                    radius = gemSide * 1.6f,
+                                    center = gemCenter,
+                                )
+                            }
+                            rotate(degrees = 45f, pivot = gemCenter) {
+                                drawRoundRect(
+                                    color = astral.gemBright.copy(alpha = gemAlpha),
+                                    topLeft = Offset(gemCenter.x - gemSide / 2f, gemCenter.y - gemSide / 2f),
+                                    size = Size(gemSide, gemSide),
+                                    cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx()),
+                                )
+                            }
+                        }
                     }
                 }
                 .clip(CircleShape),
@@ -163,14 +211,14 @@ internal fun InkPlayOrb(
             if (isBusy) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(spinnerSize),
-                    color = colors.inkInverse,
+                    color = glyphColor,
                     strokeWidth = 2.dp,
                 )
             } else {
                 FolioIcon(
                     glyph = if (isPlaying) Glyph.Pause else Glyph.Play,
                     extent = if (isPlaying) pauseExtent else playExtent,
-                    color = colors.inkInverse,
+                    color = glyphColor,
                 )
             }
         }

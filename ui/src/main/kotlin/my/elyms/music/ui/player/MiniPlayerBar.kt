@@ -23,6 +23,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -32,6 +34,9 @@ import java.util.UUID
 import kotlin.math.cos
 import my.elyms.music.ui.shell.*
 import my.elyms.music.ui.theme.*
+import my.elyms.music.ui.theme.astral.AstralGemRhythm
+import my.elyms.music.ui.theme.astral.MiniBarExpandRippleOverlay
+import my.elyms.music.ui.theme.astral.resolveAstralFxPresentation
 
 /**
  * Progress representation for the 2dp hairline bar at the bottom of [MiniPlayerBar].
@@ -143,7 +148,12 @@ fun MiniPlayerBar(
 
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
+    val astral = LocalAstralPalette.current
+    val themeConfig = LocalThemeConfig.current
     val reducedMotion = isReducedMotionEnabled()
+    val fxPresentation = resolveAstralFxPresentation(themeConfig, reducedMotion)
+    var expandRippleToken by remember { mutableIntStateOf(0) }
+    var lastTapOrigin by remember { mutableStateOf(Offset.Unspecified) }
     val fade = tween<Color>(
         durationMillis = resolveStageDuration(FolioAura.CrossfadeMs, reducedMotion),
         easing = if (reducedMotion) LinearEasing else ElymsMotion.standardFluid,
@@ -163,7 +173,31 @@ fun MiniPlayerBar(
         floating = true,
     ) {
         Row(
-            Modifier.fillMaxSize().edgeGlow(mini.aura).clickable(interaction, indication = null, onClickLabel = "展开播放页", onClick = onExpand)
+            Modifier.fillMaxSize().edgeGlow(mini.aura)
+                .then(
+                    if (astral != null && !reducedMotion) {
+                        Modifier.pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val down = event.changes.firstOrNull { it.pressed }
+                                    if (down != null) lastTapOrigin = down.position
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .clickable(
+                    interaction,
+                    indication = null,
+                    onClickLabel = "展开播放页",
+                    onClick = {
+                        if (astral != null && !reducedMotion) expandRippleToken += 1
+                        onExpand()
+                    },
+                )
                 .padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -212,16 +246,44 @@ fun MiniPlayerBar(
                 FolioIcon(Glyph.Queue, ElymsIcons.control)
             }
         }
+        if (astral != null) {
+            MiniBarExpandRippleOverlay(
+                triggerToken = expandRippleToken,
+                tapOrigin = lastTapOrigin,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
         val track = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp)
             .fillMaxWidth().height(2.dp).clip(CircleShape)
         when (val progress = mini.progress) {
             is MiniPlayerProgress.Determinate -> Canvas(track) {
                 drawRect(colors.hairline)
-                drawRect(Brush.horizontalGradient(listOf(progressColor, colors.accentEmber)),
-                    size = size.copy(width = size.width * progress.fraction))
+                val fillW = size.width * progress.fraction
+                if (fillW > 0f) {
+                    if (astral != null) {
+                        if (fxPresentation.useRibbonGradient) {
+                            drawRect(
+                                Color(0x806CE3D8),
+                                size = size.copy(width = fillW),
+                            )
+                            drawRect(
+                                astral.ribbon.toHorizontalBrush(0f, fillW),
+                                size = size.copy(width = fillW),
+                            )
+                        } else {
+                            drawRect(astral.accentMain, size = size.copy(width = fillW))
+                        }
+                    } else {
+                        drawRect(Brush.horizontalGradient(listOf(progressColor, colors.accentEmber)),
+                            size = size.copy(width = fillW))
+                    }
+                }
             }
             MiniPlayerProgress.Indeterminate -> LinearProgressIndicator(
-                modifier = track, color = colors.accentEmber, trackColor = colors.hairline)
+                modifier = track,
+                color = if (astral != null) astral.accentMain else colors.accentEmber,
+                trackColor = colors.hairline,
+            )
         }
     }
 }
@@ -253,6 +315,10 @@ private fun MiniButton(
 
 @Composable
 internal fun Rhythm(playing: Boolean) {
+    if (LocalAstralPalette.current != null) {
+        AstralGemRhythm(playing = playing)
+        return
+    }
     val color = LocalElymsColors.current.accentEmber
     val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
     val phase = if (playing && scale?.scaleFactor != 0f) {

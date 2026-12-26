@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,8 +28,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import my.elyms.music.domain.AstralVariant
 import my.elyms.music.domain.AuraIntensity
+import my.elyms.music.domain.BgMode
 import my.elyms.music.domain.ThemeId
 import my.elyms.music.ui.theme.*
+import my.elyms.music.ui.theme.astral.AstralRiverImageCropped
+import my.elyms.music.ui.theme.astral.AstralSceneFraming
+import my.elyms.music.ui.theme.astral.resolveEffectiveBgConfig
 
 /** 设置页仅在宿主提供导航时展示入口。 */
 val LocalOpenThemeManager = staticCompositionLocalOf<(() -> Unit)?> { null }
@@ -89,8 +94,17 @@ private fun ThemeCard(theme: ThemeId, active: Boolean, onActivate: () -> Unit, o
             Box(Modifier.fillMaxWidth().height(108.dp)) {
                 Preview(theme, Modifier.matchParentSize(), thumbnail = false)
                 Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 16.dp, vertical = 14.dp)) {
-                    Text(theme.displayName, style = type.subTopTitle)
-                    Caption(if (theme == ThemeId.ASTRAL) "光河源头 · 预览待接入" else "宣白纸基 · 胶片光晕")
+                    if (theme == ThemeId.ASTRAL) {
+                        Text(theme.displayName, style = type.subTopTitle, color = Color(0xFFF3F2FC))
+                        Text(
+                            "光河源头 · 双变体角色主题",
+                            style = type.bodySmall,
+                            color = Color(0xCCF3F2FC),
+                        )
+                    } else {
+                        Text(theme.displayName, style = type.subTopTitle, color = Color(0xFF191715))
+                        Text("宣白纸基 · 胶片光晕", style = type.bodySmall, color = Color(0xFF625C55))
+                    }
                 }
             }
             Row(
@@ -116,10 +130,37 @@ private fun ThemeCard(theme: ThemeId, active: Boolean, onActivate: () -> Unit, o
 
 @Composable
 private fun Preview(theme: ThemeId, modifier: Modifier, thumbnail: Boolean = true) {
-    val colors = LocalElymsColors.current
     if (theme == ThemeId.ASTRAL) {
-        // 预留光河源头横图与缩略图位置。场景和专用取景由 U4 提供。
-        Spacer(modifier.background(colors.surfaceRecessed))
+        if (thumbnail) {
+            // §5.3 主题管理当前背景缩略 48×64dp，center top 取顶约 60%
+            Box(modifier.background(Color(0xFF100E24))) {
+                AstralRiverImageCropped(
+                    spec = AstralSceneFraming.ThemeManagerBgThumb,
+                    variant = AstralVariant.NOCTURNE,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
+        } else {
+            // §5.3 主题管理主题卡横图，right 42%，最下缘 ≤ 横图 y=351px
+            Box(modifier.background(Color(0xFF0E0B22))) {
+                AstralRiverImageCropped(
+                    spec = AstralSceneFraming.ThemeManagerCard,
+                    variant = AstralVariant.NOCTURNE,
+                    modifier = Modifier.matchParentSize(),
+                )
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                0.00f to Color(0xCC0B091A),
+                                0.56f to Color(0x520B091A),
+                                1.00f to Color(0x140B091A),
+                            ),
+                        ),
+                )
+            }
+        }
     } else {
         val aura = FilmAura.TokyoMidnight
         val glow = Brush.radialGradient(
@@ -128,7 +169,7 @@ private fun Preview(theme: ThemeId, modifier: Modifier, thumbnail: Boolean = tru
             0.74f to Color.Transparent,
         )
         Box(
-            modifier.background(Brush.linearGradient(listOf(colors.surfaceElevated, colors.canvas, colors.surfaceRecessed))),
+            modifier.background(Brush.linearGradient(listOf(Color(0xFFFCFBF8), Color(0xFFF4F1EA), Color(0xFFEAE5DB)))),
         ) {
             if (thumbnail) {
                 Spacer(Modifier.matchParentSize().background(glow))
@@ -182,6 +223,12 @@ fun FolioConfigScreen(controller: ThemeUiController, onBack: () -> Unit, onBackg
 
 @Composable
 private fun BackgroundSection(theme: ThemeId, onOpen: () -> Unit, showPreview: Boolean = false) {
+    val effectiveBg = resolveEffectiveBgConfig(LocalThemeConfig.current, theme)
+    val summary = when {
+        effectiveBg.mode == BgMode.CUSTOM -> "自定义背景已生效"
+        theme == ThemeId.FOLIO -> "跟随主题 · 柔光留声册"
+        else -> "跟随主题 · 光河源头"
+    }
     Section("背景") {
         PaperCard(onClick = onOpen) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -191,7 +238,7 @@ private fun BackgroundSection(theme: ThemeId, onOpen: () -> Unit, showPreview: B
                 }
                 Column(Modifier.weight(1f)) {
                     Text("主题背景", style = LocalElymsTypography.current.rowTitle)
-                    Caption(if (theme == ThemeId.FOLIO) "跟随主题 · 柔光留声册" else "跟随主题 · 溯星澜（暂用柔光留声册）")
+                    Caption(summary)
                 }
                 Text("背景设置 →", style = LocalElymsTypography.current.metaCaption)
             }
@@ -201,10 +248,37 @@ private fun BackgroundSection(theme: ThemeId, onOpen: () -> Unit, showPreview: B
 
 @Composable
 fun BackgroundSettingsPlaceholder(theme: ThemeId?, onBack: () -> Unit) {
+    val activeTheme = theme ?: LocalThemeConfig.current.currentThemeId
     ThemePage("背景设置", onBack) {
         PaperCard {
-            Text(theme?.displayName ?: "全局底图", style = LocalElymsTypography.current.rowTitle)
-            Caption("当前跟随主题。自定义背景将在 U5 开放。")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (activeTheme == ThemeId.ASTRAL) {
+                    // §5.3 背景设置默认预览 46×62dp，center top 取顶约 60.65%
+                    Box(
+                        Modifier
+                            .size(46.dp, 62.dp)
+                            .clip(RoundedCornerShape(ElymsRadius.thumb))
+                            .background(Color(0xFF100E24)),
+                    ) {
+                        AstralRiverImageCropped(
+                            spec = AstralSceneFraming.BgSettingsDefaultPreview,
+                            variant = AstralVariant.NOCTURNE,
+                            modifier = Modifier.matchParentSize(),
+                        )
+                    }
+                    Spacer(Modifier.width(ElymsSpacing.rowImageGap))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(theme?.displayName ?: "全局底图", style = LocalElymsTypography.current.rowTitle)
+                    Caption(
+                        if (activeTheme == ThemeId.ASTRAL) {
+                            "当前跟随主题 · 定选剪影「光河源头」。自定义背景将在 U5 开放。"
+                        } else {
+                            "当前跟随主题。自定义背景将在 U5 开放。"
+                        },
+                    )
+                }
+            }
         }
     }
 }
