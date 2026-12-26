@@ -1,7 +1,6 @@
 package my.elyms.music
 
 import android.os.Bundle
-import android.view.WindowManager
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -33,7 +32,6 @@ class LoginActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         container = FrameLayout(this)
         browser = newLoginPlaceholder(this)
         container.addView(browser)
