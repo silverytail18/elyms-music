@@ -97,7 +97,13 @@ class PlayerStagePresentationTest {
             queueEntries = listOf(QueueEntryView(entry1, track42, isCurrent = true)),
             playerSnapshot = PlayerSnapshot(entryId = entry1),
             isStarted = true,
-            pendingRemoval = PendingRemovalUiState(entry1, track42.title, track42.artist, 0, 5_000L),
+            pendingRemoval = PendingRemovalUiState(
+                entryId = entry1,
+                title = track42.title.takeIf { it.isNotBlank() } ?: UNKNOWN_TRACK_TITLE,
+                artist = track42.artist?.takeIf { it.isNotBlank() } ?: UNKNOWN_ARTIST_NAME,
+                originalIndex = 0,
+                deadlineMs = 5_000L,
+            ),
         )
         val pendingActions = pendingUndoEmpty.toDrawerActionsState(hasFeaturedAction = true)
         assertFalse(pendingActions.canClear)
