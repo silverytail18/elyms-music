@@ -15,3 +15,4 @@
 - 2026-12-26 17:0x CST 额度门复查：agy 周窗剩余 83.7%（重置 2026-12-27T02:36:47Z）、5h 100%；Codex 最新会话帧 5h 已用 11%（剩 89%）、周窗按开工确认剩 99%。均未触红线。
 - 2026-12-26 17:0x CST 协调者终端 coordinator-e8（term_32cbbaf3）已建于韩国机主仓 worktree；Orca run 已建：run_73a3580099e8。
 - 2026-12-26 17:07 CST **W-U1 已派发**：task_495621aeb25a/ctx_3e689b6ea891（Codex gpt-6.3-astra high，工作区 e8-codex-u1，终端 term_cc0d5557，基线 impl/e8-design@bb9d500）：Folio 令牌体系 + ElymsTheme + 主题系统骨架（ThemeConfigStore 按 THEME §6.2、主题管理页与两主题配置页、宿主接线）。简报 /opt/orca-trial/brief-e8-codex-u1.md。
+- 2026-12-26 17:09 CST **收尾新增交付（银拾追加，原话「完成之后打包一个apk发到这个对话里吧」）**：U6 全量回归全绿后，在 impl/e8-design 上走既有工作流 sign 作业产出正式签名 APK（Secrets 专用签名、指纹断言必须过，不许 debug 签名充数），下载回本机，报告确切路径/大小/版本号/versionCode/指纹核对结果，文件命名带版本与阶段标识（如 elyms-music-e8-v0.2.0.apk，版本号按仓库现行规则顺延）。曳尔沐将亲手作为附件发进对话。
