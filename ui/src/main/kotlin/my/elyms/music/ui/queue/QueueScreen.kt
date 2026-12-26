@@ -1,67 +1,31 @@
 package my.elyms.music.ui.queue
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -70,8 +34,13 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import my.elyms.music.domain.PlayerPort
 import my.elyms.music.domain.QueuePort
-import my.elyms.music.ui.player.CoverSlot
-import my.elyms.music.ui.player.DefaultCoverPlaceholder
+import my.elyms.music.ui.catalog.SkeletonRows
+import my.elyms.music.ui.catalog.rowDivider
+import my.elyms.music.ui.player.MiniCoverSlot
+import my.elyms.music.ui.player.Rhythm
+import my.elyms.music.ui.player.edgeGlow
+import my.elyms.music.ui.shell.*
+import my.elyms.music.ui.theme.*
 
 /**
  * Full queue screen wired to [QueuePort] and [PlayerPort].
@@ -217,6 +186,7 @@ fun QueueContent(
     }
 
     Scaffold(
+        containerColor = LocalElymsColors.current.canvas,
         modifier = modifier.fillMaxSize(),
         topBar = {
             QueueTopBar(
@@ -243,24 +213,25 @@ fun QueueContent(
             Column(modifier = Modifier.fillMaxSize()) {
                 QueueModeBar(
                     mode = uiState.mode,
+                    enabled = uiState.contentState !is QueueContentState.Empty,
                     onCycleRepeatMode = onCycleRepeatMode,
                     onToggleShuffle = onToggleShuffle,
                 )
 
-                HorizontalDivider()
-
                 Box(modifier = Modifier.weight(1f)) {
                     when (val body = uiState.contentState) {
                         is QueueContentState.Loading -> {
-                            QueueLoadingPane(message = body.message)
+                            Box(Modifier.padding(ElymsSpacing.page)) { SkeletonRows(body.message) }
                         }
 
                         is QueueContentState.Empty -> {
-                            QueueEmptyPane(message = body.message)
+                            FolioEmpty(Glyph.Queue, "当前队列为空",
+                                if (body.hasPendingRemoval || body.message != QUEUE_EMPTY_MESSAGE) body.message
+                                else "从歌单或歌曲列表播放曲目后，当前队列会显示在这里")
                         }
 
                         is QueueContentState.Error -> {
-                            QueueErrorPane(message = body.message)
+                            FolioEmpty(Glyph.Queue, "未能载入队列", body.message)
                         }
 
                         is QueueContentState.Content -> {
@@ -277,20 +248,15 @@ fun QueueContent(
                                 onCancelDrag = onCancelDrag,
                                 coverSlot = coverSlot,
                             )
+                            BottomFog(ElymsInsets.queueFog)
                         }
                     }
 
                     if (uiState.scrollFollow.showLocateCurrentButton &&
                         uiState.scrollFollow.currentVisibleIndex != null
                     ) {
-                        FilledTonalButton(
-                            onClick = onLocateCurrent,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(16.dp),
-                        ) {
-                            Text(text = "定位当前")
-                        }
+                        FolioAction("定位当前", onLocateCurrent,
+                            Modifier.align(Alignment.BottomEnd).padding(16.dp), selected = true)
                     }
                 }
             }
@@ -309,80 +275,32 @@ private fun QueueTopBar(
         isSingleItem -> "共 1 首 · 单曲队列"
         else -> "共 $totalCount 首"
     }
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (onBack != null) {
-                    TextButton(onClick = onBack) {
-                        Text(text = "返回")
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "当前队列",
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            HorizontalDivider()
-        }
+    val type = LocalElymsTypography.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = ElymsSpacing.page, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text("当前队列", style = type.subTopTitle)
+        Text(subtitle, Modifier.weight(1f).padding(horizontal = 10.dp), style = type.metaCaption,
+            color = LocalElymsColors.current.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (onBack != null) FolioAction("完成", onBack, selected = true)
     }
 }
 
 @Composable
 private fun QueueModeBar(
     mode: QueueModeUiState,
+    enabled: Boolean,
     onCycleRepeatMode: () -> Unit,
     onToggleShuffle: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FilledTonalButton(onClick = onCycleRepeatMode) {
-                Text(text = mode.repeatLabel)
-            }
-            if (mode.shuffle) {
-                Button(onClick = onToggleShuffle) {
-                    Text(text = mode.shuffleLabel)
-                }
-            } else {
-                OutlinedButton(onClick = onToggleShuffle) {
-                    Text(text = mode.shuffleLabel)
-                }
-            }
+    Column(Modifier.fillMaxWidth().padding(horizontal = ElymsSpacing.barInset)
+        .barLine().padding(bottom = 12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FolioAction(mode.repeatLabel, onCycleRepeatMode, enabled = enabled)
+            FolioAction(mode.shuffleLabel, onToggleShuffle, enabled = enabled, selected = mode.shuffle)
         }
         mode.reorderHint?.let { hint ->
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = hint,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text(hint, Modifier.padding(top = 6.dp), style = LocalElymsTypography.current.metaCaption,
+                color = LocalElymsColors.current.inkSecondary)
         }
     }
 }
@@ -403,11 +321,12 @@ private fun QueueListPane(
     coverSlot: @Composable (coverKey: String?, modifier: Modifier) -> Unit,
 ) {
     val latestItems by rememberUpdatedState(items)
+    val colors = LocalElymsColors.current
 
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp),
+        contentPadding = PaddingValues(bottom = ElymsInsets.queueBottom - ElymsInsets.safeBottom),
     ) {
         items(
             items = items,
@@ -437,14 +356,14 @@ private fun QueueListPane(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.errorContainer)
-                            .padding(horizontal = 20.dp),
+                            .background(colors.dangerPressed)
+                            .padding(horizontal = ElymsSpacing.page),
                         contentAlignment = Alignment.CenterEnd,
                     ) {
                         Text(
                             text = "移出队列",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = LocalElymsTypography.current.rowTitle,
+                            color = colors.accentDanger,
                         )
                     }
                 },
@@ -462,6 +381,7 @@ private fun QueueListPane(
             ) {
                 QueueEntryRow(
                     entry = entry,
+                    showDivider = entry.displayIndex < items.lastIndex,
                     canReorder = canReorder,
                     onClick = { onItemClick(entry.entryId) },
                     onRetry = onRetryCurrent,
@@ -506,7 +426,6 @@ private fun QueueListPane(
                     coverSlot = coverSlot,
                 )
             }
-            HorizontalDivider()
         }
     }
 }
@@ -514,337 +433,112 @@ private fun QueueListPane(
 @Composable
 private fun QueueEntryRow(
     entry: QueueEntryUiState,
+    showDivider: Boolean,
     canReorder: Boolean,
     onClick: () -> Unit,
     onRetry: () -> Unit,
     dragHandleModifier: Modifier,
     coverSlot: @Composable (coverKey: String?, modifier: Modifier) -> Unit,
 ) {
-    val containerColor = when {
-        entry.isBeingDragged -> MaterialTheme.colorScheme.surfaceContainerHighest
-        entry.isCurrent -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-        else -> MaterialTheme.colorScheme.surface
+    val colors = LocalElymsColors.current
+    val type = LocalElymsTypography.current
+    val surface = when {
+        entry.isBeingDragged -> colors.surfaceRecessed
+        entry.isCurrent -> colors.surfaceElevated
+        else -> colors.canvas
     }
-    val contentAlpha = if (entry.isDimmed) 0.55f else 1f
-    val titleColor = if (entry.isCurrent) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-
-    Surface(
-        color = containerColor,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = entry.isRowClickable, onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(modifier = Modifier.alpha(contentAlpha)) {
-                coverSlot(
-                    entry.coverKey,
-                    Modifier.size(44.dp),
-                )
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .alpha(contentAlpha),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = entry.title,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = if (entry.isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                        color = titleColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (entry.isCurrent) {
-                        QueueBadge(
-                            text = when {
-                                entry.isBusy -> "加载中"
-                                entry.isActivelyPlaying -> "播放中"
-                                else -> "当前"
-                            },
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(2.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = entry.artist,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    when (val availability = entry.availability) {
-                        QueueAvailabilityPresentation.Normal -> Unit
-
-                        is QueueAvailabilityPresentation.Quality -> {
-                            if (!availability.isDowngraded) {
-                                availabilityBadgeText(availability)?.let { text ->
-                                    QueueBadge(
-                                        text = text,
-                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    )
-                                }
-                            }
+    // 滑动底色只在前景移开后出现。不可用项仍遵从既有跳播和手动重试判定。
+    Row(Modifier.fillMaxWidth().background(surface).edgeGlow(entry.aura, entry.isCurrent)
+        .rowDivider(showDivider).folioClick(entry.isRowClickable, onClick = onClick)
+        .padding(horizontal = ElymsSpacing.queueHorizontal, vertical = ElymsSpacing.queueVertical),
+        verticalAlignment = Alignment.CenterVertically) {
+        val alpha = if (entry.isDimmed) 0.55f else 1f
+        CompositionLocalProvider(LocalQueueAura provides entry.aura) {
+            coverSlot(entry.coverKey, Modifier.size(ElymsSpacing.queueCover)
+                .clip(RoundedCornerShape(ElymsRadius.thumb)).alpha(alpha))
+        }
+        Spacer(Modifier.width(ElymsSpacing.rowImageGap))
+        Column(Modifier.weight(1f).alpha(alpha)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(entry.title, Modifier.weight(1f, fill = false),
+                    style = if (entry.isCurrent) type.currentRowTitle else type.rowTitle,
+                    color = if (entry.isCurrent) colors.accentEmber else colors.inkPrimary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (entry.isCurrent) {
+                    Box(Modifier.semantics {
+                        contentDescription = when {
+                            entry.isBusy -> "加载中"
+                            entry.isActivelyPlaying -> "播放中"
+                            else -> "当前"
                         }
-
-                        is QueueAvailabilityPresentation.Preview -> {
-                            availabilityBadgeText(availability)?.let { text ->
-                                QueueBadge(
-                                    text = text,
-                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                )
-                            }
-                        }
-
-                        is QueueAvailabilityPresentation.Unavailable -> {
-                            availabilityBadgeText(availability)?.let { text ->
-                                QueueBadge(
-                                    text = text,
-                                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                )
-                            }
-                        }
+                    }) { Rhythm(entry.isActivelyPlaying) }
+                    if (entry.isBusy) Text("加载中", style = type.microTime, color = colors.accentEmber)
+                }
+            }
+            Spacer(Modifier.height(ElymsSpacing.rowTextGap))
+            val availability = entry.availability
+            val badge = availabilityBadgeText(availability)
+            val downgraded = availability is QueueAvailabilityPresentation.Quality && availability.isDowngraded
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (badge != null && !downgraded) {
+                    val ink = when (availability) {
+                        is QueueAvailabilityPresentation.Preview -> colors.accentEmber
+                        is QueueAvailabilityPresentation.Unavailable -> colors.accentDanger
+                        else -> colors.accentSage
                     }
+                    QueueBadge(badge, ink)
                 }
-
-                val downgradedQuality = entry.availability as? QueueAvailabilityPresentation.Quality
-                if (downgradedQuality != null && downgradedQuality.isDowngraded) {
-                    availabilityBadgeText(downgradedQuality)?.let { text ->
-                        Spacer(modifier = Modifier.height(4.dp))
-                        QueueBadge(
-                            text = text,
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                    }
-                }
+                Text(entry.artist, Modifier.weight(1f), style = type.metaCaption,
+                    color = colors.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-
-            if (entry.canRetry) {
-                Spacer(modifier = Modifier.width(8.dp))
-                TextButton(onClick = onRetry) {
-                    Text(text = "重试")
-                }
+            if (badge != null && downgraded) {
+                Spacer(Modifier.height(4.dp))
+                QueueBadge(badge, colors.accentSage)
             }
-
-            if (canReorder) {
-                Spacer(modifier = Modifier.width(8.dp))
-                DragHandleGlyph(
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = dragHandleModifier
-                        .size(width = 32.dp, height = 40.dp)
-                        .semantics { contentDescription = "拖动调整顺序" },
-                )
+        }
+        if (entry.canRetry) FolioAction("重试", onRetry, Modifier.padding(start = 8.dp))
+        if (canReorder) {
+            Spacer(Modifier.width(8.dp))
+            Box(dragHandleModifier.size(width = 32.dp, height = 40.dp)
+                .semantics { contentDescription = "拖动调整顺序" }, contentAlignment = Alignment.Center) {
+                FolioIcon(Glyph.Drag, color = colors.inkTertiary)
             }
         }
     }
 }
 
 @Composable
-private fun UndoRemovalBar(
-    pending: PendingRemovalUiState,
-    onUndo: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.inverseSurface,
-        tonalElevation = 4.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        shape = RoundedCornerShape(12.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "已移出「${pending.title}」",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.inverseOnSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = onUndo) {
-                Text(
-                    text = "撤销",
-                    color = MaterialTheme.colorScheme.inversePrimary,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            TextButton(onClick = onDismiss) {
-                Text(
-                    text = "确认",
-                    color = MaterialTheme.colorScheme.inverseOnSurface,
-                )
-            }
-        }
+private fun UndoRemovalBar(pending: PendingRemovalUiState, onUndo: () -> Unit, onDismiss: () -> Unit) {
+    val colors = LocalElymsColors.current
+    val type = LocalElymsTypography.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
+        .background(colors.accentInk, RoundedCornerShape(ElymsRadius.card)).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("已移出「${pending.title}」", Modifier.weight(1f), color = colors.inkInverse,
+            style = type.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        FolioAction("撤销", onUndo)
+        Text("确认", Modifier.folioClick(onClick = onDismiss).padding(8.dp), color = colors.inkInverse,
+            style = type.rowTitle)
     }
 }
 
 @Composable
-private fun QueueLoadingPane(
-    message: String,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator()
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        }
+private fun QueueBadge(text: String, ink: Color) {
+    val shape = RoundedCornerShape(ElymsRadius.micro)
+    val colors = LocalElymsColors.current
+    val background = when (ink) {
+        colors.accentEmber -> colors.accentEmberSoft
+        colors.accentSage -> colors.accentSageSoft
+        else -> colors.dangerPressed
     }
+    Text(text, Modifier.background(background, shape)
+        .border(0.75.dp, ink.copy(alpha = 0.28f), shape).padding(horizontal = 5.dp),
+        style = LocalElymsTypography.current.qualityBadge, color = ink)
 }
 
-@Composable
-private fun QueueEmptyPane(
-    message: String,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = message,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "从歌单或歌曲列表播放曲目后，当前队列会显示在这里",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
-}
+private val LocalQueueAura = staticCompositionLocalOf { FilmAura.TokyoMidnight }
 
 @Composable
-private fun QueueErrorPane(
-    message: String,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.errorContainer,
-        ) {
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(16.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun QueueBadge(
-    text: String,
-    containerColor: Color,
-    contentColor: Color,
-) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = containerColor,
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium,
-            color = contentColor,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-        )
-    }
-}
-
-@Composable
-private fun QueueCoverSlot(
-    coverKey: String?,
-    modifier: Modifier = Modifier,
-) {
-    CoverSlot(
-        coverKey = coverKey,
-        modifier = modifier,
-        cornerRadius = 8.dp,
-    ) { key ->
-        DefaultCoverPlaceholder(
-            coverKey = key,
-            cornerRadius = 8.dp,
-            iconSize = 22.dp,
-        )
-    }
-}
-
-@Composable
-private fun DragHandleGlyph(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier) {
-        val left = size.width * 0.25f
-        val right = size.width * 0.75f
-        val stroke = 2.dp.toPx()
-        val ys = listOf(size.height * 0.34f, size.height * 0.50f, size.height * 0.66f)
-        ys.forEach { y ->
-            drawLine(
-                color = color,
-                start = Offset(left, y),
-                end = Offset(right, y),
-                strokeWidth = stroke,
-                cap = StrokeCap.Round,
-            )
-        }
-    }
+private fun QueueCoverSlot(coverKey: String?, modifier: Modifier) {
+    MiniCoverSlot(coverKey, modifier, LocalQueueAura.current, ElymsRadius.thumb)
 }

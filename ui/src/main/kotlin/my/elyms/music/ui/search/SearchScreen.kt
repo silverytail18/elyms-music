@@ -1,44 +1,35 @@
 package my.elyms.music.ui.search
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import my.elyms.music.domain.AccountScope
 import my.elyms.music.domain.BrowsePort
 import my.elyms.music.domain.Category
-import my.elyms.music.ui.catalog.CatalogListPane
-import my.elyms.music.ui.catalog.CatalogRowItem
+import my.elyms.music.ui.catalog.*
+import my.elyms.music.ui.shell.*
+import my.elyms.music.ui.theme.*
 
 /**
  * 搜索页入口：接入 [BrowsePort] 四类搜索与二级曲目明细，单曲点击通过 [onTrackClick] 走同代起播链。
@@ -105,197 +96,90 @@ fun SearchContent(
 ) {
     val detail = uiState.detail
     if (detail != null) {
-        SearchCollectionDetailPane(
-            detail = detail,
-            onClose = onCloseDetail,
-            onRetry = onRetryDetail,
-            onLoadMore = onLoadMoreDetail,
-            onTrackClick = onDetailTrackClick,
-            modifier = modifier,
-        )
+        val category = collectionCategoryLabel(detail.collection.category)
+        CollectionPane("返回搜索", detail.collection.title, detail.total?.let { "$category · $it 首曲目" } ?: category,
+            detail.listState, onCloseDetail, onRetryDetail, onDetailTrackClick,
+            onLoadMoreDetail.takeIf { detail.nextOffset != null }, detail.isLoadingMore,
+            detail.loadMoreErrorMessage, modifier)
         return
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = uiState.query,
-                onValueChange = onQueryChange,
-                placeholder = { Text("搜索单曲、歌手、专辑或歌单") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSubmitSearch() }),
-                trailingIcon = if (uiState.query.isNotEmpty()) {
-                    {
-                        TextButton(onClick = onClearQuery) {
-                            Text("清空")
-                        }
-                    }
+    val inset = Modifier.fillMaxWidth().padding(horizontal = ElymsSpacing.page)
+    Column(modifier.fillMaxSize()) {
+        SearchField(uiState.query, onQueryChange, onClearQuery, onSubmitSearch, inset)
+        Spacer(Modifier.height(ElymsSpacing.controlGap))
+        Row(inset.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SearchTab.entries.forEach { tab ->
+                val active = tab.category == uiState.selectedCategory
+                FolioAction(tab.title, { onSelectCategory(tab.category) },
+                    Modifier.weight(1f).semantics { selected = active }, selected = active)
+            }
+        }
+        Spacer(Modifier.height(ElymsSpacing.controlToResults))
+        when (val state = uiState.listState) {
+            is CatalogListUiState.Empty -> {
+                if (uiState.submittedQuery.isBlank()) {
+                    PrimaryEmpty(Glyph.Search, state.message, "可搜索单曲、歌手、专辑或歌单")
                 } else {
-                    null
-                },
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Button(
-                onClick = onSubmitSearch,
-                enabled = uiState.query.isNotBlank(),
-            ) {
-                Text("搜索")
+                    PrimaryEmpty(Glyph.Search, uiState.emptyResultTitle(), "试试其他关键词或切换分类",
+                        "清空筛选", onClearQuery)
+                }
             }
-        }
-
-        val tabs = SearchTab.entries
-        val selectedIndex = tabs.indexOf(uiState.selectedTab).coerceAtLeast(0)
-        TabRow(selectedTabIndex = selectedIndex) {
-            tabs.forEach { tab ->
-                Tab(
-                    selected = uiState.selectedCategory == tab.category,
-                    onClick = { onSelectCategory(tab.category) },
-                    text = { Text(text = tab.title) },
-                )
-            }
-        }
-
-        Box(modifier = Modifier.weight(1f)) {
-            CatalogListPane(
-                state = uiState.listState,
-                isRefreshing = false,
-                onRefresh = null,
-                onRetry = onRetrySearch,
-                onItemClick = null,
-                onRowClick = onResultRowClick,
+            is CatalogListUiState.Error -> PrimaryEmpty(Glyph.Search, "搜索未完成", state.message, "重试", onRetrySearch)
+            else -> CatalogListPane(state, false, null, onRetrySearch, null, onRowClick = onResultRowClick,
                 footer = {
-                    SearchPaginationFooter(
-                        hasMore = uiState.nextPage != null,
-                        isLoadingMore = uiState.isLoadingMore,
-                        errorMessage = uiState.loadMoreErrorMessage,
-                        onLoadMore = onLoadMoreSearch,
-                    )
-                },
-            )
+                    PageFooter(onLoadMoreSearch.takeIf { uiState.nextPage != null },
+                        uiState.isLoadingMore, uiState.loadMoreErrorMessage)
+                })
         }
     }
 }
 
-@Composable
-private fun SearchCollectionDetailPane(
-    detail: SearchCollectionDetailUiState,
-    onClose: () -> Unit,
-    onRetry: () -> Unit,
-    onLoadMore: () -> Unit,
-    onTrackClick: (CatalogRowItem) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onClose) {
-                Text("返回搜索")
-            }
-            Spacer(modifier = Modifier.width(4.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = detail.collection.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val categoryLabel = collectionCategoryLabel(detail.collection.category)
-                val subtitle = detail.total?.let { "$categoryLabel · $it 首曲目" } ?: categoryLabel
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        HorizontalDivider()
-        Box(modifier = Modifier.weight(1f)) {
-            CatalogListPane(
-                state = detail.listState,
-                isRefreshing = false,
-                onRefresh = null,
-                onRetry = onRetry,
-                onItemClick = null,
-                onRowClick = onTrackClick,
-                footer = {
-                    SearchPaginationFooter(
-                        hasMore = detail.nextOffset != null,
-                        isLoadingMore = detail.isLoadingMore,
-                        errorMessage = detail.loadMoreErrorMessage,
-                        onLoadMore = onLoadMore,
-                    )
-                },
-            )
-        }
-    }
-}
+internal fun SearchUiState.emptyResultTitle(): String =
+    if (selectedCategory == Category.SONG) "未寻得相关曲目" else emptySearchMessage(selectedCategory)
 
 @Composable
-private fun SearchPaginationFooter(
-    hasMore: Boolean,
-    isLoadingMore: Boolean,
-    errorMessage: String?,
-    onLoadMore: () -> Unit,
+private fun SearchField(
+    query: String,
+    onChange: (String) -> Unit,
+    onClear: () -> Unit,
+    onSubmit: () -> Unit,
+    modifier: Modifier,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 12.dp, horizontal = 16.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        when {
-            isLoadingMore -> {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "加载中…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            !errorMessage.isNullOrBlank() && hasMore -> {
-                Text(
-                    text = errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                TextButton(onClick = onLoadMore) {
-                    Text("重试")
+    val type = LocalElymsTypography.current
+    val colors = LocalElymsColors.current
+    var focused by remember { mutableStateOf(false) }
+    val outline by animateColorAsState(if (focused) colors.accentSage else Color.Transparent,
+        tween(ElymsMotion.T1, easing = ElymsMotion.standardFluid), label = "搜索焦点")
+    Row(modifier.background(colors.surfaceRecessed, CircleShape).border(1.dp, outline, CircleShape)
+        .heightIn(min = 46.dp).padding(start = 16.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        FolioIcon(Glyph.Search, color = colors.inkSecondary)
+        Spacer(Modifier.width(10.dp))
+        BasicTextField(
+            value = query,
+            onValueChange = onChange,
+            textStyle = type.rowTitle.copy(color = colors.inkPrimary),
+            cursorBrush = SolidColor(colors.accentSage),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+            modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused }
+                .semantics { contentDescription = "搜索关键词" },
+            decorationBox = { field ->
+                Box(Modifier.heightIn(min = 44.dp), contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) Text("搜索单曲、歌手、专辑或歌单", style = type.rowTitle,
+                        color = colors.inkTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    field()
                 }
-            }
-
-            hasMore -> {
-                TextButton(onClick = onLoadMore) {
-                    Text("加载更多")
-                }
-            }
-
-            else -> {
-                Text(
-                    text = "已加载全部",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            },
+        )
+        if (query.isNotEmpty()) {
+            Box(Modifier.size(36.dp).clip(CircleShape).semantics { contentDescription = "清空" }
+                .folioClick(scale = 0.965f, onClick = onClear), contentAlignment = Alignment.Center) {
+                FolioIcon(Glyph.Close, color = colors.inkSecondary)
             }
         }
+        FolioAction("搜索", onSubmit, enabled = query.isNotBlank(), selected = true)
     }
 }

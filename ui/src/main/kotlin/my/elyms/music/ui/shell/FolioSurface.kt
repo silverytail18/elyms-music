@@ -100,9 +100,10 @@ internal fun Modifier.paperEdges(
         clipRect(-bleed, if (first) -bleed else 0f, size.width + bleed,
             if (last) size.height + bleed else size.height) {
             clipPath(outline, ClipOp.Difference) {
-                paints.forEach { paint ->
-                    drawContext.canvas.nativeCanvas.drawRoundRect(bounds.left, bounds.top,
-                        bounds.right, bounds.bottom, r, r, paint)
+                paints.forEachIndexed { index, paint ->
+                    val spread = level.shadows[index].spread.toPx()
+                    drawContext.canvas.nativeCanvas.drawRoundRect(bounds.left - spread, bounds.top - spread,
+                        bounds.right + spread, bounds.bottom + spread, r, r, paint)
                 }
             }
         }

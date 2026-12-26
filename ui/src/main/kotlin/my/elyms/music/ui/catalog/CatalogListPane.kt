@@ -2,7 +2,6 @@ package my.elyms.music.ui.catalog
 
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -18,16 +17,28 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import my.elyms.music.ui.shell.FolioIcon
-import my.elyms.music.ui.shell.Glyph
-import my.elyms.music.ui.shell.paperEdges
+import my.elyms.music.ui.shell.*
 import my.elyms.music.ui.theme.*
 
 internal fun primaryListBottom(navigationBottom: Dp) =
     ElymsInsets.primaryBottom - ElymsInsets.safeBottom + navigationBottom
+
+@Composable
+internal fun PrimaryEmpty(
+    icon: Glyph,
+    title: String,
+    description: String,
+    action: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    val bottom = primaryListBottom(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
+    FolioEmpty(icon, title, description, action = action, onAction = onAction, bottom = bottom)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -44,7 +55,6 @@ fun CatalogListPane(
 ) {
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
-    val paper = remember(colors) { ElymsElevation(colors).level1 }
     // 次级页外层已消费系统安全区。推荐、搜索（含分页）和我的统一走这里。
     val bottom = if (secondary) ElymsInsets.secondaryBottom - ElymsInsets.safeBottom
         else primaryListBottom(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
@@ -60,13 +70,7 @@ fun CatalogListPane(
                     itemsIndexed(state.items, key = { index, row ->
                         row.itemKey.ifEmpty { catalogRowKey(state.scope, index, row.id) }
                     }) { index, row ->
-                        val first = index == 0
-                        val last = index == state.items.lastIndex
-                        val top = if (first) ElymsRadius.card else 0.dp
-                        val lower = if (last) ElymsRadius.card else 0.dp
-                        Box(Modifier.paperEdges(paper, ElymsRadius.card, first, last)
-                            .clip(RoundedCornerShape(top, top, lower, lower))
-                            .background(colors.surfaceElevated).rowDivider(!last)) {
+                        PaperRow(index, state.items.lastIndex) {
                             CatalogRow(row, onRowClick?.let { click -> { click(row) } }
                                 ?: onItemClick?.let { click -> { click(row.id) } })
                         }
@@ -98,7 +102,20 @@ fun CatalogListPane(
 }
 
 @Composable
-private fun Modifier.rowDivider(visible: Boolean): Modifier {
+internal fun PaperRow(index: Int, lastIndex: Int, content: @Composable () -> Unit) {
+    val colors = LocalElymsColors.current
+    val paper = remember(colors) { ElymsElevation(colors).level1 }
+    val first = index == 0
+    val last = index == lastIndex
+    val top = if (first) ElymsRadius.card else 0.dp
+    val lower = if (last) ElymsRadius.card else 0.dp
+    Box(Modifier.paperEdges(paper, ElymsRadius.card, first, last)
+        .clip(RoundedCornerShape(top, top, lower, lower))
+        .background(colors.surfaceElevated).rowDivider(!last)) { content() }
+}
+
+@Composable
+internal fun Modifier.rowDivider(visible: Boolean): Modifier {
     if (!visible) return this
     val color = LocalElymsColors.current.hairline
     return drawBehind {
@@ -110,11 +127,16 @@ private fun Modifier.rowDivider(visible: Boolean): Modifier {
 }
 
 @Composable
-internal fun CatalogRow(item: CatalogRowItem, onClick: (() -> Unit)?, archive: Boolean = false) {
+internal fun CatalogRow(
+    item: CatalogRowItem,
+    onClick: (() -> Unit)?,
+    archive: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
+) {
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
     val aura = FilmAura.forSong(item.id.toString())
-    Row(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+    Row(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.folioClick(onClick = onClick) else Modifier)
         .padding(horizontal = ElymsSpacing.rowHorizontal, vertical = ElymsSpacing.rowVertical),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(ElymsSpacing.rowCover).clip(RoundedCornerShape(ElymsRadius.thumb))
@@ -130,6 +152,7 @@ internal fun CatalogRow(item: CatalogRowItem, onClick: (() -> Unit)?, archive: B
             Text(item.countLabel, style = type.metaCaption, color = colors.inkSecondary,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        trailing?.invoke()
         if (archive) {
             Text("查看", style = type.metaCaption, color = colors.inkSecondary)
             FolioIcon(Glyph.More, color = colors.inkSecondary)
@@ -138,21 +161,21 @@ internal fun CatalogRow(item: CatalogRowItem, onClick: (() -> Unit)?, archive: B
 }
 
 @Composable
-private fun SkeletonRows() {
+internal fun SkeletonRows(message: String = "加载中") {
     val colors = LocalElymsColors.current
     val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
     val sweep = if (scale?.scaleFactor != 0f) {
         rememberInfiniteTransition(label = "加载").animateFloat(-1f, 1f,
             infiniteRepeatable(tween(1400, easing = ElymsMotion.standardFluid)), label = "宣纸微光")
     } else null
-    Column(Modifier.fillMaxWidth().background(colors.surfaceElevated, RoundedCornerShape(ElymsRadius.card))) {
+    Column(Modifier.fillMaxWidth().semantics { contentDescription = message }.background(colors.surfaceElevated, RoundedCornerShape(ElymsRadius.card))) {
         repeat(5) { index ->
             Spacer(Modifier.fillMaxWidth().rowDivider(index < 4)
                 .padding(horizontal = ElymsSpacing.rowHorizontal, vertical = ElymsSpacing.rowVertical)
                 .height(ElymsSpacing.rowCover).drawBehind {
                     val x = (sweep?.value ?: -1f) * size.width
                     val brush = Brush.horizontalGradient(
-                        listOf(colors.surfaceRecessed, colors.canvas, colors.surfaceRecessed), x, x + size.width)
+                        listOf(colors.surfaceRecessed, colors.shimmer, colors.surfaceRecessed), x, x + size.width)
                     val start = size.height + ElymsSpacing.rowImageGap.toPx()
                     val width = (size.width - start).coerceAtLeast(0f)
                     fun block(left: Float, top: Float, w: Float, h: Float, r: Dp) {

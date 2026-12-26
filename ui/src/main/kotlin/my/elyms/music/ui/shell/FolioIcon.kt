@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.Dp
 import my.elyms.music.ui.theme.ElymsIcons
 import my.elyms.music.ui.theme.LocalElymsColors
 
-internal enum class Glyph { Compass, Search, Book, History, Refresh, Settings, Back, More, Play, Pause, Next, Queue }
+internal enum class Glyph { Compass, Search, Book, History, Refresh, Settings, Back, More, Play, Pause, Next, Queue, Close, Drag }
 
 @Composable
 internal fun FolioIcon(
@@ -99,6 +99,14 @@ internal fun FolioIcon(
                     drawPath(triangle, color.copy(alpha = ElymsIcons.TransportFillAlpha))
                     outline(triangle)
                     line(19f, 5f, 19f, 19f)
+                }
+                Glyph.Close -> {
+                    line(6f, 6f, 18f, 18f)
+                    line(18f, 6f, 6f, 18f)
+                }
+                Glyph.Drag -> {
+                    line(3f, 9f, 21f, 9f)
+                    line(3f, 15f, 21f, 15f)
                 }
                 Glyph.Queue -> {
                     line(3f, 5f, 20f, 5f)

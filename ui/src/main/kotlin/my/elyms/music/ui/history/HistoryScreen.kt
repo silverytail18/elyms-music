@@ -1,42 +1,25 @@
 package my.elyms.music.ui.history
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.launch
+import my.elyms.music.ui.catalog.CatalogRow
+import my.elyms.music.ui.catalog.CatalogRowItem
+import my.elyms.music.ui.catalog.PaperRow
+import my.elyms.music.ui.catalog.SkeletonRows
+import my.elyms.music.ui.shell.*
+import my.elyms.music.ui.theme.*
 import my.elyms.music.domain.AccountScope
 import my.elyms.music.domain.HistoryPort
 
@@ -89,6 +72,7 @@ fun HistoryScreen(
             onDismissFeedback = { controller.dismissFeedback() },
             onBack = onBack,
             showTopBar = showTopBar,
+            zoneId = zoneId,
             modifier = modifier,
         )
     }
@@ -105,53 +89,43 @@ fun HistoryContent(
     onBack: (() -> Unit)? = null,
     showTopBar: Boolean = true,
     modifier: Modifier = Modifier,
+    zoneId: ZoneId = ZoneId.systemDefault(),
 ) {
-    Column(modifier = modifier.fillMaxSize()) {
-        if (showTopBar) {
-            HistoryTopBar(
-                canRequestClear = uiState.canRequestClear,
-                isClearing = uiState.isClearing,
-                onBack = onBack,
-                onRequestClear = onRequestClear,
-            )
-        } else if (uiState.content is HistoryContentState.Content) {
-            HistoryActionStrip(
-                songCount = uiState.content.items.size,
-                canRequestClear = uiState.canRequestClear,
-                isClearing = uiState.isClearing,
-                onRequestClear = onRequestClear,
-            )
+    val colors = LocalElymsColors.current
+    val type = LocalElymsTypography.current
+    val clear: @Composable () -> Unit = {
+        val enabled = uiState.canRequestClear && !uiState.isClearing
+        Box(Modifier.heightIn(min = 36.dp).folioEnabled(enabled).folioClick(enabled, onClick = onRequestClear),
+            contentAlignment = Alignment.Center) {
+            Text(if (uiState.isClearing) "清空中…" else "清空历史", style = type.metaCaption,
+                color = colors.accentEmber)
         }
-
+    }
+    Column(modifier.fillMaxSize()) {
+        if (showTopBar) SecondaryHeader("播放历史", onBack, action = clear)
+        val content = uiState.content
+        if (content is HistoryContentState.Content) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = ElymsSpacing.page).padding(top = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("共 ${content.items.size} 首歌曲（按最近起播排序）", Modifier.weight(1f),
+                    style = type.metaCaption, color = colors.inkSecondary)
+                if (!showTopBar) clear()
+            }
+        }
         if (!uiState.feedbackMessage.isNullOrBlank()) {
-            HistoryFeedbackBanner(
-                message = uiState.feedbackMessage,
-                onDismiss = onDismissFeedback,
-            )
+            InlineNotice(uiState.feedbackMessage, onDismissFeedback, error = true)
         }
-
-        Box(modifier = Modifier.weight(1f)) {
-            when (val content = uiState.content) {
-                is HistoryContentState.Loading -> HistoryLoadingPane()
-                is HistoryContentState.Empty -> HistoryEmptyPane(
-                    title = content.title,
-                    subtitle = content.subtitle,
-                )
-                is HistoryContentState.Content -> {
-                    key(content.scope.accountKey, content.scope.generation) {
-                        LazyColumn(modifier = Modifier.fillMaxSize()) {
-                            items(
-                                items = content.items,
-                                key = { item -> item.trackId },
-                            ) { item ->
-                                HistoryTrackRow(
-                                    item = item,
-                                    onClick = { onTrackClick(item.trackId) },
-                                )
-                                HorizontalDivider()
-                            }
-                        }
-                    }
+        Box(Modifier.weight(1f)) {
+            when (content) {
+                is HistoryContentState.Loading -> Box(Modifier.padding(ElymsSpacing.page)) {
+                    SkeletonRows("正在加载播放历史…")
+                }
+                is HistoryContentState.Empty -> FolioEmpty(Glyph.History,
+                    if (content.title == HistoryContentState.DEFAULT_EMPTY_TITLE) "尚无聆听足迹" else content.title,
+                    content.subtitle)
+                is HistoryContentState.Content -> key(content.scope) {
+                    HistoryGroups(content.items, zoneId, onTrackClick)
+                    BottomFog()
                 }
             }
         }
@@ -168,7 +142,7 @@ fun HistoryContent(
                 TextButton(onClick = onConfirmClear) {
                     Text(
                         text = "确认清空",
-                        color = MaterialTheme.colorScheme.error,
+                        color = colors.accentDanger,
                     )
                 }
             },
@@ -181,216 +155,36 @@ fun HistoryContent(
     }
 }
 
+internal fun groupHistoryByDate(items: List<HistoryTrackRowItem>, zoneId: ZoneId) =
+    items.groupBy { Instant.ofEpochMilli(it.lastPlayedAtMs.coerceAtLeast(0L)).atZone(zoneId).toLocalDate() }
+
 @Composable
-private fun HistoryTopBar(
-    canRequestClear: Boolean,
-    isClearing: Boolean,
-    onBack: (() -> Unit)?,
-    onRequestClear: () -> Unit,
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                if (onBack != null) {
-                    TextButton(onClick = onBack) {
-                        Text(text = "返回")
+private fun HistoryGroups(items: List<HistoryTrackRowItem>, zoneId: ZoneId, onTrackClick: (Long) -> Unit) {
+    val days = remember(items, zoneId) { groupHistoryByDate(items, zoneId) }
+    val colors = LocalElymsColors.current
+    val type = LocalElymsTypography.current
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = ElymsSpacing.page,
+        end = ElymsSpacing.page, bottom = ElymsInsets.secondaryBottom - ElymsInsets.safeBottom)) {
+        days.forEach { (date, rows) ->
+            item("day:$date") {
+                Text("${date.year} 年 ${date.monthValue} 月 ${date.dayOfMonth} 日",
+                    Modifier.padding(top = 20.dp, bottom = ElymsSpacing.groupLabelGap),
+                    style = type.sectionTitle.copy(fontFeatureSettings = type.metaCaption.fontFeatureSettings))
+            }
+            itemsIndexed(rows, key = { _, item -> item.trackId }) { index, item ->
+                PaperRow(index, rows.lastIndex) {
+                    CatalogRow(CatalogRowItem(item.trackId, item.title, buildHistorySubtitle(item.artist, item.album)),
+                        onClick = { onTrackClick(item.trackId) }) {
+                        Column(Modifier.width(ElymsSpacing.historyTimeMin), horizontalAlignment = Alignment.End) {
+                            Text(item.lastPlayedLabel, style = type.metaCaption, color = colors.inkSecondary,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(ElymsSpacing.rowTextGap))
+                            Text(item.playCountLabel, style = type.microTime, color = colors.inkTertiary,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
-                }
-                Text(
-                    text = "播放历史",
-                    style = MaterialTheme.typography.titleLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = onRequestClear,
-                    enabled = canRequestClear && !isClearing,
-                ) {
-                    Text(text = if (isClearing) "清空中…" else "清空")
                 }
             }
-            HorizontalDivider()
-        }
-    }
-}
-
-@Composable
-private fun HistoryActionStrip(
-    songCount: Int,
-    canRequestClear: Boolean,
-    isClearing: Boolean,
-    onRequestClear: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = "共 $songCount 首歌曲（按最近起播排序）",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        TextButton(
-            onClick = onRequestClear,
-            enabled = canRequestClear && !isClearing,
-        ) {
-            Text(text = if (isClearing) "清空中…" else "清空历史")
-        }
-    }
-    HorizontalDivider()
-}
-
-@Composable
-private fun HistoryFeedbackBanner(
-    message: String,
-    onDismiss: () -> Unit,
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.errorContainer,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = onDismiss) {
-                Text(text = "知道了")
-            }
-        }
-    }
-}
-
-@Composable
-private fun HistoryLoadingPane() {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator()
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = "正在加载播放历史…",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun HistoryEmptyPane(
-    title: String,
-    subtitle: String,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
-}
-
-@Composable
-private fun HistoryTrackRow(
-    item: HistoryTrackRowItem,
-    onClick: () -> Unit,
-) {
-    val subtitle = buildHistorySubtitle(artist = item.artist, album = item.album)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // Cover placeholder keyed only by local opaque coverKey; falls back gracefully when absent.
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.size(44.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Text(
-                    text = item.title.trim().take(1).ifEmpty { "♪" },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(horizontalAlignment = Alignment.End) {
-            Text(
-                text = item.lastPlayedLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = item.playCountLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
         }
     }
 }
