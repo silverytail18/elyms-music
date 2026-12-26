@@ -41,6 +41,8 @@ import kotlinx.coroutines.launch
 import my.elyms.music.domain.AccountPort
 import my.elyms.music.domain.AccountScope
 import my.elyms.music.domain.SettingsPort
+import my.elyms.music.ui.theming.LocalOpenThemeManager
+import my.elyms.music.ui.theming.ThemeSettingsRow
 
 @Composable
 fun SettingsScreen(
@@ -262,6 +264,7 @@ private fun SettingsReadyBody(
     onRequestLogout: () -> Unit,
     onDismissAccountError: () -> Unit,
 ) {
+    val openThemes = LocalOpenThemeManager.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -285,6 +288,9 @@ private fun SettingsReadyBody(
                 onRequestLogout = onRequestLogout,
                 onDismissError = onDismissAccountError,
             )
+        }
+        if (openThemes != null) {
+            item(key = "theme_manager") { ThemeSettingsRow(openThemes) }
         }
         item(key = "about_section") {
             AboutSectionCard(
