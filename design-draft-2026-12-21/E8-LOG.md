@@ -22,3 +22,4 @@
 - 2026-12-26 17:4x CST 集成 run **51928741203**（sha 594f3cf）回读 **completed success**：verify success、candidate/sign/publish skipped（push 口径）。U1 在 CI 层全绿；结论已补发 R-U1 复核人。R-U1 进行中。
 - 2026-12-26 17:5x CST **R-U1 通过（0 阻断）**：agy 复核意见 e1cbd1b 已拣入合并（REVIEW-E8-U1-agy.md）：七维全过——令牌逐值（22 色+alpha、字阶、刻度、6 组胶片预设）、动效令牌、ElymsTheme 桥接、ThemeConfigStore 与 §6.2 逐键一致、主题管理信息架构合 §6.1、边界纪律、13 项新测且既有零回退。非阻断建议 3 条（动态广播注册显式标志、冷启首帧闪烁预案——均留 U4 评估；bodyMedium 桥接粒度——U2/U3 观察项），已记入后续简报注意事项。**U1 闭环**（实现 00e3c45 + CI run 51928741203 success + 复核通过）。R-U1 worker 已 settled 回收。
 - 2026-12-26 17:5x CST U2 拆分（协调者按依赖分批，范围不变）：U2A 悬浮双岛壳 + 悬浮迷你条 + 我的页 → U2B 推荐/搜索/历史/设置/队列页呈现换肤。各批 Codex 实现、agy 复核。
+- 2026-12-26 17:5x CST **W-U2A 派出**：task task_b39de8ccda6d / dispatch ctx_76b57f035cc9 / 终端 term_62db420a-c209-40a4-91f3-97e0be4b0bef / worktree e8-codex-u2a（基线 797d146），Codex gpt-6.3-astra high。简报 /opt/orca-trial/brief-e8-codex-u2a.md（悬浮双岛壳+悬浮迷你条+我的页+次级页转场框架）。
