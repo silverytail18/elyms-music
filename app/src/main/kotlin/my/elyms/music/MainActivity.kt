@@ -213,7 +213,7 @@ internal fun MusicHost(
             player = {
                 val controller = playerController
                 if (ports != null && controller != null) {
-                    // 留白挂在实际迷你条上，空队列不创建占位节点。
+                    // 双岛外层已留系统净空，迷你条只需让出胶囊和岛间距，空队列不占位。
                     MiniPlayerBar(
                         uiState = playerState,
                         onTogglePlayPause = { controller.togglePlayPause() },
@@ -224,9 +224,7 @@ internal fun MusicHost(
                         },
                         onNext = { controller.next() },
                         onOpenQueue = { queueOpen = true },
-                        modifier = Modifier.navigationBarsPadding().padding(
-                            bottom = ElymsInsets.gestureGap + ElymsInsets.navigation + ElymsInsets.dockGap,
-                        ),
+                        modifier = Modifier.padding(bottom = ElymsInsets.navigation + ElymsInsets.dockGap),
                     )
                 }
             },

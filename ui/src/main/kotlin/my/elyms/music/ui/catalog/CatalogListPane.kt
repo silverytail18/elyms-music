@@ -28,9 +28,6 @@ import my.elyms.music.ui.theme.astral.AstralFourPointStarIcon
 import my.elyms.music.ui.theme.astral.AstralPetalFavoriteButton
 import my.elyms.music.ui.theme.astral.LocalAstralSessionFavorites
 
-internal fun primaryListBottom(navigationBottom: Dp) =
-    ElymsInsets.primaryBottom - ElymsInsets.safeBottom + navigationBottom
-
 @Composable
 internal fun PrimaryEmpty(
     icon: Glyph,

@@ -35,7 +35,7 @@ class CatalogUiControllerTest {
         assertEquals(1, controller.state.value.selectedTab.indicatorIndex)
         controller.selectMineSection(MineSection.Liked)
         assertEquals(2, controller.state.value.selectedTab.indicatorIndex)
-        assertEquals(144.dp, primaryListBottom(0.dp))
+        assertEquals(164.dp, primaryListBottom(0.dp))
         assertEquals(164.dp, primaryListBottom(20.dp))
         assertEquals(192.dp, primaryListBottom(48.dp))
     }

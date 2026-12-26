@@ -252,6 +252,8 @@ private fun ShellLayersBody(
         label = "队列底壳微缩",
     )
 
+    val navigationBars = WindowInsets.navigationBars
+    val navigationBottom = navigationBars.asPaddingValues().calculateBottomPadding()
     val fog = remember(colors) {
         Brush.verticalGradient(*ElymsInsets.maskStops.map { (stop, alpha) ->
             stop to colors.canvas.copy(alpha = alpha)
@@ -312,7 +314,7 @@ private fun ShellLayersBody(
                     Box(
                         Modifier.align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .height(ElymsInsets.maskHeight)
+                            .height(primaryListBottom(navigationBottom))
                             .background(fog),
                     )
                 }
@@ -321,7 +323,9 @@ private fun ShellLayersBody(
                 // 仅在次级页推入时视觉下沉淡出；展开/收起播放页时不向共享封面祖先施加 translationY/scale。
                 CompositionLocalProvider(LocalBackdrop provides dockBackdrop) {
                     Box(
-                        Modifier.align(Alignment.BottomCenter),
+                        Modifier.align(Alignment.BottomCenter)
+                            .windowInsetsPadding(navigationBars.only(WindowInsetsSides.Horizontal))
+                            .padding(bottom = dockBottom(navigationBottom)),
                         contentAlignment = Alignment.BottomCenter,
                     ) {
                         Box(
@@ -333,8 +337,7 @@ private fun ShellLayersBody(
                                 .then(if (pushed || playerExpanded) Modifier.clearAndSetSemantics {} else Modifier),
                         ) {
                             FolioSurface(
-                                Modifier.navigationBarsPadding().padding(bottom = ElymsInsets.gestureGap)
-                                    .padding(horizontal = 32.dp).fillMaxWidth().height(ElymsInsets.navigation),
+                                Modifier.padding(horizontal = 32.dp).fillMaxWidth().height(ElymsInsets.navigation),
                                 radius = ElymsRadius.pill, floating = true,
                             ) {
                                 SlidingPill(
