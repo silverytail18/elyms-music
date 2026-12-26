@@ -50,8 +50,7 @@ internal enum class ExternalJumpRejectReason {
 
 /**
  * Structured decision for a `wtloginmqq://ptlogin/qlogin` request intercepted in [LoginClient].
- * System Intent launching is intentionally NOT wired in this revision (deferred to K80 real-device
- * verification); callers consume this structured decision to drive the confirmation prompt.
+ * [OAuthBrowser] consumes this structured decision to drive the confirmation prompt.
  */
 internal sealed interface ExternalJumpDecision {
     /** Valid rule from a confirmed allowlisted origin; caller should show user confirmation. */
@@ -863,8 +862,7 @@ internal class LoginClient(
                 true
             }
             is NavigationDecision.ExternalJump -> {
-                // System Intent launch is intentionally NOT wired in this revision;
-                // only structured decision is emitted for confirmation / unit testing.
+                // The browser host owns user confirmation and the final re-check.
                 onExternalJump(decision.decision)
                 true
             }
@@ -972,8 +970,7 @@ internal fun boundClient(
     }
 )
 
-// Placeholder container: applies revised T04 WebView restrictions and client; real entry URL,
-// LoginMachine binding, AuthGateway, and T05 QR fallback routing remain in §4实登前置.
+// Unbound, restricted placeholder. Production sessions use OAuthBrowser and boundClient.
 fun newLoginPlaceholder(context: Context): WebView = WebView(context).apply {
     applyRestrictions(this, WebViewRestrictionSpec())
     webViewClient = LoginClient()

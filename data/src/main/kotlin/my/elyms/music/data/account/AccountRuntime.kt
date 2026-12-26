@@ -141,11 +141,15 @@ internal class VaultHolder(
 class AccountRuntime internal constructor(
     val accounts: AccountPort,
     private val qrLoginFactory: () -> QrLoginPort,
+    private val oauthLoginFactory: () -> OAuthLogin,
     val catalog: MusicCatalog,
     val lyrics: LyricsPort,
     private val playbackSourcesFactory: (AccountScope) -> PlaybackSourcePort
 ) {
     fun newQrLogin(): QrLoginPort = qrLoginFactory()
+
+    /** 每个授权页独占一次尝试，复用扫码登录的凭据库、传输和身份探针。 */
+    fun newOAuthLogin(): OAuthLogin = oauthLoginFactory()
 
     /** 返回按 [scope] 同代绑定的不透明取源端口，不向宿主暴露 [PlaybackApi] 或原始取址响应。 */
     fun sources(scope: AccountScope): PlaybackSourcePort = playbackSourcesFactory(scope)
@@ -292,6 +296,9 @@ class AccountRuntime internal constructor(
             return AccountRuntime(
                 accounts = accountPort,
                 qrLoginFactory = qrFactory,
+                oauthLoginFactory = {
+                    OAuthLogin(vaultProvider(), sender, verifier, now, ioDispatcher, accountPort::rememberVerifiedNickname)
+                },
                 catalog = catalog,
                 lyrics = lyrics,
                 playbackSourcesFactory = sourcesFactory

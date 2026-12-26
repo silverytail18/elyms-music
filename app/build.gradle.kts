@@ -45,4 +45,5 @@ dependencies {
     implementation(project(":source"))
     implementation(project(":data"))
     implementation(project(":rust-bridge"))
+    testImplementation(libs.junit)
 }
