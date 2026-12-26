@@ -12,10 +12,12 @@ import kotlinx.coroutines.sync.withLock
 import my.elyms.music.data.account.AccountRuntime
 import my.elyms.music.data.catalog.musicCatalog
 import my.elyms.music.data.lyrics.publicLyrics
+import my.elyms.music.data.settings.ThemeConfigStore
 import my.elyms.music.domain.*
 import my.elyms.music.playback.*
 import my.elyms.music.source.PlaybackSources
 import my.elyms.music.sourceapi.PlaybackSourcePort
+import my.elyms.music.ui.theming.ThemeUiController
 
 /** 实登层在恢复会话或登录提交时一次提供整组能力。宿主不保存身份材料。 */
 internal interface AccountServices {
@@ -28,6 +30,7 @@ internal interface AccountServices {
 
 class ElymsApplication : Application(), PlaybackOwner {
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val themes by lazy { ThemeUiController(ThemeConfigStore(filesDir.resolve("theme")), main) }
     private val changes = Mutex()
     private var hosts = 0
     private var playbackHosts = 0

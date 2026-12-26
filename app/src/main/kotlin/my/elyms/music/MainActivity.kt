@@ -5,7 +5,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,6 +26,7 @@ import my.elyms.music.ui.player.motion.AnimationLevel
 import my.elyms.music.ui.player.motion.PlayerExpandableContainer
 import my.elyms.music.ui.search.SearchScreen
 import my.elyms.music.ui.settings.SettingsScreen
+import my.elyms.music.ui.theme.ElymsTheme
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as ElymsApplication
@@ -35,7 +35,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+            val theme by app.themes.state.collectAsState()
+            ElymsTheme(theme.config) {
                 Surface(Modifier.fillMaxSize()) {
                     if (started) MusicHost(
                         app = app,
@@ -43,7 +44,9 @@ class MainActivity : ComponentActivity() {
                             startActivity(Intent(this@MainActivity, LoginActivity::class.java))
                         },
                         settings = { settingsPort, accountPort, scope, versionName, versionCode, onBack ->
-                            SettingsScreen(settingsPort, accountPort, scope, versionName, versionCode, onBack)
+                            ThemeSettingsHost(app.themes) {
+                                SettingsScreen(settingsPort, accountPort, scope, versionName, versionCode, onBack)
+                            }
                         }
                     )
                 }

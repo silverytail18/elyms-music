@@ -8,8 +8,9 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.delay
 import my.elyms.music.data.account.newLoginPlaceholder
@@ -19,6 +20,7 @@ import my.elyms.music.domain.QrLoginCommand
 import my.elyms.music.domain.QrLoginPort
 import my.elyms.music.domain.QrLoginState
 import my.elyms.music.ui.login.QrLoginScreen
+import my.elyms.music.ui.theme.ElymsTheme
 
 class LoginActivity : ComponentActivity() {
     private var login: QrLoginPort? = null
@@ -51,7 +53,8 @@ class LoginActivity : ComponentActivity() {
             } else {
                 login = port
                 setContent {
-                    MaterialTheme { QrLoginScreen(port, Modifier.safeDrawingPadding()) }
+                    val theme by (application as ElymsApplication).themes.state.collectAsState()
+                    ElymsTheme(theme.config) { QrLoginScreen(port, Modifier.safeDrawingPadding()) }
                     LaunchedEffect(port) {
                         while (port.snapshot.state != QrLoginState.Committed) delay(500)
                         finish()
