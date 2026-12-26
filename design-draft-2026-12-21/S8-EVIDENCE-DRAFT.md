@@ -45,7 +45,9 @@
 
 ## 三、U6 回归与签名 APK
 
-（回归与签名产出完成后补齐：四工作流 run 号与结论、APK 路径/字节数/版本/证书指纹。）
+- 回归（分支 tip `aacae8e`，含版本续进提交）：四工作流全绿——Android（push）run **51988827718** verify success；Android（workflow_dispatch）run **51988845766** verify / candidate / **sign** success、publish skipped（未打 tag 口径）；Native Bridge（workflow_dispatch）run **51988840598** 双作业 success（host clippy + cargo test；aarch64 .so 交叉编译 + 入其 assembleDebug APK 断言），其在 680c652 上的 run 51988640316 亦 success；U5 闭环 tip 680c652 的 Android verify run 51988238257 success。
+- 签名 APK：run 51988845766 的 sign 作业产出（仓库 Secrets 专用密钥、别名 `elyms-music`；作业内 apksigner 指纹断言通过后才上传制品）。本机下载后独立复核（纯 Python 解析签名块 v2 与二进制 Manifest）：包名 `my.elyms.music`、versionName **`0.2.0`** / versionCode **`2`**、**29,954,414 B**、APK SHA-256 `3d5164bce37f2e14eef99570cd5381a297fdf37d570515bd2bb2987ef98802ce`（与作业 SHA256SUMS.txt 一致）、签名证书 SHA-256 指纹 `30:46:A8:64:A7:21:46:6B:5A:51:78:90:F3:7A:D8:F8:B2:85:08:3F:4A:E1:20:4B:55:82:C6:7D:70:56:9E:7B`（与专用密钥一致）。落位：本机 `~/workspace/elyms-music/elyms-music-e8-v0.2.0.apk`（`*.apk` 已 gitignore、不入库），待曳尔沐在对话中作为附件交付。
+- 口径注记：android.yml 流水线不装 NDK/Rust，签名 APK 未内嵌 `libelyms_bridge.so`（仓库按设计不提交 .so；.so 的交叉编译与入 APK 断言由 Native Bridge 工作流在其自身运行内完成、本 tip 已绿）。App 侧 `NativeBindings.isAvailable` 对缺库优雅报告 UNAVAILABLE、不崩溃；真机上真实加密曲目的桥加载与材料路径仍属第 4/14 项残留，待银拾统一验。
 
 ## 四、已验层级与未验项
 
