@@ -19,3 +19,4 @@
 - 2026-12-26 17:2x CST **W-U1 完成**（Codex 提交 00e3c45，基于 a9e618c）：Folio 令牌（ElymsColors/Typography/刻度/Motion）、Material 桥接、ThemeConfig 模型与端口落 :domain、ThemeConfigStore 文件式原子持久化落 :data（与账号代次分开保存、Mutex 串行写入）、主题管理四屏（管理页/溯星澜配置/柔光配置/背景占位）落 :ui theming、宿主接线；新增 13 项单测；未改既有断言与依赖锁；docs/e8-u1-theme-foundation.md 已备。协调者已 bundle 拣入并合并为 594f3cf 推送 origin；集成 run 51928741203 进行中（结论待回读补记）。
 - 2026-12-26 17:3x CST **R-U1 已派发**：task_6ee2baa1a87d/ctx_980b3e350eed（agy gemini-4-neon-medium，工作区 e8-agy-review-u1，终端 term_6199b9bb，基线 594f3cf）：按 brief-e8-agy-review-u1.md 逐项核令牌值/存储 schema/信息架构/边界纪律。韩国机主仓已 bundle 对齐 594f3cf。W-U1 worker 已 settled 回收（进程自退、worker-stop 确认）。
 - 2026-12-26 17:3x CST 审批放行记录：W-U1（Codex）文件编辑/目录创建等本单范围内弹窗，协调者直读终端逐条以「y + 单独回车」放行共 8 次，未放宽权限档；R-U1（agy）首个只读命令弹窗以单独回车放行 1 次。
+- 2026-12-26 17:4x CST 集成 run **51928741203**（sha 594f3cf）回读 **completed success**：verify success、candidate/sign/publish skipped（push 口径）。U1 在 CI 层全绿；结论已补发 R-U1 复核人。R-U1 进行中。
