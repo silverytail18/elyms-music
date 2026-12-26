@@ -10,3 +10,7 @@
 
 - 2026-12-26 17:0x CST 开工：分支 impl/e8-design 已从 origin/impl/e7-release@e411709 切出，本日志为首个提交。定稿设计文件与素材已核齐（DESIGN-SPEC-agy.md 42144B、THEME-AGY-SPEC.md 45394B、design-agy-v2.html、theme-agy-v4.html、silhouette-bg2-2-river.png、chibi 01–04 入库）。
 - 2026-12-26 17:0x CST 韩国机基线：orca-trial active；主仓 /opt/orca-trial/music-m0/repo 现 impl/e7-release@d265aab（待 bundle 对齐至 e8 分支）；磁盘 95%（剩 1.9G，不装大件）；内存可用约 5.5G。
+- 2026-12-26 17:0x CST 接续协调（第二任协调者）：银拾已亲口同意「照 E2–E7 的流水线继续」（针对韩国机主仓对齐命令被系统安全检查拦停一事），授权已取得，按一贯流水线推进。
+- 2026-12-26 17:0x CST 对齐复核：韩国机主仓 /opt/orca-trial/music-m0/repo 已在 impl/e8-design@a9e618c（与 origin 一致、工作树干净）；e8-refs 6 件齐全；/tmp/e8-base.bundle 在位。未动 main、未合 E7。
+- 2026-12-26 17:0x CST 额度门复查：agy 周窗剩余 83.7%（重置 2026-12-27T02:36:47Z）、5h 100%；Codex 最新会话帧 5h 已用 11%（剩 89%）、周窗按开工确认剩 99%。均未触红线。
+- 2026-12-26 17:0x CST 协调者终端 coordinator-e8（term_32cbbaf3）已建于韩国机主仓 worktree；Orca run 已建：run_73a3580099e8。
