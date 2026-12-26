@@ -144,7 +144,6 @@ fun MiniPlayerBar(
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
     val fade = tween<Color>(FolioAura.CrossfadeMs, easing = ElymsMotion.standardFluid)
-    val glow by animateColorAsState(mini.aura.auraLight, fade, label = "边晕")
     val progressColor by animateColorAsState(mini.aura.auraAccent, fade, label = "进度首色")
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -157,11 +156,7 @@ fun MiniPlayerBar(
         floating = true,
     ) {
         Row(
-            Modifier.fillMaxSize().drawBehind {
-                drawRect(Brush.radialGradient(
-                    listOf(glow.copy(alpha = FolioAura.MiniBarAlpha), glow.copy(alpha = 0f)),
-                    center = Offset(48.dp.toPx(), center.y), radius = 116.dp.toPx()))
-            }.clickable(interaction, indication = null, onClickLabel = "展开播放页", onClick = onExpand)
+            Modifier.fillMaxSize().edgeGlow(mini.aura).clickable(interaction, indication = null, onClickLabel = "展开播放页", onClick = onExpand)
                 .padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -248,7 +243,7 @@ private fun MiniButton(
 }
 
 @Composable
-private fun Rhythm(playing: Boolean) {
+internal fun Rhythm(playing: Boolean) {
     val color = LocalElymsColors.current.accentEmber
     val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
     val phase = if (playing && scale?.scaleFactor != 0f) {
@@ -272,8 +267,13 @@ private fun Rhythm(playing: Boolean) {
 }
 
 @Composable
-private fun MiniCoverSlot(key: String?, modifier: Modifier, aura: FilmAura) {
-    CoverSlot(key, modifier, cornerRadius = ElymsRadius.miniCover) {
+internal fun MiniCoverSlot(
+    key: String?,
+    modifier: Modifier,
+    aura: FilmAura,
+    radius: androidx.compose.ui.unit.Dp = ElymsRadius.miniCover,
+) {
+    CoverSlot(key, modifier, cornerRadius = radius) {
         Canvas(Modifier.fillMaxSize()) {
             drawRect(Brush.linearGradient(listOf(aura.auraLight, aura.auraWarm, aura.auraDeep, aura.auraDark)))
             repeat(3) { ring ->
@@ -281,5 +281,15 @@ private fun MiniCoverSlot(key: String?, modifier: Modifier, aura: FilmAura) {
                     style = Stroke(ElymsSpacing.hairline.toPx()))
             }
         }
+    }
+}
+
+@Composable
+internal fun Modifier.edgeGlow(aura: FilmAura, active: Boolean = true): Modifier {
+    val glow by animateColorAsState(aura.auraLight.copy(alpha = if (active) FolioAura.MiniBarAlpha else 0f),
+        tween(FolioAura.CrossfadeMs, easing = ElymsMotion.standardFluid), label = "边晕")
+    return drawBehind {
+        if (glow.alpha > 0f) drawRect(Brush.radialGradient(
+            listOf(glow, glow.copy(alpha = 0f)), center = Offset(48.dp.toPx(), center.y), radius = 116.dp.toPx()))
     }
 }

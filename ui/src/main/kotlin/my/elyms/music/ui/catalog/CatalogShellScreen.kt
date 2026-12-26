@@ -3,19 +3,15 @@ package my.elyms.music.ui.catalog
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -147,6 +143,7 @@ fun CatalogShellScreen(
             settingsOpen = settingsOpen,
             settingsContent = settingsContent,
             isHistoryOpen = isHistoryOpen && historyPort != null,
+            historyHasHeader = true,
             onOpenHistory = historyPort?.let { { isHistoryOpen = true } },
             onCloseHistory = { isHistoryOpen = false },
             historyContent = historyPort?.let { port ->
@@ -155,7 +152,7 @@ fun CatalogShellScreen(
                         scope = renderedScope,
                         historyPort = port,
                         replayCommand = replayCommand,
-                        showTopBar = false,
+                        onBack = { isHistoryOpen = false },
                     )
                 }
             },
@@ -184,6 +181,7 @@ fun CatalogShellContent(
     onOpenSettings: (() -> Unit)? = null,
     settingsOpen: Boolean = false,
     settingsContent: @Composable () -> Unit = {},
+    historyHasHeader: Boolean = false,
     player: @Composable () -> Unit = {},
 ) {
     key(uiState.activeScope) {
@@ -206,12 +204,14 @@ fun CatalogShellContent(
                 primary = {
                     PeerPages(uiState.selectedTab, Modifier.fillMaxSize()) { tab ->
                         Column(Modifier.fillMaxSize()) {
-                            PageHeader(tab, uiState.isRefreshing, onRefresh, onOpenSettings, headerActions)
+                            PageHeader(tab, uiState.isRefreshing, onRefresh, onOpenSettings, headerActions) {
+                                onSelectTab(AppTab.Search)
+                            }
                             when (tab) {
                                 AppTab.Recommend -> if (recommendations != null) recommendations()
-                                    else Placeholder("推荐页占位，后续版本接入")
+                                    else RecommendationEmpty()
                                 AppTab.Search -> if (search != null) search()
-                                    else Placeholder("搜索页占位，后续版本接入")
+                                    else PrimaryEmpty(Glyph.Search, "搜索", "搜索内容将在后续版本接入")
                                 AppTab.Mine -> MineCatalogPane(uiState, onSelectMineSection,
                                     onPlaylistClick, onRefresh, onRetry, onOpenHistory, onTrackClick)
                             }
@@ -222,14 +222,14 @@ fun CatalogShellContent(
                     when (page ?: outgoing) {
                         SubPage.Settings -> settingsContent()
                         SubPage.History -> Column {
-                            SecondaryHeader("播放历史", onBack = { onCloseHistory?.invoke() })
+                            if (!historyHasHeader) SecondaryHeader("播放历史", onBack = { onCloseHistory?.invoke() })
                             historyContent?.invoke()
                         }
                         SubPage.Playlist -> Column {
                             val snapshot = if (page == SubPage.Playlist) uiState else detail
                             val playlist = snapshot.selectedPlaylist
                             SecondaryHeader(playlist?.title ?: MineSection.PlaylistDetail.title,
-                                playlist?.let { "${it.count} 首曲目" }, onBackFromDetail)
+                                onBackFromDetail, playlist?.let { "${it.count} 首曲目" })
                             CatalogListPane(snapshot.playlistDetailState, snapshot.isRefreshing, onRefresh,
                                 onRetry, null, onRowClick = onTrackClick, secondary = true)
                         }
@@ -244,19 +244,13 @@ fun CatalogShellContent(
 private enum class SubPage { History, Playlist, Settings }
 
 @Composable
-private fun Placeholder(message: String) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text(message, style = LocalElymsTypography.current.bodySmall)
-    }
-}
-
-@Composable
 private fun PageHeader(
     tab: AppTab,
     refreshing: Boolean,
     onRefresh: (() -> Unit)?,
     onOpenSettings: (() -> Unit)?,
     actions: @Composable () -> Unit,
+    onSearch: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = ElymsSpacing.page)
@@ -265,6 +259,7 @@ private fun PageHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(tab.title, Modifier.weight(1f), style = LocalElymsTypography.current.displayPage)
+        if (tab == AppTab.Recommend) RoundAction("快捷搜索", Glyph.Search, onSearch)
         if (tab == AppTab.Mine) {
             actions()
             if (onRefresh != null) {
@@ -286,32 +281,10 @@ private fun PageHeader(
 private fun RoundAction(label: String, glyph: Glyph, onClick: () -> Unit, iconModifier: Modifier = Modifier) {
     FolioSurface(Modifier.size(38.dp), ElymsRadius.pill) {
         Box(Modifier.fillMaxSize().semantics { contentDescription = label }
-            .clickable(role = Role.Button, onClick = onClick),
+            .folioClick(scale = 0.96f, onClick = onClick),
             contentAlignment = Alignment.Center) {
             FolioIcon(glyph, ElymsIcons.control, modifier = iconModifier)
         }
-    }
-}
-
-@Composable
-private fun SecondaryHeader(title: String, subtitle: String? = null, onBack: () -> Unit) {
-    val type = LocalElymsTypography.current
-    val colors = LocalElymsColors.current
-    Row(Modifier.fillMaxWidth().padding(horizontal = ElymsSpacing.barInset).drawBehind {
-        val line = ElymsSpacing.hairline.toPx()
-        drawRect(colors.hairlineBar, androidx.compose.ui.geometry.Offset(0f, size.height - line),
-            androidx.compose.ui.geometry.Size(size.width, line))
-    }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.width(60.dp).height(36.dp).clickable(onClick = onBack),
-            verticalAlignment = Alignment.CenterVertically) {
-            FolioIcon(Glyph.Back)
-            Text("我的", style = type.rowTitle)
-        }
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(title, style = type.subTopTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (subtitle != null) Text(subtitle, style = type.metaCaption, color = colors.inkSecondary)
-        }
-        Spacer(Modifier.width(60.dp))
     }
 }
 

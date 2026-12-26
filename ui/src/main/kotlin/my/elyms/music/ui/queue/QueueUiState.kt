@@ -1,6 +1,7 @@
 package my.elyms.music.ui.queue
 
 import java.util.UUID
+import my.elyms.music.ui.theme.FilmAura
 import my.elyms.music.domain.Availability
 import my.elyms.music.domain.Downgrade
 import my.elyms.music.domain.PlayerError
@@ -90,6 +91,7 @@ data class QueueEntryUiState(
     val isBusy: Boolean,
     val availability: QueueAvailabilityPresentation,
     val isBeingDragged: Boolean = false,
+    val aura: FilmAura = FilmAura.forSong(entryId.toString()),
 ) {
     val isUnavailable: Boolean
         get() = availability is QueueAvailabilityPresentation.Unavailable
@@ -380,6 +382,7 @@ internal fun mapQueueEntryUiState(
         isBusy = isBusy,
         availability = availabilityPresentation,
         isBeingDragged = isBeingDragged,
+        aura = FilmAura.forSong(info?.trackId?.toString() ?: entry.entryId.toString()),
     )
 }
 

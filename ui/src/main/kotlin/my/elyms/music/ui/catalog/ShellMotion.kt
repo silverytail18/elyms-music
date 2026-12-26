@@ -52,6 +52,12 @@ private fun InputShield() {
     })
 }
 
+internal fun ElymsColors.pillInk(selected: Boolean, tabs: Boolean) = when {
+    selected -> inkPrimary
+    tabs -> inkTertiary
+    else -> inkSecondary
+}
+
 @Composable
 internal fun SlidingPill(
     labels: List<String>,
@@ -59,25 +65,28 @@ internal fun SlidingPill(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     tabs: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
     val position by animateFloatAsState(selected.toFloat(),
         tween(ElymsMotion.T2, easing = ElymsMotion.standardFluid), label = "选中位置")
-    Box(modifier.padding(if (tabs) ElymsSpacing.baseline else 3.dp)) {
+    Box(modifier.folioEnabled(enabled).padding(if (tabs) ElymsSpacing.baseline else 3.dp)) {
         val thumb = Modifier.fillMaxHeight().fillMaxWidth(1f / labels.size)
             .graphicsLayer { translationX = size.width * position }
-        if (tabs) Box(thumb.background(colors.surfaceRecessed, CircleShape))
-        else FolioSurface(thumb, radius = ElymsRadius.pill) {}
+        if (selected in labels.indices) {
+            if (tabs) Box(thumb.background(colors.surfaceRecessed, CircleShape))
+            else FolioSurface(thumb, radius = ElymsRadius.pill) {}
+        }
         Row(Modifier.fillMaxSize().selectableGroup()) {
             labels.forEachIndexed { index, title ->
                 val ink by animateColorAsState(
-                    if (index == selected) colors.inkPrimary else colors.inkSecondary,
+                    colors.pillInk(index == selected, tabs),
                     tween(ElymsMotion.T2, easing = ElymsMotion.standardFluid), label = "分段文字",
                 )
                 Row(
                     Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
-                        .selectable(index == selected, role = Role.Tab, onClick = { onSelect(index) }),
+                        .selectable(index == selected, enabled = enabled, role = Role.Tab, onClick = { onSelect(index) }),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
