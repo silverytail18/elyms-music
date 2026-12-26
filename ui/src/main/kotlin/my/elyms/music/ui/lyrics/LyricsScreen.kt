@@ -1,7 +1,19 @@
 package my.elyms.music.ui.lyrics
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,24 +24,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -46,13 +53,26 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -67,28 +87,46 @@ import kotlinx.coroutines.delay
 import my.elyms.music.domain.AccountScope
 import my.elyms.music.domain.LyricsPort
 import my.elyms.music.domain.PlayerPort
+import my.elyms.music.ui.catalog.SlidingPill
 import my.elyms.music.ui.player.CoverSlot
-import my.elyms.music.ui.player.DefaultCoverPlaceholder
+import my.elyms.music.ui.player.FilmAuraStageBackground
+import my.elyms.music.ui.player.FilmCoverArtwork
+import my.elyms.music.ui.player.InkPlayOrb
+import my.elyms.music.ui.player.PlayerStageTopChrome
+import my.elyms.music.ui.player.isReducedMotionEnabled
 import my.elyms.music.ui.player.motion.AnimationLevel
 import my.elyms.music.ui.player.motion.DegradationPolicy
 import my.elyms.music.ui.player.motion.FrameBudgetSource
 import my.elyms.music.ui.player.motion.HighRefreshRequester
-import my.elyms.music.ui.player.motion.PlayerBackgroundLayer
 import my.elyms.music.ui.player.motion.PlayerHighRefreshEffect
 import my.elyms.music.ui.player.motion.rememberEffectiveAnimationLevel
+import my.elyms.music.ui.player.resolveStageDuration
+import my.elyms.music.ui.player.stageSharedCover
+import my.elyms.music.ui.shell.FolioAction
+import my.elyms.music.ui.shell.FolioEmpty
+import my.elyms.music.ui.shell.FolioSurface
+import my.elyms.music.ui.shell.Glyph
+import my.elyms.music.ui.shell.folioClick
+import my.elyms.music.ui.shell.paperEdges
+import my.elyms.music.ui.theme.ElevationLevel
+import my.elyms.music.ui.theme.ElymsInsets
+import my.elyms.music.ui.theme.ElymsMotion
+import my.elyms.music.ui.theme.ElymsRadius
+import my.elyms.music.ui.theme.ElymsSpacing
+import my.elyms.music.ui.theme.FilmAura
+import my.elyms.music.ui.theme.FolioAura
+import my.elyms.music.ui.theme.LocalElymsColors
+import my.elyms.music.ui.theme.LocalElymsTypography
+import my.elyms.music.ui.theme.ShadowLayer
 
 /**
- * Full-screen word-by-word lyrics page wired to [PlayerPort] and [LyricsPort].
- *
- * Design & contract invariants:
- * - Zero decoration slots (SYNTHESIS §5: lyrics page forbids all stickers/corner decorations).
- * - Requests high refresh rate via existing P11 [PlayerHighRefreshEffect] while visible and
- *   restores system default on exit (hosts that already manage high refresh on an enclosing
- *   container such as `PlayerScreen` pass `enableHighRefresh = false` to avoid clobbering the
- *   container's active request on back navigation).
- * - Uses [withFrameNanos] strictly while playing for bounded <=200 ms forward extrapolation,
- *   reading the frame position ONLY inside the single active line's local `drawWithContent` +
- *   `clipPath` pass so non-active rows and the list container never recompose or redraw at 120 Hz.
+ * 逐字歌词同台视景（§3.6 / §6.1 / §6.5）：
+ * - 直接消费 `LocalElymsColors` + 当前曲目 `FilmAura` 三层光晕，彻底移除旧蓝紫独立色板；
+ * - 零装饰槽（SYNTHESIS §5）；
+ * - 在播放态仅由单一活动行在 Draw 阶段读取 `withFrameNanos` 推进 <=200ms 外推与 8% 柔边扫光，
+ *   非活动行固定 22sp 基字号并通过 GPU `scale(0.82)` 与三档景深透明呈现，杜绝字号重排抖动；
+ * - 既可作为播放页同台姊妹视景（`sharedStage = true`，共享舞台纸基、三层光晕与顶栏），
+ *   也可独立挂载预览/测试（`sharedStage = false`）。
  */
 @Composable
 fun LyricsScreen(
@@ -106,6 +144,10 @@ fun LyricsScreen(
     coverSlot: @Composable (coverKey: String?, modifier: Modifier) -> Unit = { coverKey, slotModifier ->
         LyricsCoverSlot(coverKey = coverKey, modifier = slotModifier)
     },
+    sharedStage: Boolean = false,
+    onOpenQueue: (() -> Unit)? = null,
+    nestedScrollConnection: NestedScrollConnection? = null,
+    stagedProgress: Float = 1f,
 ) {
     PlayerHighRefreshEffect(
         enabled = enableHighRefresh,
@@ -118,9 +160,6 @@ fun LyricsScreen(
         policy = degradationPolicy,
     )
 
-    // Isolate controller, state collection, and effects strictly by (accountScope, playerPort,
-    // lyricsPort) and shield the first frame synchronously so switching account generation or
-    // logging out (null scope) can never render stale lyrics from a previous account.
     key(accountScope, playerPort, lyricsPort) {
         val coroutineScope = rememberCoroutineScope()
         val controller = remember(playerPort, lyricsPort, accountScope, coroutineScope) {
@@ -141,9 +180,6 @@ fun LyricsScreen(
         val rawState by controller.state.collectAsState()
         val uiState = resolveScopedLyricsUiState(expectedScope = accountScope, state = rawState)
 
-        // Drive <=200 ms frame-level extrapolation strictly while playing; freezes immediately on
-        // pause, buffering, error, or pending seek re-anchor, and stops once the anchor's cap is
-        // reached until a fresh PlayerPort snapshot arrives.
         val effectiveTrackPositionMs = remember { mutableLongStateOf(uiState.anchor.anchorTrackPositionMs) }
         LaunchedEffect(controller, uiState.anchor) {
             val currentAnchor = uiState.anchor
@@ -184,7 +220,6 @@ fun LyricsScreen(
             }
         }
 
-        // Drive the 3-second post-manual-scroll cooldown resume strictly against controller's clock.
         val holdUntilMs = uiState.scrollFollow.autoFollowSuspendedUntilMs
         LaunchedEffect(controller, holdUntilMs) {
             if (holdUntilMs != null) {
@@ -210,13 +245,17 @@ fun LyricsScreen(
             animationLevel = effectiveAnimationLevel,
             coverSlot = coverSlot,
             modifier = modifier,
+            sharedStage = sharedStage,
+            onOpenQueue = onOpenQueue,
+            onSeekFraction = { fraction -> controller.seekToFraction(fraction) },
+            nestedScrollConnection = nestedScrollConnection,
+            stagedProgress = stagedProgress,
         )
     }
 }
 
 /**
- * Stateless lyrics screen layout suitable for previews and shared-controller hosts.
- * Strictly decoration-free per SYNTHESIS §5.
+ * 无状态逐字歌词布局，供同台播放舞台与独立预览/测试共用。严格零装饰槽。
  */
 @Composable
 fun LyricsContent(
@@ -235,269 +274,290 @@ fun LyricsContent(
     coverSlot: @Composable (coverKey: String?, modifier: Modifier) -> Unit = { coverKey, slotModifier ->
         LyricsCoverSlot(coverKey = coverKey, modifier = slotModifier)
     },
+    sharedStage: Boolean = false,
+    onOpenQueue: (() -> Unit)? = null,
+    onSeekFraction: ((Float) -> Unit)? = null,
+    nestedScrollConnection: NestedScrollConnection? = null,
+    stagedProgress: Float = 1f,
 ) {
-    val tokens = resolveLyricsColorTokens()
-    val availableBody = uiState.body as? LyricsBodyState.Available
+    val colors = LocalElymsColors.current
+    val reduced = isReducedMotionEnabled()
+    val header = uiState.trackHeader
+    val aura = remember(header?.trackId, header?.entryId) {
+        FilmAura.forSong(header?.trackId?.toString() ?: header?.entryId?.toString() ?: "0")
+    }
+    val stagedOffsetPx = with(LocalDensity.current) { 14.dp.toPx() }
+    val stagedModifier = if (stagedProgress < 1f && !reduced) {
+        Modifier.graphicsLayer {
+            translationY = stagedOffsetPx * (1f - stagedProgress)
+            alpha = stagedProgress
+        }
+    } else {
+        Modifier
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
-        PlayerBackgroundLayer(
-            level = animationLevel,
-            coverKey = uiState.trackHeader?.coverKey,
-            isPlaying = uiState.isPlaying,
-            coverSlot = coverSlot,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (!sharedStage) {
+            FilmAuraStageBackground(
+                aura = aura,
+                level = animationLevel,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
-        // Contrast-guard scrim preserving >= 4.5:1 legibility across all cover palettes and tiers.
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(tokens.lyricScrim),
-        )
+                .then(if (!sharedStage) Modifier.statusBarsPadding() else Modifier),
+        ) {
+            if (!sharedStage) {
+                PlayerStageTopChrome(
+                    onCollapse = onBack,
+                    onOpenQueue = onOpenQueue,
+                )
+            }
 
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = Color.Transparent,
-            topBar = {
-                LyricsTopBar(
-                    header = uiState.trackHeader,
-                    selectedMode = uiState.selectedMode,
-                    availability = availableBody?.availability,
-                    tokens = tokens,
-                    onSelectMode = onSelectTrackMode,
-                    onBack = onBack,
-                    coverSlot = coverSlot,
-                )
-            },
-            bottomBar = {
-                LyricsBottomTransportBar(
-                    transport = uiState.transport,
-                    tokens = tokens,
-                    onTogglePlayPause = onTogglePlayPause,
-                )
-            },
-        ) { innerPadding ->
-            Box(
+            // 顶区（严格零 translationY/scale，确保 42dp 缩略封面 FLIP 落点精准无跳变）。
+            LyricsHeaderStrip(
+                header = header,
+                aura = aura,
+                onBackToCover = onBack,
+                coverSlot = coverSlot,
+            )
+
+            // 非共享内容分拍交接区（模式滑块 / 歌词羽化视窗 / 底部三栏控条）。
+            Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .then(stagedModifier),
             ) {
-                when (val body = uiState.body) {
-                    is LyricsBodyState.Empty -> {
-                        LyricsStatusCardPane(
-                            title = lyricsMessageText(body.messageKey),
-                            subtitle = "选择并播放歌曲后，这里将同步展示逐字歌词",
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            titleColor = tokens.onSurface,
-                            subtitleColor = tokens.onSurfaceMuted,
-                        )
-                    }
+                LyricsModeSegmentedBar(
+                    selectedMode = uiState.selectedMode,
+                    onSelectMode = onSelectTrackMode,
+                    modifier = Modifier
+                        .padding(horizontal = ElymsSpacing.lyricsPage)
+                        .padding(bottom = 8.dp),
+                )
 
-                    is LyricsBodyState.Loading -> {
-                        LyricsLoadingPane(
-                            message = lyricsMessageText(body.messageKey),
-                            tokens = tokens,
-                        )
-                    }
-
-                    is LyricsBodyState.NoLyrics -> {
-                        LyricsStatusCardPane(
-                            title = lyricsMessageText(body.messageKey),
-                            subtitle = "当前曲目未收录可用歌词",
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            titleColor = tokens.onSurface,
-                            subtitleColor = tokens.onSurfaceMuted,
-                        )
-                    }
-
-                    is LyricsBodyState.Instrumental -> {
-                        LyricsInstrumentalPane(
-                            title = lyricsMessageText(body.messageKey),
-                            tokens = tokens,
-                        )
-                    }
-
-                    is LyricsBodyState.Failed -> {
-                        LyricsErrorPane(
-                            message = lyricsMessageText(body.messageKey),
-                            canRetry = body.canRetry,
-                            onRetry = onRetryLyrics,
-                        )
-                    }
-
-                    is LyricsBodyState.Available -> {
-                        val missingKey = body.missingTrackMessageKey
-                        if (missingKey != null) {
-                            LyricsMissingTrackPane(
-                                message = lyricsMessageText(missingKey),
-                                availableModes = body.availability.availableModes(),
-                                tokens = tokens,
-                                onSelectMode = onSelectTrackMode,
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when (val body = uiState.body) {
+                        is LyricsBodyState.Empty -> {
+                            FolioEmpty(
+                                icon = Glyph.Lyrics,
+                                title = lyricsMessageText(body.messageKey),
+                                description = "选择并播放歌曲后，这里将同步展示逐字歌词",
                             )
-                        } else {
-                            LyricsLinesPane(
-                                body = body,
-                                trackPositionProvider = trackPositionProvider,
-                                scrollFollow = uiState.scrollFollow,
-                                seekEnabled = uiState.transport.seekEnabled,
-                                lastSeekFeedbackLineIndex = uiState.lastSeekFeedbackLineIndex,
-                                tokens = tokens,
-                                onLineClick = onLineClick,
-                                onUserScrollStarted = onUserScrollStarted,
-                                onUserScrollEnded = onUserScrollEnded,
-                                onRecenter = onRecenter,
+                        }
+
+                        is LyricsBodyState.Loading -> {
+                            LyricsLoadingPane(message = lyricsMessageText(body.messageKey))
+                        }
+
+                        is LyricsBodyState.NoLyrics -> {
+                            FolioEmpty(
+                                icon = Glyph.Lyrics,
+                                title = lyricsMessageText(body.messageKey),
+                                description = "当前曲目未收录可用歌词",
                             )
+                        }
+
+                        is LyricsBodyState.Instrumental -> {
+                            FolioEmpty(
+                                icon = Glyph.Lyrics,
+                                title = lyricsMessageText(body.messageKey),
+                                description = "当前曲目为纯音乐，无伴唱歌词",
+                            )
+                        }
+
+                        is LyricsBodyState.Failed -> {
+                            FolioEmpty(
+                                icon = Glyph.Lyrics,
+                                title = "歌词加载失败",
+                                description = lyricsMessageText(body.messageKey),
+                                action = if (body.canRetry) "重试加载歌词" else null,
+                                onAction = if (body.canRetry) onRetryLyrics else null,
+                            )
+                        }
+
+                        is LyricsBodyState.Available -> {
+                            val missingKey = body.missingTrackMessageKey
+                            if (missingKey != null) {
+                                LyricsMissingTrackPane(
+                                    message = lyricsMessageText(missingKey),
+                                    availableModes = body.availability.availableModes(),
+                                    onSelectMode = onSelectTrackMode,
+                                )
+                            } else {
+                                LyricsLinesPane(
+                                    body = body,
+                                    isPlaying = uiState.isPlaying,
+                                    trackPositionProvider = trackPositionProvider,
+                                    scrollFollow = uiState.scrollFollow,
+                                    seekEnabled = uiState.transport.seekEnabled,
+                                    lastSeekFeedbackLineIndex = uiState.lastSeekFeedbackLineIndex,
+                                    onLineClick = onLineClick,
+                                    onUserScrollStarted = onUserScrollStarted,
+                                    onUserScrollEnded = onUserScrollEnded,
+                                    onRecenter = onRecenter,
+                                    nestedScrollConnection = nestedScrollConnection,
+                                )
+                            }
                         }
                     }
                 }
+
+                LyricsBottomTransportBar(
+                    transport = uiState.transport,
+                    aura = aura,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSeekFraction = onSeekFraction,
+                    reducedMotion = reduced,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun LyricsTopBar(
+private fun LyricsHeaderStrip(
     header: LyricsTrackHeaderUiState?,
-    selectedMode: LyricsTrackMode,
-    availability: LyricsTrackAvailability?,
-    tokens: LyricsColorTokens,
-    onSelectMode: (LyricsTrackMode) -> Unit,
-    onBack: (() -> Unit)?,
+    aura: FilmAura,
+    onBackToCover: (() -> Unit)?,
     coverSlot: @Composable (coverKey: String?, modifier: Modifier) -> Unit,
 ) {
-    Surface(
-        color = tokens.lyricBackground.copy(alpha = 0.86f),
-        tonalElevation = 1.dp,
+    val colors = LocalElymsColors.current
+    val type = LocalElymsTypography.current
+    val thumbShadow = remember(aura) {
+        ElevationLevel(
+            surface = Color.Transparent,
+            shadows = listOf(ShadowLayer(y = 6.dp, blur = 14.dp, alpha = 0.24f, spread = (-2).dp, color = aura.auraDeep)),
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = ElymsSpacing.lyricsPage)
+            .padding(top = 6.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (onBack != null) {
-                    TextButton(onClick = onBack) {
-                        Text(text = "返回")
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                }
-                if (header != null) {
-                    coverSlot(header.coverKey, Modifier.size(40.dp))
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = header.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = tokens.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+        if (header != null) {
+            val coverModifier = Modifier
+                .size(ElymsSpacing.miniCover)
+                .stageSharedCover(header.trackId, header.entryId, header.coverKey)
+                .paperEdges(thumbShadow, ElymsRadius.thumb)
+                .clip(RoundedCornerShape(ElymsRadius.thumb))
+                .then(
+                    if (onBackToCover != null) {
+                        Modifier.clickable(
+                            role = Role.Button,
+                            onClickLabel = "返回封面",
+                            onClick = onBackToCover,
                         )
-                        Text(
-                            text = header.artist,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.onSurfaceMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                } else {
-                    Text(
-                        text = "歌词",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = tokens.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                    } else {
+                        Modifier
+                    },
+                )
+            CompositionLocalProviderForLyricsAura(aura) {
+                coverSlot(header.coverKey, coverModifier)
             }
-
-            LyricsTrackModeBar(
-                selectedMode = selectedMode,
-                availability = availability,
-                tokens = tokens,
-                onSelectMode = onSelectMode,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = header.title,
+                    style = type.sectionTitle.copy(fontSize = 16.sp, lineHeight = 22.sp),
+                    color = colors.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    text = header.subtitle,
+                    style = type.metaCaption,
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
+            Text(
+                text = "逐字歌词",
+                style = type.sectionTitle,
+                color = colors.inkPrimary,
+                modifier = Modifier.weight(1f),
             )
+        }
 
-            HorizontalDivider()
+        if (onBackToCover != null) {
+            Spacer(Modifier.width(10.dp))
+            val pillSurface = colors.surfaceElevated.copy(alpha = 0.74f)
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(pillSurface, CircleShape)
+                    .border(ElymsSpacing.hairline, colors.hairlineRim, CircleShape)
+                    .drawBehind {
+                        val edge = ElymsSpacing.hairline.toPx()
+                        drawLine(
+                            Color.White.copy(alpha = 0.90f),
+                            Offset(size.height / 2f, edge / 2f),
+                            Offset(size.width - size.height / 2f, edge / 2f),
+                            edge,
+                        )
+                    }
+                    .folioClick(scale = 0.96f, onClick = onBackToCover)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "封面",
+                    style = type.metaCaption.copy(fontWeight = FontWeight.Medium),
+                    color = colors.inkPrimary,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun LyricsTrackModeBar(
+private fun LyricsModeSegmentedBar(
     selectedMode: LyricsTrackMode,
-    availability: LyricsTrackAvailability?,
-    tokens: LyricsColorTokens,
     onSelectMode: (LyricsTrackMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        LyricsTrackMode.entries.forEach { mode ->
-            val isSelected = mode == selectedMode
-            val isAvailable = availability?.hasTrack(mode)
-            val labelText = when {
-                isAvailable == false -> "${mode.label}·缺"
-                else -> mode.label
-            }
-            val containerColor = when {
-                isSelected -> tokens.accentLyric
-                else -> MaterialTheme.colorScheme.surfaceVariant
-            }
-            val contentColor = when {
-                isSelected -> tokens.onAccentLyric
-                else -> tokens.onSurfaceMuted
-            }
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = containerColor,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable { onSelectMode(mode) }
-                    .semantics {
-                        contentDescription = if (isAvailable == false) {
-                            "${mode.label}，当前曲目缺失"
-                        } else {
-                            mode.label
-                        }
-                    },
-            ) {
-                Text(
-                    text = labelText,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = contentColor,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
-        }
-    }
+    val trackBg = Color(0x0F191612) // rgba(25,22,18,0.06) per §4.1
+    SlidingPill(
+        labels = LyricsTrackMode.entries.map { it.label },
+        selected = lyricsModeIndex(selectedMode),
+        onSelect = { onSelectMode(lyricsModeFromIndex(it)) },
+        modifier = modifier
+            .width(174.dp)
+            .height(34.dp)
+            .background(trackBg, CircleShape),
+        tabs = false,
+    )
 }
 
 @Composable
 private fun LyricsLinesPane(
     body: LyricsBodyState.Available,
+    isPlaying: Boolean,
     trackPositionProvider: () -> Long,
     scrollFollow: LyricsScrollFollowUiState,
     seekEnabled: Boolean,
     lastSeekFeedbackLineIndex: Int?,
-    tokens: LyricsColorTokens,
     onLineClick: (Int) -> Unit,
     onUserScrollStarted: () -> Unit,
     onUserScrollEnded: () -> Unit,
     onRecenter: () -> Unit,
+    nestedScrollConnection: NestedScrollConnection?,
 ) {
     val listState = rememberLazyListState()
     val density = LocalDensity.current
     var viewportHeightPx by remember { mutableIntStateOf(0) }
-    val estimatedLineHeightPx = with(density) { 56.dp.roundToPx() }
+    val estimatedLineHeightPx = with(density) { 58.dp.roundToPx() }
 
     val viewportPadding = remember(viewportHeightPx, estimatedLineHeightPx) {
         computeLyricsViewportPaddingPx(
@@ -507,8 +567,6 @@ private fun LyricsLinesPane(
         )
     }
 
-    // Observe real user drag gestures exclusively so programmatic animateScrollToItem never
-    // triggers a false user-scroll pause, and user drags immediately interrupt active animations.
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { interaction ->
             when (interaction) {
@@ -520,9 +578,6 @@ private fun LyricsLinesPane(
         }
     }
 
-    // Consume each monotonic scrollRequest.token at most once once viewport size is measured,
-    // verifying target track/entry/mode, active line, and manual-scroll pause state so stale
-    // requests can never replay during intro silence, track-mode switches, or scroll cooldown.
     val scrollRequest = scrollFollow.scrollRequest
     val isViewportMeasured = viewportHeightPx > 0
     var lastConsumedScrollToken by remember { mutableLongStateOf(0L) }
@@ -568,6 +623,14 @@ private fun LyricsLinesPane(
 
     val topPaddingDp = with(density) { viewportPadding.topPx.toDp() }
     val bottomPaddingDp = with(density) { viewportPadding.bottomPx.toDp() }
+    val featherBrush = remember {
+        Brush.verticalGradient(
+            0f to Color.Transparent,
+            0.13f to Color.Black,
+            0.84f to Color.Black,
+            1f to Color.Transparent,
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -580,14 +643,24 @@ private fun LyricsLinesPane(
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (nestedScrollConnection != null) Modifier.nestedScroll(nestedScrollConnection)
+                    else Modifier,
+                )
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    drawRect(brush = featherBrush, blendMode = BlendMode.DstIn)
+                },
             contentPadding = PaddingValues(
-                start = 24.dp,
-                end = 24.dp,
+                start = ElymsSpacing.lyricsPage,
+                end = ElymsSpacing.lyricsPage,
                 top = topPaddingDp,
                 bottom = bottomPaddingDp,
             ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(
                 items = body.lines,
@@ -598,9 +671,10 @@ private fun LyricsLinesPane(
                 LyricsLineRow(
                     line = line,
                     isActive = isActive,
+                    activeLineIndex = body.activeLineIndex,
+                    isPlaying = isPlaying,
                     isSeekFeedbackTarget = isSeekFeedbackTarget,
                     seekEnabled = seekEnabled,
-                    tokens = tokens,
                     trackPositionProvider = trackPositionProvider,
                     onClick = { onLineClick(line.index) },
                 )
@@ -608,14 +682,14 @@ private fun LyricsLinesPane(
         }
 
         if (scrollFollow.isAutoFollowPaused && body.activeLineIndex >= 0) {
-            FilledTonalButton(
+            FolioAction(
+                label = "回到当前",
                 onClick = onRecenter,
+                selected = true,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(16.dp),
-            ) {
-                Text(text = "回到当前")
-            }
+                    .padding(horizontal = ElymsSpacing.lyricsPage, vertical = 12.dp),
+            )
         }
     }
 }
@@ -624,60 +698,112 @@ private fun LyricsLinesPane(
 private fun LyricsLineRow(
     line: LyricsDisplayLine,
     isActive: Boolean,
+    activeLineIndex: Int,
+    isPlaying: Boolean,
     isSeekFeedbackTarget: Boolean,
     seekEnabled: Boolean,
-    tokens: LyricsColorTokens,
     trackPositionProvider: () -> Long,
     onClick: () -> Unit,
 ) {
-    val rowBackground = if (isSeekFeedbackTarget) {
-        tokens.accentLyric.copy(alpha = 0.12f)
+    val colors = LocalElymsColors.current
+    val type = LocalElymsTypography.current
+    val reduced = isReducedMotionEnabled()
+
+    val targetScale = lyricLineScale(isActive, type.lyricInactiveScale)
+    val animatedScale by animateFloatAsState(
+        targetValue = targetScale,
+        animationSpec = tween(
+            durationMillis = resolveStageDuration(420, reduced),
+            easing = if (reduced) LinearEasing else ElymsMotion.emphasizedDecel,
+        ),
+        label = "歌词行GPU缩放",
+    )
+    val targetAlpha = lyricLineDepthAlpha(
+        lineIndex = line.index,
+        activeLineIndex = activeLineIndex,
+        nearAlpha = type.lyricNearAlpha,
+        farAlpha = type.lyricFarAlpha,
+    )
+    val animatedAlpha by animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = tween(
+            durationMillis = resolveStageDuration(420, reduced),
+            easing = if (reduced) LinearEasing else ElymsMotion.standardFluid,
+        ),
+        label = "歌词景深透明",
+    )
+    val activeShiftPx = with(LocalDensity.current) { 2.dp.toPx() }
+    val rowBackground = if (isSeekFeedbackTarget) colors.accentEmberSoft else Color.Transparent
+
+    // 播放态 2800ms 暖晕呼吸，暂停或减弱动画立即退出 InfiniteTransition（§6.7）。
+    val breathAlpha = if (isActive && isPlaying && !reduced) {
+        val transition = rememberInfiniteTransition(label = "歌词暖晕呼吸")
+        val value by transition.animateFloat(
+            initialValue = 0.08f,
+            targetValue = 0.20f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2800, easing = ElymsMotion.standardFluid),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "暖晕强度",
+        )
+        value
     } else {
-        Color.Transparent
+        0f
     }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(ElymsRadius.thumb))
             .background(rowBackground)
             .clickable(enabled = seekEnabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(vertical = 8.dp)
+            .graphicsLayer {
+                scaleX = animatedScale
+                scaleY = animatedScale
+                transformOrigin = TransformOrigin(0f, 0.5f)
+                alpha = animatedAlpha
+                if (isActive && !reduced) {
+                    translationX = activeShiftPx
+                }
+            },
     ) {
+        val activeStyle = type.lyricActive.copy(
+            shadow = if (breathAlpha > 0f) {
+                Shadow(
+                    color = colors.accentEmber.copy(alpha = breathAlpha),
+                    offset = Offset.Zero,
+                    blurRadius = 14f,
+                )
+            } else {
+                null
+            },
+        )
         if (isActive) {
-            val activeStyle = MaterialTheme.typography.headlineSmall.copy(
-                fontSize = 24.sp,
-                lineHeight = 34.sp,
-                fontWeight = FontWeight.Bold,
-            )
             if (line.isWordTimed) {
                 ActiveWordSweepLine(
                     line = line,
                     style = activeStyle,
-                    baseColor = tokens.onSurfaceMuted,
-                    highlightColor = tokens.accentLyric,
+                    unsungColor = colors.inkPrimary.copy(alpha = 0.28f),
+                    highlightColor = colors.accentEmber,
                     trackPositionProvider = trackPositionProvider,
                 )
             } else {
-                // Line-level highlight for LRC, QRC fallback, translation, or romanization tracks.
                 Text(
                     text = line.text,
                     style = activeStyle,
-                    color = tokens.accentLyric,
+                    color = colors.accentEmber,
                     textAlign = TextAlign.Start,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         } else {
-            // Non-active lines strictly use solid opaque onSurfaceMuted (contrast >= 4.5:1, alpha == 1f).
+            // 非活动行固定 22sp 基字号（交由 GPU scale(0.82) 呈现），使用实心不透明 inkSecondary（>= 4.5:1）。
             Text(
                 text = line.text,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = 18.sp,
-                    lineHeight = 28.sp,
-                    fontWeight = FontWeight.Normal,
-                ),
-                color = tokens.onSurfaceMuted,
+                style = type.lyricInactive,
+                color = colors.inkSecondary,
                 textAlign = TextAlign.Start,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -686,31 +812,31 @@ private fun LyricsLineRow(
 }
 
 /**
- * Local active-line word-by-word sweep renderer (SYNTHESIS §5: local clipPath only on active row).
- *
- * Reads [trackPositionProvider] strictly inside the Draw phase (`drawWithContent`), updating a
- * remembered reusable [Path] without triggering composition or layout passes on 120 Hz frames.
+ * 活动行逐字 8% 三段柔边光学扫光（§6.5）：
+ * `AccentEmber`（0..sweep）→ `54%` 暖过渡（+3.5%）→ `28% InkPrimary`（+8%..100%）。
+ * 严格在 Draw 阶段读取 `trackPositionProvider()`，120 Hz 期间零重组、零重排。
  */
 @Composable
 private fun ActiveWordSweepLine(
     line: LyricsDisplayLine,
     style: TextStyle,
-    baseColor: Color,
+    unsungColor: Color,
     highlightColor: Color,
     trackPositionProvider: () -> Long,
 ) {
     var cachedLayout by remember(line.text, style) { mutableStateOf<TextLayoutResult?>(null) }
-    val sweepPath = remember { Path() }
 
     Box(modifier = Modifier.fillMaxWidth()) {
+        // 底层：28% 墨灰未唱基色
         Text(
             text = line.text,
-            style = style,
-            color = baseColor,
+            style = style.copy(shadow = null),
+            color = unsungColor,
             textAlign = TextAlign.Start,
             onTextLayout = { cachedLayout = it },
             modifier = Modifier.fillMaxWidth(),
         )
+        // 顶层：AccentEmber 经 Offscreen + DstIn 按每行真实 TimedWord 进度施加 8% 三段柔边遮罩
         Text(
             text = line.text,
             style = style,
@@ -719,6 +845,7 @@ private fun ActiveWordSweepLine(
             modifier = Modifier
                 .fillMaxWidth()
                 .clearAndSetSemantics {}
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                 .drawWithContent {
                     val layout = cachedLayout ?: return@drawWithContent
                     val positionMs = trackPositionProvider()
@@ -728,26 +855,142 @@ private fun ActiveWordSweepLine(
                         words = line.words,
                         trackPositionMs = positionMs,
                     )
-                    val hasSweep = buildWordSweepClipPath(
-                        layoutResult = layout,
-                        highlight = highlight,
-                        targetPath = sweepPath,
-                    )
-                    if (hasSweep) {
-                        clipPath(sweepPath) {
-                            this@drawWithContent.drawContent()
-                        }
-                    }
+                    drawContent()
+                    drawSoftEdgeWordSweepMask(layoutResult = layout, highlight = highlight)
                 },
         )
     }
 }
 
 /**
- * Populates [targetPath] with local horizontal sweep rectangles across single-line or wrapped
- * visual lines for every partially or fully sung [WordHighlightSegment].
- *
- * Returns `true` when [targetPath] contains at least one non-empty sweep rectangle.
+ * 在 Offscreen 活动行画布上以 `BlendMode.DstIn` 绘制逐行 8% 柔边扫光遮罩：
+ * 已唱部分保留 `1.0` 不透明（AccentEmber），前沿 `3.5%` 过渡至 `0.54`，`8%` 处柔落至 `0.0` 透出底层 28% 墨灰。
+ */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSoftEdgeWordSweepMask(
+    layoutResult: TextLayoutResult,
+    highlight: LineHighlightProgress,
+) {
+    val textLength = layoutResult.layoutInput.text.length
+    val lineCount = layoutResult.lineCount
+    if (textLength <= 0 || lineCount <= 0) {
+        drawRect(Color.Transparent, blendMode = BlendMode.DstIn)
+        return
+    }
+
+    val lineSweepRight = FloatArray(lineCount) { Float.NEGATIVE_INFINITY }
+    val lineFullySung = BooleanArray(lineCount) { false }
+
+    for (segment in highlight.segments) {
+        val progress = segment.progress.coerceIn(0f, 1f)
+        if (progress <= 0f || segment.charEnd <= segment.charStart) continue
+
+        val safeStart = segment.charStart.coerceIn(0, textLength - 1)
+        val safeEndInclusive = (segment.charEnd - 1).coerceIn(safeStart, textLength - 1)
+        val startLine = layoutResult.getLineForOffset(safeStart)
+        val endLine = layoutResult.getLineForOffset(safeEndInclusive)
+
+        if (startLine == endLine) {
+            val startBox = layoutResult.getBoundingBox(safeStart)
+            val endBox = layoutResult.getBoundingBox(safeEndInclusive)
+            val left = minOf(startBox.left, endBox.left)
+            val right = maxOf(startBox.right, endBox.right)
+            val sweptRight = left + (right - left) * progress
+            if (sweptRight > lineSweepRight[startLine]) {
+                lineSweepRight[startLine] = sweptRight
+            }
+            if (progress >= 1f && right >= layoutResult.getLineRight(startLine) - 1f) {
+                lineFullySung[startLine] = true
+            }
+        } else {
+            var totalWidth = 0f
+            for (lineIndex in startLine..endLine) {
+                val spanLeft = if (lineIndex == startLine) {
+                    layoutResult.getBoundingBox(safeStart).left
+                } else {
+                    layoutResult.getLineLeft(lineIndex)
+                }
+                val spanRight = if (lineIndex == endLine) {
+                    layoutResult.getBoundingBox(safeEndInclusive).right
+                } else {
+                    layoutResult.getLineRight(lineIndex)
+                }
+                totalWidth += (spanRight - spanLeft).coerceAtLeast(0f)
+            }
+            var remainingSweep = totalWidth * progress
+            for (lineIndex in startLine..endLine) {
+                if (remainingSweep <= 0f) break
+                val spanLeft = if (lineIndex == startLine) {
+                    layoutResult.getBoundingBox(safeStart).left
+                } else {
+                    layoutResult.getLineLeft(lineIndex)
+                }
+                val spanRight = if (lineIndex == endLine) {
+                    layoutResult.getBoundingBox(safeEndInclusive).right
+                } else {
+                    layoutResult.getLineRight(lineIndex)
+                }
+                val spanWidth = (spanRight - spanLeft).coerceAtLeast(0f)
+                val drawnWidth = remainingSweep.coerceIn(0f, spanWidth)
+                val sweptRight = spanLeft + drawnWidth
+                if (sweptRight > lineSweepRight[lineIndex]) {
+                    lineSweepRight[lineIndex] = sweptRight
+                }
+                if (drawnWidth >= spanWidth - 0.5f && spanRight >= layoutResult.getLineRight(lineIndex) - 1f) {
+                    lineFullySung[lineIndex] = true
+                }
+                remainingSweep -= drawnWidth
+            }
+        }
+    }
+
+    for (lineIndex in 0 until lineCount) {
+        val top = layoutResult.getLineTop(lineIndex)
+        val bottom = layoutResult.getLineBottom(lineIndex)
+        if (bottom <= top) continue
+        val lineLeft = layoutResult.getLineLeft(lineIndex)
+        val lineRight = layoutResult.getLineRight(lineIndex)
+        val lineWidth = (lineRight - lineLeft).coerceAtLeast(1f)
+        val swept = lineSweepRight[lineIndex]
+
+        when {
+            swept == Float.NEGATIVE_INFINITY -> {
+                drawRect(
+                    color = Color.Transparent,
+                    topLeft = Offset(0f, top),
+                    size = Size(size.width, bottom - top),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
+            lineFullySung[lineIndex] -> {
+                // 整行已唱完，保留 100% AccentEmber。
+            }
+            else -> {
+                val totalW = size.width.coerceAtLeast(1f)
+                val sweepStop = (swept / totalW).coerceIn(0f, 1f)
+                val midStop = ((swept + lineWidth * 0.035f) / totalW).coerceIn(sweepStop, 1f)
+                val endStop = ((swept + lineWidth * 0.08f) / totalW).coerceIn(midStop, 1f)
+                val maskBrush = Brush.horizontalGradient(
+                    0f to Color.Black,
+                    sweepStop to Color.Black,
+                    midStop to Color.Black.copy(alpha = 0.54f),
+                    endStop to Color.Transparent,
+                    1f to Color.Transparent,
+                    startX = 0f,
+                    endX = totalW,
+                )
+                drawRect(
+                    brush = maskBrush,
+                    topLeft = Offset(0f, top),
+                    size = Size(totalW, bottom - top),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 保留供内部/工具验证的逐字矩形路径构造器。
  */
 internal fun buildWordSweepClipPath(
     layoutResult: TextLayoutResult,
@@ -832,117 +1075,28 @@ internal fun buildWordSweepClipPath(
 }
 
 @Composable
-private fun LyricsLoadingPane(
-    message: String,
-    tokens: LyricsColorTokens,
-) {
+private fun LyricsLoadingPane(message: String) {
+    val colors = LocalElymsColors.current
+    val type = LocalElymsTypography.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .padding(ElymsSpacing.lyricsPage),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator(color = tokens.accentLyric)
+            CircularProgressIndicator(
+                modifier = Modifier.size(28.dp),
+                color = colors.accentEmber,
+                strokeWidth = 2.dp,
+            )
             Spacer(modifier = Modifier.height(14.dp))
             Text(
                 text = message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = tokens.onSurfaceMuted,
+                style = type.bodySmall,
+                color = colors.inkSecondary,
                 textAlign = TextAlign.Center,
             )
-        }
-    }
-}
-
-@Composable
-private fun LyricsInstrumentalPane(
-    title: String,
-    tokens: LyricsColorTokens,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.secondaryContainer,
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = tokens.accentLyric,
-                ) {
-                    Text(
-                        text = "纯音乐",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = tokens.onAccentLyric,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                    )
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "当前曲目为纯音乐，无伴唱歌词",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    textAlign = TextAlign.Center,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LyricsStatusCardPane(
-    title: String,
-    subtitle: String,
-    containerColor: Color,
-    titleColor: Color,
-    subtitleColor: Color,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = containerColor,
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = titleColor,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = subtitleColor,
-                    textAlign = TextAlign.Center,
-                )
-            }
         }
     }
 }
@@ -951,47 +1105,45 @@ private fun LyricsStatusCardPane(
 private fun LyricsMissingTrackPane(
     message: String,
     availableModes: List<LyricsTrackMode>,
-    tokens: LyricsColorTokens,
     onSelectMode: (LyricsTrackMode) -> Unit,
 ) {
+    val colors = LocalElymsColors.current
+    val type = LocalElymsTypography.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .padding(ElymsSpacing.lyricsPage),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-        ) {
+        FolioSurface(radius = ElymsRadius.card) {
             Column(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
                     text = message,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = tokens.onSurface,
+                    style = type.sectionTitle.copy(fontSize = 15.5.sp),
+                    color = colors.inkPrimary,
                     textAlign = TextAlign.Center,
                 )
                 if (availableModes.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(ElymsSpacing.descriptionGap))
                     Text(
                         text = "可切换至本曲可用音轨：",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.onSurfaceMuted,
+                        style = type.bodySmall,
+                        color = colors.inkSecondary,
                         textAlign = TextAlign.Center,
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         availableModes.forEach { mode ->
-                            OutlinedButton(onClick = { onSelectMode(mode) }) {
-                                Text(text = "查看${mode.label}")
-                            }
+                            FolioAction(
+                                label = "查看${mode.label}",
+                                onClick = { onSelectMode(mode) },
+                            )
                         }
                     }
                 }
@@ -1000,102 +1152,166 @@ private fun LyricsMissingTrackPane(
     }
 }
 
+/**
+ * 歌词底区（§3.6）：`2dp` 胶片发丝进度轨（轻触/横向拖拽定位，seek 语义不变）+
+ * 三栏对称网格（左 40dp 等宽已播时间 / 正中 48dp 曜墨圆盘 / 右 40dp 等宽总时长），
+ * 底部保留 34dp 安全区（14dp + navigationBarsPadding），不再重复队列按钮。
+ */
 @Composable
-private fun LyricsErrorPane(
-    message: String,
-    canRetry: Boolean,
-    onRetry: () -> Unit,
+private fun LyricsBottomTransportBar(
+    transport: LyricsTransportUiState,
+    aura: FilmAura,
+    onTogglePlayPause: () -> Unit,
+    onSeekFraction: ((Float) -> Unit)?,
+    reducedMotion: Boolean,
 ) {
-    Box(
+    val colors = LocalElymsColors.current
+    val type = LocalElymsTypography.current
+    val accentColor by animateColorAsState(
+        targetValue = aura.auraAccent,
+        animationSpec = tween(
+            durationMillis = resolveStageDuration(FolioAura.CrossfadeMs, reducedMotion),
+            easing = if (reducedMotion) LinearEasing else ElymsMotion.standardFluid,
+        ),
+        label = "歌词进度首色",
+    )
+    var trackWidthPx by remember { mutableIntStateOf(1) }
+    var draggingFraction by remember { mutableStateOf<Float?>(null) }
+    val canSeek = transport.seekEnabled && onSeekFraction != null
+    val displayedFraction = (draggingFraction ?: transport.progressFraction).coerceIn(0f, 1f)
+
+    Column(
         modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
+            .fillMaxWidth()
+            .padding(horizontal = ElymsSpacing.lyricsPage)
+            .padding(top = 6.dp)
+            .navigationBarsPadding()
+            .padding(bottom = ElymsInsets.lyricsBottom - ElymsInsets.safeBottom),
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.errorContainer,
+        transport.previewBadge?.let { preview ->
+            Text(
+                text = "${preview.label}片段 ${preview.rangeLabel}",
+                style = type.microTime,
+                color = colors.accentEmber,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+        }
+
+        // 2dp 胶片发丝进度轨（18dp 触控热区，水平拖拽消费事件防止父级拦截，松手一次性提交 seek）。
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(18.dp)
+                .onSizeChanged { if (it.width > 0) trackWidthPx = it.width }
+                .then(
+                    if (canSeek) {
+                        Modifier
+                            .pointerInput(canSeek) {
+                                detectTapGestures { offset ->
+                                    val fraction = (offset.x / trackWidthPx.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    onSeekFraction?.invoke(fraction)
+                                }
+                            }
+                            .pointerInput(canSeek) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { offset ->
+                                        draggingFraction = (offset.x / trackWidthPx.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    },
+                                    onHorizontalDrag = { change, _ ->
+                                        change.consume()
+                                        draggingFraction = (change.position.x / trackWidthPx.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    },
+                                    onDragEnd = {
+                                        val finalFraction = draggingFraction
+                                        draggingFraction = null
+                                        if (finalFraction != null) {
+                                            onSeekFraction?.invoke(finalFraction)
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        draggingFraction = null
+                                    },
+                                )
+                            }
+                    } else {
+                        Modifier
+                    },
+                )
+                .semantics { contentDescription = "歌词进度条" },
+            contentAlignment = Alignment.Center,
         ) {
-            Column(
+            Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .height(2.dp),
             ) {
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    textAlign = TextAlign.Center,
-                )
-                if (canRetry) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(onClick = onRetry) {
-                        Text(text = "重试加载歌词")
-                    }
+                val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                drawRoundRect(color = colors.hairlineStrong, cornerRadius = radius)
+                val fillW = size.width * displayedFraction
+                if (fillW > 0f) {
+                    drawRoundRect(
+                        brush = Brush.horizontalGradient(listOf(accentColor, colors.accentEmber)),
+                        size = Size(fillW, size.height),
+                        cornerRadius = radius,
+                    )
                 }
             }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = transport.formattedPosition,
+                style = type.microTime.copy(fontSize = 11.5.sp),
+                color = colors.inkTertiary,
+                textAlign = TextAlign.Start,
+                maxLines = 1,
+                modifier = Modifier
+                    .weight(1f)
+                    .widthIn(min = ElymsSpacing.lyricsTimeMin),
+            )
+
+            val playLabel = when {
+                transport.isBusy -> "加载中，点击暂停"
+                transport.isPlaying -> "暂停"
+                else -> "播放"
+            }
+            InkPlayOrb(
+                size = 48.dp,
+                isPlaying = transport.isPlaying,
+                isBusy = transport.isBusy,
+                enabled = transport.canTogglePlayPause,
+                label = playLabel,
+                onClick = onTogglePlayPause,
+                reducedMotion = reducedMotion,
+            )
+
+            Text(
+                text = transport.formattedDuration,
+                style = type.microTime.copy(fontSize = 11.5.sp),
+                color = colors.inkTertiary,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier
+                    .weight(1f)
+                    .widthIn(min = ElymsSpacing.lyricsTimeMin),
+            )
         }
     }
 }
 
-@Composable
-private fun LyricsBottomTransportBar(
-    transport: LyricsTransportUiState,
-    tokens: LyricsColorTokens,
-    onTogglePlayPause: () -> Unit,
-) {
-    Surface(
-        color = tokens.lyricBackground.copy(alpha = 0.90f),
-        tonalElevation = 2.dp,
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${transport.formattedPosition} / ${transport.formattedDuration}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = tokens.onSurface,
-                    )
-                    transport.previewBadge?.let { preview ->
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "${preview.label}片段 ${preview.rangeLabel}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.tertiary,
-                        )
-                    }
-                }
+private val LocalLyricsCoverAura = androidx.compose.runtime.staticCompositionLocalOf { FilmAura.TokyoMidnight }
 
-                Button(
-                    onClick = onTogglePlayPause,
-                    enabled = transport.canTogglePlayPause,
-                    shape = CircleShape,
-                    modifier = Modifier.height(44.dp),
-                ) {
-                    if (transport.isBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                    } else {
-                        Text(
-                            text = if (transport.isPlaying) "暂停" else "播放",
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                }
-            }
-        }
-    }
+@Composable
+private fun CompositionLocalProviderForLyricsAura(
+    aura: FilmAura,
+    content: @Composable () -> Unit,
+) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalLyricsCoverAura provides aura, content = content)
 }
 
 @Composable
@@ -1103,15 +1319,12 @@ private fun LyricsCoverSlot(
     coverKey: String?,
     modifier: Modifier = Modifier,
 ) {
+    val aura = LocalLyricsCoverAura.current
     CoverSlot(
         coverKey = coverKey,
         modifier = modifier,
-        cornerRadius = 8.dp,
-    ) { key ->
-        DefaultCoverPlaceholder(
-            coverKey = key,
-            cornerRadius = 8.dp,
-            iconSize = 20.dp,
-        )
+        cornerRadius = ElymsRadius.thumb,
+    ) {
+        FilmCoverArtwork(aura = aura)
     }
 }

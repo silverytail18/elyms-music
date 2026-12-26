@@ -12,23 +12,23 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.flow.MutableStateFlow
 import my.elyms.music.domain.AccountPort
 import my.elyms.music.domain.AccountScope
 import my.elyms.music.domain.SettingsPort
+import my.elyms.music.ui.catalog.AppTab
 import my.elyms.music.ui.catalog.CatalogRowItem
 import my.elyms.music.ui.catalog.CatalogShellScreen
 import my.elyms.music.ui.history.HistoryReplayCommand
 import my.elyms.music.ui.player.MiniPlayerBar
-import my.elyms.music.ui.player.PlayerScreen
+import my.elyms.music.ui.player.PlayerStageOverlay
 import my.elyms.music.ui.player.PlayerUiController
-import my.elyms.music.ui.player.motion.AnimationLevel
-import my.elyms.music.ui.player.motion.PlayerExpandableContainer
-import my.elyms.music.ui.queue.QueueScreen
+import my.elyms.music.ui.player.PlayerUiState
+import my.elyms.music.ui.queue.QueueDrawerOverlay
 import my.elyms.music.ui.search.SearchScreen
 import my.elyms.music.ui.settings.SettingsScreen
 import my.elyms.music.ui.theme.ElymsInsets
 import my.elyms.music.ui.theme.ElymsTheme
-import my.elyms.music.ui.theme.LocalElymsColors
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as ElymsApplication
@@ -95,7 +95,28 @@ internal fun MusicHost(
     val ports = bound?.takeIf { it.generation === generation }
     key(generation) {
         var inSettings by remember { mutableStateOf(false) }
+        var requestedTab by remember { mutableStateOf<AppTab?>(null) }
+        var requestedTabToken by remember { mutableIntStateOf(0) }
+
+        // 宿主解耦（R-U2A 建议 4）：PlayerUiController 与播放/队列覆层提升至主壳之外，
+        // 推入次级页时绝不销毁播放控制器与共享转场上下文。
+        val playerController = remember(ports) {
+            ports?.let { PlayerUiController(it.player) }
+        }
+        DisposableEffect(playerController) {
+            playerController?.start()
+            onDispose { playerController?.close() }
+        }
+        val emptyPlayerFlow = remember { MutableStateFlow(PlayerUiState()) }
+        val playerState by (playerController?.state ?: emptyPlayerFlow).collectAsState()
+
+        var playerExpanded by remember(ports) { mutableStateOf(false) }
+        var inLyrics by remember(ports) { mutableStateOf(false) }
+        var queueOpen by remember(ports) { mutableStateOf(false) }
+        var dragDismissed by remember(ports) { mutableStateOf(false) }
+
         BackHandler(enabled = inSettings) { inSettings = false }
+
         // 设置页仍按原生命周期释放服务；保留目录组合，返回时恢复列表位置。
         if (!inSettings) {
             DisposableEffect(app) {
@@ -144,55 +165,84 @@ internal fun MusicHost(
                     onTrackClick = select,
                 )
             },
-            player = { if (ports != null) key(ports) { PlayerHost(ports) } },
+            requestedTab = requestedTab,
+            requestedTabToken = requestedTabToken,
+            playerExpanded = playerExpanded && ports != null,
+            queueOpen = queueOpen && ports != null,
+            player = {
+                val controller = playerController
+                if (ports != null && controller != null) {
+                    // 留白挂在实际迷你条上，空队列不创建占位节点。
+                    MiniPlayerBar(
+                        uiState = playerState,
+                        onTogglePlayPause = { controller.togglePlayPause() },
+                        onExpand = {
+                            dragDismissed = false
+                            inLyrics = false
+                            playerExpanded = true
+                        },
+                        onNext = { controller.next() },
+                        onOpenQueue = { queueOpen = true },
+                        modifier = Modifier.navigationBarsPadding().padding(
+                            bottom = ElymsInsets.gestureGap + ElymsInsets.navigation + ElymsInsets.dockGap,
+                        ),
+                    )
+                }
+            },
+            playerOverlay = {
+                val controller = playerController
+                if (ports != null && controller != null) {
+                    BackHandler(enabled = playerExpanded) {
+                        if (inLyrics) {
+                            inLyrics = false
+                        } else {
+                            dragDismissed = false
+                            playerExpanded = false
+                        }
+                    }
+                    PlayerStageOverlay(
+                        expanded = playerExpanded,
+                        inLyrics = inLyrics,
+                        queueOpen = queueOpen,
+                        dragDismissed = dragDismissed,
+                        port = ports.player,
+                        queuePort = ports.queue,
+                        lyricsPort = ports.generation.lyrics,
+                        lyricsScope = ports.generation.scope,
+                        controller = controller,
+                        onInLyricsChange = { inLyrics = it },
+                        onOpenQueue = { queueOpen = true },
+                        onCollapseByButton = {
+                            dragDismissed = false
+                            playerExpanded = false
+                        },
+                        onCollapseByDrag = {
+                            dragDismissed = true
+                            playerExpanded = false
+                            inLyrics = false
+                        },
+                    )
+                }
+            },
+            queueOverlay = {
+                if (ports != null) {
+                    BackHandler(enabled = queueOpen) { queueOpen = false }
+                    QueueDrawerOverlay(
+                        visible = queueOpen,
+                        queuePort = ports.queue,
+                        playerPort = ports.player,
+                        onDismiss = { queueOpen = false },
+                        onLoadFeaturedQueue = {
+                            queueOpen = false
+                            playerExpanded = false
+                            inLyrics = false
+                            inSettings = false
+                            requestedTab = AppTab.Recommend
+                            requestedTabToken += 1
+                        },
+                    )
+                }
+            },
         )
-    }
-}
-
-@Composable
-private fun PlayerHost(ports: EnginePorts) {
-    val mini = remember(ports) { PlayerUiController(ports.player) }
-    DisposableEffect(mini) {
-        mini.start()
-        onDispose { mini.close() }
-    }
-    val state by mini.state.collectAsState()
-    var expanded by remember { mutableStateOf(false) }
-    var queueOpen by remember { mutableStateOf(false) }
-    BackHandler(enabled = expanded) { expanded = false }
-    BackHandler(enabled = queueOpen) { queueOpen = false }
-    PlayerExpandableContainer(
-        expanded = expanded,
-        level = AnimationLevel.LEVEL_0,
-        miniBar = {
-            // 留白挂在实际迷你条上，空队列不创建占位节点。
-            MiniPlayerBar(
-                uiState = state,
-                onTogglePlayPause = { mini.togglePlayPause() },
-                onExpand = { expanded = true },
-                onNext = { mini.next() },
-                onOpenQueue = { queueOpen = true },
-                modifier = Modifier.navigationBarsPadding().padding(
-                    bottom = ElymsInsets.gestureGap + ElymsInsets.navigation + ElymsInsets.dockGap),
-            )
-        },
-        playerPage = {
-            Surface(Modifier.fillMaxSize(), color = LocalElymsColors.current.canvas) {
-                PlayerScreen(
-                    port = ports.player,
-                    queuePort = ports.queue,
-                    lyricsPort = ports.generation.lyrics,
-                    lyricsScope = ports.generation.scope,
-                    modifier = Modifier.safeDrawingPadding(),
-                    onBack = { expanded = false },
-                )
-            }
-        },
-    )
-    if (queueOpen) {
-        Surface(Modifier.fillMaxSize(), color = LocalElymsColors.current.canvas) {
-            QueueScreen(ports.queue, ports.player, modifier = Modifier.safeDrawingPadding(),
-                onBack = { queueOpen = false })
-        }
     }
 }

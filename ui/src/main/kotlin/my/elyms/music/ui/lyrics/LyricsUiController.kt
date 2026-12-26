@@ -234,6 +234,50 @@ class LyricsUiController(
     }
 
     /**
+     * Seeks playback by normalized window fraction `[0f, 1f]` (used by the 2dp hairline progress
+     * bar in the lyrics bottom bar). Respects identical seekability, preview clamping, and
+     * re-anchor semantics as [seekToLine].
+     */
+    fun seekToFraction(fraction: Float): Boolean {
+        val liveSnapshot = playerPort.snapshot()
+        if (liveSnapshot != latestSnapshot) {
+            onPlayerSnapshot(liveSnapshot, forceReconcileTarget = false)
+        }
+        if (!isLyricsSeekEnabled(latestSnapshot)) return false
+        val durationMs = latestSnapshot.durationMs?.takeIf { it > 0L } ?: return false
+        val clamped = if (fraction.isNaN()) 0f else fraction.coerceIn(0f, 1f)
+        val rawWindowMs = (clamped.toDouble() * durationMs.toDouble()).toLong().coerceIn(0L, durationMs)
+        val wholeTrackTargetMs = when (val avail = latestSnapshot.availability) {
+            is my.elyms.music.domain.Availability.Preview -> avail.startMs.coerceAtLeast(0L) + rawWindowMs
+            else -> rawWindowMs
+        }
+        val windowTargetMs = resolveSeekWindowPositionMs(wholeTrackTargetMs, latestSnapshot) ?: return false
+
+        isUserScrolling = false
+        autoFollowSuspendedUntilMs = null
+        val nowMs = clockMs()
+        if (windowTargetMs == latestSnapshot.positionMs) {
+            anchorRevision += 1L
+            anchor = createLyricsPlaybackAnchor(
+                snapshot = latestSnapshot,
+                capturedAtMonotonicMs = nowMs,
+                revision = anchorRevision,
+                awaitingSeekReanchor = false,
+            )
+        } else {
+            anchorRevision += 1L
+            anchor = anchor.copy(
+                awaitingSeekReanchor = true,
+                revision = anchorRevision,
+            )
+        }
+        publishState()
+        playerPort.seekTo(windowTargetMs)
+        syncPlayerSnapshotAfterCommand()
+        return true
+    }
+
+    /**
      * Toggles play/pause via [PlayerPort], respecting non-retryable error gating.
      */
     fun togglePlayPause(): Boolean {

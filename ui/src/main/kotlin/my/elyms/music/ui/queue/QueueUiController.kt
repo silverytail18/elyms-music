@@ -281,6 +281,33 @@ class QueueUiController(
     }
 
     /**
+     * 通过既有 `QueuePort.remove` 语义清空队列（不修改 Port 契约）：
+     * 先移除所有非当前项，最后移除当前项，避免逐条删除触发多余的中间切曲装载。
+     */
+    fun clearQueue(): Boolean {
+        if (activeDrag != null) {
+            activeDrag = null
+        }
+        if (pendingRemoval != null) {
+            commitPendingRemoval()
+        }
+        val live = queuePort.snapshot()
+        if (live.isEmpty()) {
+            syncQueueSnapshotFromLive()
+            return false
+        }
+        var removedAny = false
+        val ordered = live.filterNot { it.isCurrent } + live.filter { it.isCurrent }
+        for (entry in ordered) {
+            if (queuePort.remove(entry.entryId)) {
+                removedAny = true
+            }
+        }
+        syncQueueSnapshotFromLive()
+        return removedAny
+    }
+
+    /**
      * Starts a local drag reorder preview for [entryId].
      * Commits any pending delayed removal first so visible indices align with contract indices.
      */

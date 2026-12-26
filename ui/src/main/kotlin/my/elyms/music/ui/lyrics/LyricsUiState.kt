@@ -107,7 +107,11 @@ data class LyricsTrackHeaderUiState(
     val title: String,
     val artist: String,
     val coverKey: String?,
-)
+    val album: String? = null,
+) {
+    val subtitle: String
+        get() = if (album.isNullOrBlank()) artist else "$artist · $album"
+}
 
 /**
  * Preview window metadata exposed on the lyrics page so users know playback & seek bounds.
@@ -134,6 +138,8 @@ data class LyricsTransportUiState(
     val formattedPosition: String = formatDurationMs(0L),
     val formattedDuration: String = UNKNOWN_DURATION_LABEL,
     val previewBadge: LyricsPreviewBadgeUiState? = null,
+    val progressFraction: Float = 0f,
+    val durationMs: Long? = null,
 )
 
 /**
@@ -363,6 +369,7 @@ internal fun mapLyricsTrackHeader(snapshot: PlayerSnapshot): LyricsTrackHeaderUi
         title = info?.title?.takeIf { it.isNotBlank() } ?: UNKNOWN_TRACK_TITLE,
         artist = info?.artist?.takeIf { it.isNotBlank() } ?: UNKNOWN_ARTIST_NAME,
         coverKey = info?.coverKey,
+        album = info?.album?.takeIf { it.isNotBlank() },
     )
 }
 
@@ -402,6 +409,12 @@ internal fun mapLyricsTransport(snapshot: PlayerSnapshot): LyricsTransportUiStat
         LyricsPreviewBadgeUiState(startMs = safeStart, endMs = safeEnd)
     }
 
+    val progressFraction = if (validDurationMs != null) {
+        (clampedPosMs.toFloat() / validDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
     return LyricsTransportUiState(
         phase = snapshot.phase,
         isPlaying = isPlaying,
@@ -413,6 +426,8 @@ internal fun mapLyricsTransport(snapshot: PlayerSnapshot): LyricsTransportUiStat
         formattedPosition = formatDurationMs(clampedPosMs),
         formattedDuration = formatDurationMs(validDurationMs),
         previewBadge = previewBadge,
+        progressFraction = progressFraction,
+        durationMs = validDurationMs,
     )
 }
 

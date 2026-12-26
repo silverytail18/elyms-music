@@ -1,6 +1,8 @@
 package my.elyms.music.ui.lyrics
 
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import my.elyms.music.domain.Availability
 import my.elyms.music.domain.LyricLine
@@ -364,3 +366,59 @@ fun computeLyricsScrollOffsetPx(
     val desiredTopPx = viewportHeightPx * clampedFraction - itemHeightPx.coerceAtLeast(0) / 2f
     return (topPaddingPx - desiredTopPx).roundToInt()
 }
+
+/** 歌词模式与共享滑动胶囊分段器下标的双向映射（原文=0 / 翻译=1 / 罗马音=2）。 */
+fun lyricsModeIndex(mode: LyricsTrackMode): Int = LyricsTrackMode.entries.indexOf(mode)
+
+fun lyricsModeFromIndex(index: Int): LyricsTrackMode =
+    LyricsTrackMode.entries.getOrElse(index) { LyricsTrackMode.ORIGINAL }
+
+/** §3.6 歌词三档景深透明：活动行 100% / 邻行 40% / 远行 24%。无活动行（前奏）时全部用邻行 40%。 */
+fun lyricLineDepthAlpha(
+    lineIndex: Int,
+    activeLineIndex: Int,
+    nearAlpha: Float = 0.40f,
+    farAlpha: Float = 0.24f,
+): Float {
+    if (activeLineIndex < 0) return nearAlpha
+    return when (abs(lineIndex - activeLineIndex)) {
+        0 -> 1f
+        1 -> nearAlpha
+        else -> farAlpha
+    }
+}
+
+/** §3.6 / §6.5 GPU 缩放呼吸档位：活动行 1.0×，非活动行 0.82×（禁止字号动画）。 */
+fun lyricLineScale(isActive: Boolean, inactiveScale: Float = 0.82f): Float =
+    if (isActive) 1f else inactiveScale
+
+/**
+ * Computes WCAG 2.1 sRGB relative luminance for an opaque ARGB color integer.
+ * Exposed for pure JVM contrast verification tests.
+ */
+fun srgbRelativeLuminance(argb: Long): Double {
+    val r = ((argb shr 16) and 0xFFL).toDouble() / 255.0
+    val g = ((argb shr 8) and 0xFFL).toDouble() / 255.0
+    val b = (argb and 0xFFL).toDouble() / 255.0
+    return 0.2126 * linearizeSrgbChannel(r) +
+        0.7152 * linearizeSrgbChannel(g) +
+        0.0722 * linearizeSrgbChannel(b)
+}
+
+/**
+ * Computes WCAG 2.1 contrast ratio in `[1.0, 21.0]` between two opaque ARGB colors.
+ */
+fun wcagContrastRatio(foregroundArgb: Long, backgroundArgb: Long): Double {
+    val l1 = srgbRelativeLuminance(foregroundArgb)
+    val l2 = srgbRelativeLuminance(backgroundArgb)
+    val lighter = maxOf(l1, l2)
+    val darker = minOf(l1, l2)
+    return (lighter + 0.05) / (darker + 0.05)
+}
+
+private fun linearizeSrgbChannel(channel: Double): Double =
+    if (channel <= 0.04045) {
+        channel / 12.92
+    } else {
+        ((channel + 0.055) / 1.055).pow(2.4)
+    }
