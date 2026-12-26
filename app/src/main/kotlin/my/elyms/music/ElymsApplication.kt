@@ -31,6 +31,7 @@ internal interface AccountServices {
 class ElymsApplication : Application(), PlaybackOwner {
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal val themes by lazy { ThemeUiController(ThemeConfigStore(filesDir.resolve("theme")), main) }
+    internal val backgroundGateway by lazy { AppBackgroundGateway(this) }
     private val changes = Mutex()
     private var hosts = 0
     private var playbackHosts = 0

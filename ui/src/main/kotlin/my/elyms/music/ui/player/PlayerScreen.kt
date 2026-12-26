@@ -119,6 +119,10 @@ import my.elyms.music.ui.theme.astral.FavoritePetalBurstOverlay
 import my.elyms.music.ui.theme.astral.LocalAstralSessionFavorites
 import my.elyms.music.ui.theme.astral.rememberAstralAdaptiveSpec
 import my.elyms.music.ui.theme.astral.resolveAstralFxPresentation
+import my.elyms.music.ui.theme.background.CustomBackgroundPlayerBackdrop
+import my.elyms.music.ui.theme.background.CustomBackgroundPolarity
+import my.elyms.music.ui.theme.background.RuntimeBackgroundResolution
+import my.elyms.music.ui.theme.background.rememberResolvedBackground
 
 /**
  * 全屏播放舞台（§3.5 / §3.6 / §5.2）：
@@ -293,6 +297,9 @@ fun PlayerScreen(
     val parentMode = LocalStageTransitionMode.current
     val resolvedTransitionMode = if (!stageVisible) parentMode else stageTransitionMode
     val astral = LocalAstralPalette.current
+    val resolvedBg = rememberResolvedBackground()
+    val activeCustomBg = resolvedBg.active
+    val customBgAvailable = resolvedBg.resolution is RuntimeBackgroundResolution.CustomActive
     val adaptive = if (astral != null) rememberAstralAdaptiveSpec() else null
     val wideSplitActive = astral != null && adaptive?.isWidePlayerLayout == true && lyricsPort != null
 
@@ -307,12 +314,25 @@ fun PlayerScreen(
                 .applyPlayerPullTransform(pullState, effectiveQueueScale)
                 .playerPullToDismiss(pullState, enabled = stageVisible && (onBack != null || onDismissByDrag != null)),
         ) {
-            if (astral != null) {
+            if (activeCustomBg != null) {
+                CustomBackgroundPlayerBackdrop(
+                    active = activeCustomBg,
+                    inLyrics = isInLyrics && !wideSplitActive,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (astral != null && (!isInLyrics || wideSplitActive)) {
+                    AstralStardustLayer(
+                        isPlaying = uiState.controls.isPlaying,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            } else if (astral != null) {
                 AstralPlayerStageBackdrop(
                     aura = aura,
                     inLyrics = isInLyrics && !wideSplitActive,
                     level = effectiveAnimationLevel,
                     modifier = Modifier.fillMaxSize(),
+                    customBackgroundAvailable = customBgAvailable,
                 )
                 if (!isInLyrics || wideSplitActive) {
                     AstralStardustLayer(
@@ -328,11 +348,12 @@ fun PlayerScreen(
                 )
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding(),
-            ) {
+            PlayerStagePolarityScope(useDarkScrimOverride = activeCustomBg != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding(),
+                ) {
                 PlayerStageTopChrome(
                     onCollapse = onBack,
                     onOpenQueue = queueEntryClick,
@@ -511,6 +532,7 @@ fun PlayerScreen(
                     }
                 }
             }
+            }
         }
 
         // 独立挂载 PlayerScreen 且未由宿主接管队列入口时，直接拉起同一套毛砂底部抽屉。
@@ -555,14 +577,30 @@ fun PlayerContent(
         FilmAura.forSong(track?.trackId?.toString() ?: uiState.entryId?.toString() ?: "0")
     }
     val astral = LocalAstralPalette.current
+    val resolvedBg = rememberResolvedBackground()
+    val activeCustomBg = resolvedBg.active
+    val customBgAvailable = resolvedBg.resolution is RuntimeBackgroundResolution.CustomActive
     CompositionLocalProvider(LocalPlayerCoverAura provides aura) {
         Box(modifier = modifier.fillMaxSize()) {
-            if (astral != null) {
+            if (activeCustomBg != null) {
+                CustomBackgroundPlayerBackdrop(
+                    active = activeCustomBg,
+                    inLyrics = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (astral != null) {
+                    AstralStardustLayer(
+                        isPlaying = uiState.controls.isPlaying,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            } else if (astral != null) {
                 AstralPlayerStageBackdrop(
                     aura = aura,
                     inLyrics = false,
                     level = animationLevel,
                     modifier = Modifier.fillMaxSize(),
+                    customBackgroundAvailable = customBgAvailable,
                 )
                 AstralStardustLayer(
                     isPlaying = uiState.controls.isPlaying,
@@ -575,38 +613,62 @@ fun PlayerContent(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding(),
-            ) {
-                PlayerStageTopChrome(
-                    onCollapse = onBack,
-                    onOpenQueue = onQueueEntryClick,
-                )
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    PlayerCoverStageBody(
-                        uiState = uiState,
-                        aura = aura,
-                        controlsProgress = 1f,
-                        onTogglePlayPause = onTogglePlayPause,
-                        onSkipPrevious = onSkipPrevious,
-                        onSkipNext = onSkipNext,
-                        onRetry = onRetry,
-                        onSeekChange = onSeekChange,
-                        onSeekFinish = onSeekFinish,
-                        onSeekCancel = {},
-                        onCycleRepeatMode = onCycleRepeatMode,
-                        onToggleShuffle = onToggleShuffle,
-                        onLyricsEntryClick = onLyricsEntryClick,
-                        onQueueEntryClick = onQueueEntryClick,
-                        hasExternalLyricsEntry = hasExternalLyricsEntry,
-                        coverSlot = coverSlot,
+            PlayerStagePolarityScope(useDarkScrimOverride = activeCustomBg != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding(),
+                ) {
+                    PlayerStageTopChrome(
+                        onCollapse = onBack,
+                        onOpenQueue = onQueueEntryClick,
                     )
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        PlayerCoverStageBody(
+                            uiState = uiState,
+                            aura = aura,
+                            controlsProgress = 1f,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onSkipPrevious = onSkipPrevious,
+                            onSkipNext = onSkipNext,
+                            onRetry = onRetry,
+                            onSeekChange = onSeekChange,
+                            onSeekFinish = onSeekFinish,
+                            onSeekCancel = {},
+                            onCycleRepeatMode = onCycleRepeatMode,
+                            onToggleShuffle = onToggleShuffle,
+                            onLyricsEntryClick = onLyricsEntryClick,
+                            onQueueEntryClick = onQueueEntryClick,
+                            hasExternalLyricsEntry = hasExternalLyricsEntry,
+                            coverSlot = coverSlot,
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+/** 规格 §7.4 极性保护：自定义背景启用时，浅色主题播放舞台统一切换为高对比浅色字形覆盖。 */
+@Composable
+internal fun PlayerStagePolarityScope(
+    useDarkScrimOverride: Boolean,
+    content: @Composable () -> Unit,
+) {
+    if (!useDarkScrimOverride) {
+        content()
+        return
+    }
+    val baseColors = LocalElymsColors.current
+    val baseAstral = LocalAstralPalette.current
+    val (stageColors, stageAstral) = remember(baseColors, baseAstral) {
+        CustomBackgroundPolarity.resolvePlayerStageTokens(baseColors, baseAstral)
+    }
+    CompositionLocalProvider(
+        LocalElymsColors provides stageColors,
+        LocalAstralPalette provides stageAstral,
+        content = content,
+    )
 }
 
 /**

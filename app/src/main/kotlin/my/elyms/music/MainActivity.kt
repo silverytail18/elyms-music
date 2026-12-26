@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.flow.MutableStateFlow
 import my.elyms.music.domain.AccountPort
@@ -32,6 +33,8 @@ import my.elyms.music.ui.settings.SettingsScreen
 import my.elyms.music.ui.theme.ElymsInsets
 import my.elyms.music.ui.theme.ElymsTheme
 import my.elyms.music.ui.theme.astral.AstralSplashOverlay
+import my.elyms.music.ui.theme.background.CustomBackgroundFallbackBanner
+import my.elyms.music.ui.theme.background.LocalCustomBackgroundGateway
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as ElymsApplication
@@ -65,25 +68,31 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
             ElymsTheme(theme.config) {
-                Surface(Modifier.fillMaxSize()) {
-                    Box(Modifier.fillMaxSize()) {
-                        if (started) MusicHost(
-                            app = app,
-                            onLogin = {
-                                startActivity(Intent(this@MainActivity, LoginActivity::class.java))
-                            },
-                            settings = { settingsPort, accountPort, scope, versionName, versionCode, onBack ->
-                                ThemeSettingsHost(app.themes) {
-                                    SettingsScreen(settingsPort, accountPort, scope, versionName, versionCode, onBack)
+                CompositionLocalProvider(LocalCustomBackgroundGateway provides app.backgroundGateway) {
+                    Surface(Modifier.fillMaxSize()) {
+                        Box(Modifier.fillMaxSize()) {
+                            if (started) MusicHost(
+                                app = app,
+                                onLogin = {
+                                    startActivity(Intent(this@MainActivity, LoginActivity::class.java))
+                                },
+                                settings = { settingsPort, accountPort, scope, versionName, versionCode, onBack ->
+                                    ThemeSettingsHost(app.themes) {
+                                        SettingsScreen(settingsPort, accountPort, scope, versionName, versionCode, onBack)
+                                    }
                                 }
+                            )
+                            // §5.3 / §4.2 冷启动迎人层（仅溯星澜冷启呈现，不阻塞数据加载，会话内切主题不误弹；Folio 保持现状）
+                            if (allowColdStartSplash && theme.config.currentThemeId == ThemeId.ASTRAL) {
+                                AstralSplashOverlay(
+                                    isDataReady = isDataReady,
+                                    onFinished = { allowColdStartSplash = false },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                             }
-                        )
-                        // §5.3 / §4.2 冷启动迎人层（仅溯星澜冷启呈现，不阻塞数据加载，会话内切主题不误弹；Folio 保持现状）
-                        if (allowColdStartSplash && theme.config.currentThemeId == ThemeId.ASTRAL) {
-                            AstralSplashOverlay(
-                                isDataReady = isDataReady,
-                                onFinished = { allowColdStartSplash = false },
-                                modifier = Modifier.fillMaxSize(),
+                            // §7.5 私有背景丢失或损坏静默回退时的顶层轻量提示条（不阻塞交互）
+                            CustomBackgroundFallbackBanner(
+                                modifier = Modifier.align(Alignment.TopCenter),
                             )
                         }
                     }

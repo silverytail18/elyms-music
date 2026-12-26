@@ -31,6 +31,9 @@ import my.elyms.music.ui.player.resolveStageDuration
 import my.elyms.music.ui.shell.*
 import my.elyms.music.ui.theme.*
 import my.elyms.music.ui.theme.astral.AstralGlobalBackdrop
+import my.elyms.music.ui.theme.background.CustomBackgroundGlobalBackdrop
+import my.elyms.music.ui.theme.background.RuntimeBackgroundResolution
+import my.elyms.music.ui.theme.background.rememberResolvedBackground
 
 internal val AppTab.indicatorIndex get() = AppTab.entries.indexOf(this)
 
@@ -191,8 +194,11 @@ private fun ShellLayersBody(
 ) {
     val colors = LocalElymsColors.current
     val astral = LocalAstralPalette.current
+    val resolvedBg = rememberResolvedBackground()
+    val activeCustomBg = resolvedBg.active
+    val customBgAvailable = resolvedBg.resolution is RuntimeBackgroundResolution.CustomActive
     val reduced = isReducedMotionEnabled()
-    val sceneBackdrop = if (astral != null) rememberBackdrop() else null
+    val sceneBackdrop = if (astral != null || activeCustomBg != null) rememberBackdrop() else null
     val dockBackdrop = rememberBackdrop()
     val sheetBackdrop = rememberBackdrop()
     val transition = updateTransition(pushed, label = "次级页")
@@ -284,9 +290,16 @@ private fun ShellLayersBody(
                         .recordPage(dockBackdrop)
                         .then(if (pushed || playerExpanded) Modifier.clearAndSetSemantics {} else Modifier),
                 ) {
-                    if (astral != null) {
+                    if (activeCustomBg != null) {
                         Box(Modifier.fillMaxSize().recordPage(sceneBackdrop)) {
-                            AstralGlobalBackdrop(Modifier.fillMaxSize())
+                            CustomBackgroundGlobalBackdrop(active = activeCustomBg, modifier = Modifier.fillMaxSize())
+                        }
+                    } else if (astral != null) {
+                        Box(Modifier.fillMaxSize().recordPage(sceneBackdrop)) {
+                            AstralGlobalBackdrop(
+                                modifier = Modifier.fillMaxSize(),
+                                customBackgroundAvailable = customBgAvailable,
+                            )
                         }
                     }
                     CompositionLocalProvider(LocalBackdrop provides sceneBackdrop) {

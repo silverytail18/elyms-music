@@ -92,6 +92,7 @@ import my.elyms.music.ui.player.CoverSlot
 import my.elyms.music.ui.player.FilmAuraStageBackground
 import my.elyms.music.ui.player.FilmCoverArtwork
 import my.elyms.music.ui.player.InkPlayOrb
+import my.elyms.music.ui.player.PlayerStagePolarityScope
 import my.elyms.music.ui.player.PlayerStageTopChrome
 import my.elyms.music.ui.player.isReducedMotionEnabled
 import my.elyms.music.ui.player.motion.AnimationLevel
@@ -123,6 +124,9 @@ import my.elyms.music.ui.theme.ShadowLayer
 import my.elyms.music.ui.theme.astral.AstralLyricsPetalMarker
 import my.elyms.music.ui.theme.astral.AstralPlayerStageBackdrop
 import my.elyms.music.ui.theme.astral.resolveAstralFxPresentation
+import my.elyms.music.ui.theme.background.CustomBackgroundPlayerBackdrop
+import my.elyms.music.ui.theme.background.RuntimeBackgroundResolution
+import my.elyms.music.ui.theme.background.rememberResolvedBackground
 
 /**
  * 逐字歌词同台视景（§3.6 / §6.1 / §6.5）：
@@ -303,13 +307,23 @@ fun LyricsContent(
 
     Box(modifier = modifier.fillMaxSize()) {
         val astral = LocalAstralPalette.current
+        val resolvedBg = if (!sharedStage) rememberResolvedBackground() else null
+        val activeCustomBg = resolvedBg?.active
+        val customBgAvailable = resolvedBg?.resolution is RuntimeBackgroundResolution.CustomActive
         if (!sharedStage) {
-            if (astral != null) {
+            if (activeCustomBg != null) {
+                CustomBackgroundPlayerBackdrop(
+                    active = activeCustomBg,
+                    inLyrics = true,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (astral != null) {
                 AstralPlayerStageBackdrop(
                     aura = aura,
                     inLyrics = true,
                     level = animationLevel,
                     modifier = Modifier.fillMaxSize(),
+                    customBackgroundAvailable = customBgAvailable,
                 )
             } else {
                 FilmAuraStageBackground(
@@ -320,11 +334,12 @@ fun LyricsContent(
             }
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (!sharedStage) Modifier.statusBarsPadding() else Modifier),
-        ) {
+        PlayerStagePolarityScope(useDarkScrimOverride = !sharedStage && activeCustomBg != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (!sharedStage) Modifier.statusBarsPadding() else Modifier),
+            ) {
             if (!sharedStage) {
                 PlayerStageTopChrome(
                     onCollapse = onBack,
@@ -430,6 +445,7 @@ fun LyricsContent(
                     reducedMotion = reduced,
                 )
             }
+        }
         }
     }
 }

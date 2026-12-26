@@ -28,12 +28,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import my.elyms.music.domain.AstralVariant
 import my.elyms.music.domain.AuraIntensity
-import my.elyms.music.domain.BgMode
 import my.elyms.music.domain.ThemeId
 import my.elyms.music.ui.theme.*
 import my.elyms.music.ui.theme.astral.AstralRiverImageCropped
 import my.elyms.music.ui.theme.astral.AstralSceneFraming
-import my.elyms.music.ui.theme.astral.resolveEffectiveBgConfig
+import my.elyms.music.ui.theme.background.CustomBackgroundThumbnail
+import my.elyms.music.ui.theme.background.EffectiveBgSource
+import my.elyms.music.ui.theme.background.RuntimeBackgroundResolution
+import my.elyms.music.ui.theme.background.rememberResolvedBackground
 
 /** 设置页仅在宿主提供导航时展示入口。 */
 val LocalOpenThemeManager = staticCompositionLocalOf<(() -> Unit)?> { null }
@@ -223,17 +225,29 @@ fun FolioConfigScreen(controller: ThemeUiController, onBack: () -> Unit, onBackg
 
 @Composable
 private fun BackgroundSection(theme: ThemeId, onOpen: () -> Unit, showPreview: Boolean = false) {
-    val effectiveBg = resolveEffectiveBgConfig(LocalThemeConfig.current, theme)
-    val summary = when {
-        effectiveBg.mode == BgMode.CUSTOM -> "自定义背景已生效"
-        theme == ThemeId.FOLIO -> "跟随主题 · 柔光留声册"
-        else -> "跟随主题 · 光河源头"
+    val resolved = rememberResolvedBackground(themeId = theme)
+    val summary = when (val res = resolved.resolution) {
+        is RuntimeBackgroundResolution.CustomActive -> {
+            val scopeTag = if (res.source == EffectiveBgSource.THEME_OVERRIDE) "本主题独立覆盖" else "全局底图"
+            "自定义背景已生效 · $scopeTag · 护栏已保护"
+        }
+        is RuntimeBackgroundResolution.FallbackToDefault -> "自定义背景不可用 · 已自动回退至主题默认"
+        is RuntimeBackgroundResolution.BuiltInDefault -> {
+            val masked = if (res.masksGlobalCustom) "（已屏蔽全局自定义）" else ""
+            if (theme == ThemeId.FOLIO) "跟随主题 · 柔光留声册$masked" else "跟随主题 · 光河源头$masked"
+        }
     }
     Section("背景") {
         PaperCard(onClick = onOpen) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (showPreview) {
-                    Preview(theme, Modifier.size(48.dp, 64.dp).clip(RoundedCornerShape(ElymsRadius.thumb)))
+                    val thumbMod = Modifier.size(48.dp, 64.dp).clip(RoundedCornerShape(ElymsRadius.thumb))
+                    val activeCustom = resolved.active
+                    if (activeCustom != null) {
+                        CustomBackgroundThumbnail(activeCustom, thumbMod)
+                    } else {
+                        Preview(theme, thumbMod)
+                    }
                     Spacer(Modifier.width(ElymsSpacing.rowImageGap))
                 }
                 Column(Modifier.weight(1f)) {
@@ -241,43 +255,6 @@ private fun BackgroundSection(theme: ThemeId, onOpen: () -> Unit, showPreview: B
                     Caption(summary)
                 }
                 Text("背景设置 →", style = LocalElymsTypography.current.metaCaption)
-            }
-        }
-    }
-}
-
-@Composable
-fun BackgroundSettingsPlaceholder(theme: ThemeId?, onBack: () -> Unit) {
-    val activeTheme = theme ?: LocalThemeConfig.current.currentThemeId
-    ThemePage("背景设置", onBack) {
-        PaperCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (activeTheme == ThemeId.ASTRAL) {
-                    // §5.3 背景设置默认预览 46×62dp，center top 取顶约 60.65%
-                    Box(
-                        Modifier
-                            .size(46.dp, 62.dp)
-                            .clip(RoundedCornerShape(ElymsRadius.thumb))
-                            .background(Color(0xFF100E24)),
-                    ) {
-                        AstralRiverImageCropped(
-                            spec = AstralSceneFraming.BgSettingsDefaultPreview,
-                            variant = AstralVariant.NOCTURNE,
-                            modifier = Modifier.matchParentSize(),
-                        )
-                    }
-                    Spacer(Modifier.width(ElymsSpacing.rowImageGap))
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(theme?.displayName ?: "全局底图", style = LocalElymsTypography.current.rowTitle)
-                    Caption(
-                        if (activeTheme == ThemeId.ASTRAL) {
-                            "当前跟随主题 · 定选剪影「光河源头」。自定义背景将在 U5 开放。"
-                        } else {
-                            "当前跟随主题。自定义背景将在 U5 开放。"
-                        },
-                    )
-                }
             }
         }
     }

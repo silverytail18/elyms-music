@@ -250,10 +250,11 @@ internal fun AstralRiverImageCropped(
 @Composable
 internal fun AstralGlobalBackdrop(
     modifier: Modifier = Modifier,
+    customBackgroundAvailable: Boolean = true,
 ) {
     val palette = LocalAstralPalette.current ?: return
     val config = LocalThemeConfig.current
-    val showScene = shouldRenderBuiltInAstralScene(config)
+    val showScene = shouldRenderBuiltInAstralScene(config, customBackgroundAvailable)
 
     Box(
         modifier = modifier
@@ -301,10 +302,11 @@ internal fun AstralPlayerStageBackdrop(
     inLyrics: Boolean,
     level: AnimationLevel = AnimationLevel.LEVEL_0,
     modifier: Modifier = Modifier,
+    customBackgroundAvailable: Boolean = true,
 ) {
     val palette = LocalAstralPalette.current ?: return
     val config = LocalThemeConfig.current
-    val showScene = shouldRenderBuiltInAstralScene(config) &&
+    val showScene = shouldRenderBuiltInAstralScene(config, customBackgroundAvailable) &&
         level != AnimationLevel.LEVEL_3
     val reduced = isReducedMotionEnabled()
 
@@ -410,10 +412,11 @@ internal fun AstralPlayerStageBackdrop(
 internal fun AstralHeroSceneBackground(
     aura: FilmAura,
     modifier: Modifier = Modifier,
+    customBackgroundAvailable: Boolean = true,
 ) {
     val palette = LocalAstralPalette.current ?: return
     val config = LocalThemeConfig.current
-    val showScene = shouldRenderBuiltInAstralScene(config)
+    val showScene = shouldRenderBuiltInAstralScene(config, customBackgroundAvailable)
 
     Box(
         modifier = modifier

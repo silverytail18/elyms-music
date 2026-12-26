@@ -31,6 +31,9 @@ import my.elyms.music.ui.theme.astral.AstralPetalFavoriteButton
 import my.elyms.music.ui.theme.astral.FavoritePetalBurstOverlay
 import my.elyms.music.ui.theme.astral.LocalAstralSessionFavorites
 import my.elyms.music.ui.theme.astral.rememberAstralAdaptiveSpec
+import my.elyms.music.ui.theme.background.CustomBackgroundHeroBackdrop
+import my.elyms.music.ui.theme.background.RuntimeBackgroundResolution
+import my.elyms.music.ui.theme.background.rememberResolvedBackground
 
 @Composable
 internal fun RecommendationEmpty(message: String? = null, retry: (() -> Unit)? = null) {
@@ -206,6 +209,9 @@ private fun Hero(
     val colors = LocalElymsColors.current
     val type = LocalElymsTypography.current
     val astral = LocalAstralPalette.current
+    val resolvedBg = rememberResolvedBackground()
+    val activeCustomBg = resolvedBg.active
+    val customBgAvailable = resolvedBg.resolution is RuntimeBackgroundResolution.CustomActive
     val item = song ?: playlist
     if (astral != null) {
         val adaptive = rememberAstralAdaptiveSpec()
@@ -222,7 +228,15 @@ private fun Hero(
                 .clip(shape)
                 .folioClick(scale = 0.96f, onClick = onClick),
         ) {
-            AstralHeroSceneBackground(aura = aura, modifier = Modifier.matchParentSize())
+            if (activeCustomBg != null) {
+                CustomBackgroundHeroBackdrop(active = activeCustomBg, modifier = Modifier.matchParentSize())
+            } else {
+                AstralHeroSceneBackground(
+                    aura = aura,
+                    modifier = Modifier.matchParentSize(),
+                    customBackgroundAvailable = customBgAvailable,
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -269,6 +283,58 @@ private fun Hero(
                             ElymsIcons.transport,
                             color = Color(0xFF161332),
                         )
+                    }
+                }
+            }
+        }
+        return
+    }
+    if (activeCustomBg != null) {
+        val aura = remember(item.id) { FilmAura.forSong(item.id.toString()) }
+        val shape = RoundedCornerShape(ElymsRadius.hero)
+        val elevation = remember(colors, aura) { ElymsElevation(colors).level3(aura.auraDeep) }
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .heightIn(min = 224.dp)
+                .paperEdges(elevation, ElymsRadius.hero)
+                .clip(shape)
+                .folioClick(scale = 0.96f, onClick = onClick),
+        ) {
+            CustomBackgroundHeroBackdrop(active = activeCustomBg, modifier = Modifier.matchParentSize())
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 224.dp).padding(ElymsSpacing.page),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FolioIcon(Glyph.Compass, color = colors.inkInverse)
+                    Text(
+                        "你好，今天听点什么？",
+                        Modifier.padding(start = 8.dp),
+                        style = type.sectionTitle,
+                        color = colors.inkInverse,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            item.title,
+                            style = type.displayHero,
+                            color = colors.inkInverse,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (song == null) "精选歌单" else playlist.title,
+                            Modifier.padding(top = 6.dp),
+                            style = type.metaCaption,
+                            color = colors.inkInverse,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Box(Modifier.size(48.dp).background(colors.surfaceElevated, CircleShape), contentAlignment = Alignment.Center) {
+                        FolioIcon(if (playable) Glyph.Play else Glyph.More, ElymsIcons.transport)
                     }
                 }
             }
