@@ -8,9 +8,14 @@ import java.util.concurrent.atomic.AtomicReference
 import my.elyms.music.rustbridge.BridgeError
 import my.elyms.music.rustbridge.BridgeFailure
 import my.elyms.music.rustbridge.MaterialHandle
+import my.elyms.music.rustbridge.LoginBridgeError
+import my.elyms.music.rustbridge.LoginBridgeFailure
 import my.elyms.music.rustbridge.NativeBindings
 import my.elyms.music.rustbridge.NativeBridgeOps
+import my.elyms.music.rustbridge.NativeLoginBindings
+import my.elyms.music.rustbridge.NativeLoginOps
 import my.elyms.music.rustbridge.RustBlockTransformerFactory
+import my.elyms.music.rustbridge.RustLoginBridge
 import my.elyms.music.rustbridge.RustSessionBridge
 import my.elyms.music.sourceapi.FailureKind
 import my.elyms.music.sourceapi.StreamFailure
@@ -537,6 +542,314 @@ private fun checkRustBlockTransformerFactory() {
     check(afterClose is StreamFailure && afterClose.kind == FailureKind.DECRYPTION)
 }
 
+private fun expectLogin(
+    reason: LoginBridgeError,
+    expectedStatusCode: Long? = null,
+    action: () -> Unit,
+): LoginBridgeFailure {
+    try {
+        action()
+        error("Expected LoginBridgeFailure($reason)")
+    } catch (failure: LoginBridgeFailure) {
+        check(failure.reason == reason) { "Expected $reason, got ${failure.reason}" }
+        check(failure.cause == null) { "LoginBridgeFailure must not attach raw cause" }
+        check(failure.message == reason.name) { "LoginBridgeFailure message must match enum name" }
+        if (expectedStatusCode != null) {
+            check(failure.statusCode == expectedStatusCode) {
+                "Expected statusCode=$expectedStatusCode, got ${failure.statusCode}"
+            }
+        }
+        return failure
+    }
+}
+
+private class StubNativeLoginOps(
+    override var isAvailable: Boolean = true,
+    var onCreateAttempt: () -> Long = { 1L },
+    var onCancelAttempt: (Long) -> Long = { NativeLoginBindings.STATUS_OK },
+    var onDestroyAttempt: (Long) -> Long = { NativeLoginBindings.STATUS_OK },
+    var onPollEvents: (Long) -> String = { "[]" },
+    var onLastError: (Long) -> String = { "" },
+    var onOAuthAuthorizeUrl: (String) -> String = { state ->
+        "https://graph.qq.com/oauth2.0/authorize?display=mobile&state=$state"
+    },
+    var onOAuthCallbackContract: () -> String = {
+        """{"host":"y.qq.com","path":"/portal/wx_redirect.html","loginType":"1","surl":"https://y.qq.com/","urlPrefix":"https://y.qq.com/portal/wx_redirect.html"}"""
+    },
+    var onMobileQrLaunchUrl: (String) -> String = { id ->
+        "https://y.qq.com/m/client/qr_code_login/authorize.html?qrcode_id=$id"
+    },
+    var onMobileQrCreate: (Long) -> String = { "" },
+    var onMobileQrRun: (Long, Long) -> Long = { _, _ -> NativeLoginBindings.STATUS_PROTOCOL },
+    var onDesktopQrCreate: (Long) -> String = { "" },
+    var onDesktopQrPoll: (Long) -> String = { "" },
+    var onOAuthExchange: (Long, String, String, Long) -> String = { _, _, _, _ -> "" },
+    var onRefresh: (String) -> String = { "" },
+    var onCheckExpired: (String) -> Long = { NativeLoginBindings.STATUS_PROTOCOL },
+    var onLogout: (String) -> Long = { NativeLoginBindings.STATUS_PROTOCOL },
+) : NativeLoginOps {
+    val createCalls = AtomicInteger(0)
+    val cancelCalls = AtomicInteger(0)
+    val destroyCalls = AtomicInteger(0)
+
+    override fun loginAttemptCreate(): Long {
+        createCalls.incrementAndGet()
+        return onCreateAttempt()
+    }
+
+    override fun loginAttemptCancel(attempt: Long): Long {
+        cancelCalls.incrementAndGet()
+        return onCancelAttempt(attempt)
+    }
+
+    override fun loginAttemptDestroy(attempt: Long): Long {
+        destroyCalls.incrementAndGet()
+        return onDestroyAttempt(attempt)
+    }
+
+    override fun loginPollEvents(attempt: Long): String = onPollEvents(attempt)
+
+    override fun loginLastError(attempt: Long): String = onLastError(attempt)
+
+    override fun loginOAuthAuthorizeUrl(stateHex32: String): String =
+        onOAuthAuthorizeUrl(stateHex32)
+
+    override fun loginOAuthCallbackContract(): String = onOAuthCallbackContract()
+
+    override fun loginMobileQrLaunchUrl(qrcodeId: String): String =
+        onMobileQrLaunchUrl(qrcodeId)
+
+    override fun loginMobileQrCreate(attempt: Long): String = onMobileQrCreate(attempt)
+
+    override fun loginMobileQrRun(attempt: Long, timeoutMs: Long): Long =
+        onMobileQrRun(attempt, timeoutMs)
+
+    override fun loginDesktopQrCreate(attempt: Long): String = onDesktopQrCreate(attempt)
+
+    override fun loginDesktopQrPoll(attempt: Long): String = onDesktopQrPoll(attempt)
+
+    override fun loginOAuthExchange(
+        attempt: Long,
+        code: String,
+        cookieHeader: String,
+        nowMs: Long,
+    ): String = onOAuthExchange(attempt, code, cookieHeader, nowMs)
+
+    override fun loginRefresh(credentialJson: String): String = onRefresh(credentialJson)
+
+    override fun loginCheckExpired(credentialJson: String): Long =
+        onCheckExpired(credentialJson)
+
+    override fun loginLogout(credentialJson: String): Long = onLogout(credentialJson)
+}
+
+private fun checkLoginBridgeMissingLibrary() {
+    // JVM 单元测试环境未注入 libelyms_bridge，登录门面必须显式报告 UNAVAILABLE，不崩溃、不假装可登。
+    check(!NativeLoginBindings.isAvailable) {
+        "Expected NativeLoginBindings.isAvailable to be false without native library"
+    }
+    val production = RustLoginBridge()
+    check(!production.isAvailable) { "Production RustLoginBridge must report isAvailable=false" }
+
+    expectLogin(LoginBridgeError.UNAVAILABLE, NativeLoginBindings.STATUS_UNAVAILABLE) {
+        production.createAttempt()
+    }
+    expectLogin(LoginBridgeError.UNAVAILABLE, NativeLoginBindings.STATUS_UNAVAILABLE) {
+        production.lastErrorJson(null)
+    }
+    expectLogin(LoginBridgeError.UNAVAILABLE, NativeLoginBindings.STATUS_UNAVAILABLE) {
+        production.buildOAuthAuthorizeUrl("0123456789abcdef0123456789abcdef")
+    }
+    expectLogin(LoginBridgeError.UNAVAILABLE, NativeLoginBindings.STATUS_UNAVAILABLE) {
+        production.oauthCallbackContractJson()
+    }
+    expectLogin(LoginBridgeError.UNAVAILABLE, NativeLoginBindings.STATUS_UNAVAILABLE) {
+        production.buildMobileQrLaunchUrl("qr_1")
+    }
+    expectLogin(LoginBridgeError.UNAVAILABLE, NativeLoginBindings.STATUS_UNAVAILABLE) {
+        production.refreshCredentialJson("{}")
+    }
+    expectLogin(LoginBridgeError.UNAVAILABLE, NativeLoginBindings.STATUS_UNAVAILABLE) {
+        production.checkExpired("{}")
+    }
+    expectLogin(LoginBridgeError.UNAVAILABLE, NativeLoginBindings.STATUS_UNAVAILABLE) {
+        production.logout("{}")
+    }
+    // null 销毁为空操作，不崩溃
+    production.destroyAttempt(null)
+}
+
+private fun checkLoginBridgeStatusCodeMapping() {
+    val ops = StubNativeLoginOps()
+    val bridge = RustLoginBridge(ops)
+
+    // 全段登录状态码 -10..-17 与未知码（fail-closed 到 PROTOCOL）
+    val statusCases = listOf(
+        NativeLoginBindings.STATUS_NETWORK to LoginBridgeError.NETWORK,
+        NativeLoginBindings.STATUS_CREDENTIAL_EXPIRED to LoginBridgeError.CREDENTIAL_EXPIRED,
+        NativeLoginBindings.STATUS_CREDENTIAL_REFRESH to LoginBridgeError.CREDENTIAL_REFRESH,
+        NativeLoginBindings.STATUS_LOGIN_BUSINESS to LoginBridgeError.LOGIN_BUSINESS,
+        NativeLoginBindings.STATUS_QR_FLOW to LoginBridgeError.QR_FLOW,
+        NativeLoginBindings.STATUS_CANCELLED to LoginBridgeError.CANCELLED,
+        NativeLoginBindings.STATUS_PROTOCOL to LoginBridgeError.PROTOCOL,
+        NativeLoginBindings.STATUS_UNAVAILABLE to LoginBridgeError.UNAVAILABLE,
+        -99L to LoginBridgeError.PROTOCOL,
+        0L to LoginBridgeError.PROTOCOL,
+    )
+    for ((code, expected) in statusCases) {
+        ops.onCreateAttempt = { code }
+        expectLogin(expected, code) { bridge.createAttempt() }
+    }
+
+    // 底层 LinkageError / SecurityException 收敛为 UNAVAILABLE，RuntimeException 收敛为 PROTOCOL
+    ops.onCreateAttempt = { throw UnsatisfiedLinkError("missing login symbol") }
+    expectLogin(LoginBridgeError.UNAVAILABLE, NativeLoginBindings.STATUS_UNAVAILABLE) {
+        bridge.createAttempt()
+    }
+    ops.onCreateAttempt = { throw SecurityException("load denied") }
+    expectLogin(LoginBridgeError.UNAVAILABLE, NativeLoginBindings.STATUS_UNAVAILABLE) {
+        bridge.createAttempt()
+    }
+    ops.onCreateAttempt = { throw IllegalStateException("internal fault") }
+    expectLogin(LoginBridgeError.PROTOCOL, NativeLoginBindings.STATUS_PROTOCOL) {
+        bridge.createAttempt()
+    }
+
+    // checkExpired 语义：0=存活(false)、1=过期(true)、负码=对应错误、未知正码=PROTOCOL
+    ops.onCheckExpired = { NativeLoginBindings.STATUS_CHECK_ALIVE }
+    check(!bridge.checkExpired("{}"))
+    ops.onCheckExpired = { NativeLoginBindings.STATUS_CHECK_EXPIRED }
+    check(bridge.checkExpired("{}"))
+    ops.onCheckExpired = { NativeLoginBindings.STATUS_NETWORK }
+    expectLogin(LoginBridgeError.NETWORK, NativeLoginBindings.STATUS_NETWORK) {
+        bridge.checkExpired("{}")
+    }
+    ops.onCheckExpired = { 2L }
+    expectLogin(LoginBridgeError.PROTOCOL, 2L) { bridge.checkExpired("{}") }
+
+    // logout 语义：0=OK、负码=对应错误
+    ops.onLogout = { NativeLoginBindings.STATUS_OK }
+    bridge.logout("{}")
+    ops.onLogout = { NativeLoginBindings.STATUS_CREDENTIAL_EXPIRED }
+    expectLogin(LoginBridgeError.CREDENTIAL_EXPIRED, NativeLoginBindings.STATUS_CREDENTIAL_EXPIRED) {
+        bridge.logout("{}")
+    }
+}
+
+private fun checkLoginBridgeErrorJsonCategoryMappingAndStubs() {
+    val ops = StubNativeLoginOps(onCreateAttempt = { 7L })
+    val bridge = RustLoginBridge(ops)
+    val attempt = bridge.createAttempt()
+
+    val categoryCases = listOf(
+        """{"category":"network","code":-10,"retryable":true,"message":"timeout"}""" to (LoginBridgeError.NETWORK to -10L),
+        """{"category":"credential_expired","code":1000,"retryable":false,"message":"expired"}""" to (LoginBridgeError.CREDENTIAL_EXPIRED to 1000L),
+        """{"category":"credential_refresh","code":-12,"retryable":false,"message":"refresh failed"}""" to (LoginBridgeError.CREDENTIAL_REFRESH to -12L),
+        """{"category":"login_business","code":20277,"retryable":false,"message":"restricted"}""" to (LoginBridgeError.LOGIN_BUSINESS to 20277L),
+        """{"category":"qr_flow","code":-14,"reason":"refused","retryable":false,"message":"refused"}""" to (LoginBridgeError.QR_FLOW to -14L),
+        """{"category":"cancelled","code":-15,"retryable":false,"message":"cancelled"}""" to (LoginBridgeError.CANCELLED to -15L),
+        """{"category":"protocol","code":-16,"reason":"not_wired","retryable":false,"message":"not_wired: loginMobileQrCreate"}""" to (LoginBridgeError.PROTOCOL to -16L),
+        """{"category":"unavailable","code":-17,"retryable":false,"message":"runtime unavailable"}""" to (LoginBridgeError.UNAVAILABLE to -17L),
+        """{"category":"unknown_future","retryable":false,"message":"x"}""" to (LoginBridgeError.PROTOCOL to -16L),
+        "" to (LoginBridgeError.PROTOCOL to -16L),
+    )
+    for ((json, expected) in categoryCases) {
+        ops.onMobileQrCreate = { "" }
+        ops.onLastError = { json }
+        val failure = expectLogin(expected.first, expected.second) {
+            bridge.createMobileQrJson(attempt)
+        }
+        check(failure.errorJson == json.ifEmpty { null })
+    }
+
+    // RB-1 立桩口径：not_wired 错误 JSON + -16
+    val notWiredJson = """{"category":"protocol","code":-16,"reason":"not_wired","retryable":false,"message":"not_wired"}"""
+    ops.onLastError = { notWiredJson }
+    for (call in listOf<() -> Unit>(
+        { bridge.createMobileQrJson(attempt) },
+        { bridge.runMobileQr(attempt, 180_000L) },
+        { bridge.createDesktopQrJson(attempt) },
+        { bridge.pollDesktopQrJson(attempt) },
+        { bridge.exchangeOAuthCodeJson(attempt, "code", "k=v", 1L) },
+        { bridge.refreshCredentialJson("{}") },
+        { bridge.checkExpired("{}") },
+        { bridge.logout("{}") },
+    )) {
+        val failure = expectLogin(LoginBridgeError.PROTOCOL, NativeLoginBindings.STATUS_PROTOCOL) {
+            call()
+        }
+        check(failure.errorJson == notWiredJson)
+    }
+
+    bridge.destroyAttempt(attempt)
+}
+
+private fun checkLoginBridgeAttemptLifecycleAndPureConstructors() {
+    val nextId = AtomicInteger(0)
+    val ops = StubNativeLoginOps(
+        onCreateAttempt = { nextId.incrementAndGet().toLong() },
+    )
+    val bridge = RustLoginBridge(ops)
+
+    // 纯构造三件直通
+    val state = "0123456789abcdef0123456789abcdef"
+    check(bridge.buildOAuthAuthorizeUrl(state).contains(state))
+    check(bridge.oauthCallbackContractJson().contains("wx_redirect.html"))
+    check(bridge.buildMobileQrLaunchUrl("qr_99").contains("qrcode_id=qr_99"))
+
+    // 句柄不泄露编号
+    val attempt = bridge.createAttempt()
+    check(attempt.toString() == "LoginAttemptHandle")
+    check(bridge.pollEventsJson(attempt) == "[]")
+
+    bridge.cancelAttempt(attempt)
+    check(ops.cancelCalls.get() == 1)
+
+    // 销毁失败保留重试能力且立即禁止后续调用
+    ops.onDestroyAttempt = { NativeLoginBindings.STATUS_PROTOCOL }
+    expectLogin(LoginBridgeError.PROTOCOL, NativeLoginBindings.STATUS_PROTOCOL) {
+        bridge.destroyAttempt(attempt)
+    }
+    expectLogin(LoginBridgeError.PROTOCOL, NativeLoginBindings.STATUS_PROTOCOL) {
+        bridge.pollEventsJson(attempt)
+    }
+
+    ops.onDestroyAttempt = { NativeLoginBindings.STATUS_OK }
+    bridge.destroyAttempt(attempt)
+    bridge.destroyAttempt(attempt) // 确认释放后幂等
+    check(ops.destroyCalls.get() == 2)
+
+    // 外来句柄被拒绝且不触达后端
+    val otherBridge = RustLoginBridge(ops)
+    val foreign = otherBridge.createAttempt()
+    otherBridge.destroyAttempt(attempt) // 无效句柄为空操作
+    expectLogin(LoginBridgeError.PROTOCOL, NativeLoginBindings.STATUS_PROTOCOL) {
+        bridge.cancelAttempt(foreign)
+    }
+    otherBridge.destroyAttempt(foreign)
+}
+
+private fun checkLoginAndDecryptFaultDomainIsolation() {
+    // 登录不可用不影响受控解密桥（两域状态码与错误类型各自独立）
+    val decryptOps = StubNativeBridgeOps(isAvailable = true, onCreate = { 42L })
+    val decryptBridge = RustSessionBridge(decryptOps)
+    val loginOps = StubNativeLoginOps(isAvailable = false)
+    val loginBridge = RustLoginBridge(loginOps)
+
+    expectLogin(LoginBridgeError.UNAVAILABLE, NativeLoginBindings.STATUS_UNAVAILABLE) {
+        loginBridge.createAttempt()
+    }
+    val mat = MaterialHandle.fromBytes(byteArrayOf(1, 2, 3, 4))
+    val session = decryptBridge.createSession(mat)
+    try {
+        val block = byteArrayOf(9, 8, 7)
+        decryptBridge.decryptInPlace(session, 0L, block)
+    } finally {
+        decryptBridge.destroySession(session)
+        mat.clear()
+    }
+}
+
 fun main() {
     checkFakeContract()
     checkRustBridgeMissingLibrary()
@@ -544,4 +857,10 @@ fun main() {
     checkRustBridgeDestroyFailureRecovery()
     checkRustBridgeConcurrency()
     checkRustBlockTransformerFactory()
+    checkLoginBridgeMissingLibrary()
+    checkLoginBridgeStatusCodeMapping()
+    checkLoginBridgeErrorJsonCategoryMappingAndStubs()
+    checkLoginBridgeAttemptLifecycleAndPureConstructors()
+    checkLoginAndDecryptFaultDomainIsolation()
+    println("BridgeChecks OK: 11 checks passed (6 decrypt + 5 login)")
 }

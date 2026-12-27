@@ -1,0 +1,844 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::collections::{HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+
+use jni::JNIEnv;
+use jni::objects::{JObject, JString};
+use jni::sys::{jlong, jstring};
+use qqmusic_api::auth::{
+    mobile_qr_launch_url, oauth_callback_contract, oauth_callback_url_prefix,
+};
+use qqmusic_api::modules::login::{LoginApi, MobileLoginEvent};
+use qqmusic_api::{
+    CancellationToken, Client, Credential, NetworkErrorKind, OAuthLoginProvider, Platform, QmError,
+    QrLoginReason,
+};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+// 与 NativeLoginBindings 的状态码段严格配对（独立于解密面 0/-1/-2/-3）。
+// 正数保留给 attempt 编号，永不传出指针。
+pub(crate) const LOGIN_OK: jlong = 0;
+pub(crate) const STATUS_NETWORK: jlong = -10;
+pub(crate) const STATUS_CREDENTIAL_EXPIRED: jlong = -11;
+pub(crate) const STATUS_CREDENTIAL_REFRESH: jlong = -12;
+pub(crate) const STATUS_LOGIN_BUSINESS: jlong = -13;
+pub(crate) const STATUS_QR_FLOW: jlong = -14;
+pub(crate) const STATUS_CANCELLED: jlong = -15;
+pub(crate) const STATUS_PROTOCOL: jlong = -16;
+pub(crate) const STATUS_UNAVAILABLE: jlong = -17;
+
+const MAX_EVENT_QUEUE: usize = 128;
+
+/// 结构化错误载荷（经 `loginLastError` 返回，取后即清）。
+/// 不携带原始响应体、cookie 或令牌，仅暴露脱敏后的类别与错误码。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct LoginErrorPayload {
+    pub(crate) category: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) code: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+    pub(crate) retryable: bool,
+    pub(crate) message: String,
+}
+
+impl LoginErrorPayload {
+    fn new(
+        category: &str,
+        code: Option<i64>,
+        reason: Option<&str>,
+        retryable: bool,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            category: category.to_owned(),
+            code,
+            reason: reason.map(str::to_owned),
+            retryable,
+            message: message.into(),
+        }
+    }
+
+    fn not_wired(entry: &str) -> Self {
+        Self::new(
+            "protocol",
+            Some(STATUS_PROTOCOL),
+            Some("not_wired"),
+            false,
+            format!("not_wired: {entry} is stubbed in RB-1"),
+        )
+    }
+
+    fn protocol(message: impl Into<String>) -> Self {
+        Self::new("protocol", Some(STATUS_PROTOCOL), None, false, message)
+    }
+
+    fn unavailable(message: impl Into<String>) -> Self {
+        Self::new("unavailable", Some(STATUS_UNAVAILABLE), None, false, message)
+    }
+
+    fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| {
+            r#"{"category":"protocol","code":-16,"retryable":false,"message":"error serialization failed"}"#.to_owned()
+        })
+    }
+}
+
+/// 移动扫码事件 DTO；`credential` 直接复用库 `Credential` 的 serde wire 形态。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct LoginEvent {
+    #[serde(rename = "type")]
+    pub(crate) kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) code: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) credential: Option<Credential>,
+}
+
+impl LoginEvent {
+    #[allow(dead_code)]
+    pub(crate) fn from_mobile_event(
+        event: MobileLoginEvent,
+        credential: Option<Credential>,
+    ) -> Self {
+        match event {
+            MobileLoginEvent::Connected => Self {
+                kind: "connected".to_owned(),
+                code: None,
+                credential: None,
+            },
+            MobileLoginEvent::Subscribed => Self {
+                kind: "subscribed".to_owned(),
+                code: None,
+                credential: None,
+            },
+            MobileLoginEvent::Scanned => Self {
+                kind: "scanned".to_owned(),
+                code: None,
+                credential: None,
+            },
+            MobileLoginEvent::CredentialsParsed => Self {
+                kind: "credentials_parsed".to_owned(),
+                code: None,
+                credential: None,
+            },
+            MobileLoginEvent::Exchanging => Self {
+                kind: "exchanging".to_owned(),
+                code: None,
+                credential: None,
+            },
+            MobileLoginEvent::Exchanged => Self {
+                kind: "exchanged".to_owned(),
+                code: None,
+                credential,
+            },
+            MobileLoginEvent::Refused => Self {
+                kind: "refused".to_owned(),
+                code: None,
+                credential: None,
+            },
+            MobileLoginEvent::Expired => Self {
+                kind: "expired".to_owned(),
+                code: None,
+                credential: None,
+            },
+            MobileLoginEvent::Failure { code } => Self {
+                kind: "failed".to_owned(),
+                code,
+                credential: None,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OAuthCallbackContractJson {
+    host: &'static str,
+    path: &'static str,
+    login_type: &'static str,
+    surl: &'static str,
+    url_prefix: &'static str,
+}
+
+/// 单个登录 attempt 的隔离状态。
+/// - `client` 按 attempt 新建，不共享全局会话状态；
+/// - `qrsig` 仅存 Rust 槽内，随槽销毁时由 `Zeroizing` 清零，永不暴露给 Kotlin；
+/// - 桥内不持久化任何会话。
+pub(crate) struct AttemptState {
+    #[allow(dead_code)]
+    pub(crate) generation: u64,
+    #[allow(dead_code)]
+    pub(crate) client: Client,
+    pub(crate) cancellation: CancellationToken,
+    pub(crate) task_abort: Option<tokio::task::AbortHandle>,
+    pub(crate) qrsig: Option<Zeroizing<String>>,
+    pub(crate) events: VecDeque<LoginEvent>,
+    pub(crate) last_error: Option<LoginErrorPayload>,
+}
+
+impl AttemptState {
+    fn push_event(&mut self, event: LoginEvent) {
+        if self.events.len() >= MAX_EVENT_QUEUE {
+            self.events.pop_front();
+        }
+        self.events.push_back(event);
+    }
+}
+
+type AttemptSlot = Arc<Mutex<Option<AttemptState>>>;
+
+#[derive(Default)]
+struct AttemptRegistry {
+    last_id: jlong,
+    generation: u64,
+    slots: HashMap<jlong, AttemptSlot>,
+}
+
+// 登录域独立静态注册表，与解密面 SESSIONS 零共享。
+static ATTEMPTS: LazyLock<Mutex<AttemptRegistry>> = LazyLock::new(Mutex::default);
+
+// 非 attempt 级调用（如纯构造/刷新/探活/登出，或 attempt 创建前失败）的全局错误槽。
+static GLOBAL_LAST_ERROR: LazyLock<Mutex<Option<LoginErrorPayload>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+// 登录专用多线程 tokio 运行时，懒初始化；解密热路径永不触及。
+static LOGIN_RUNTIME: LazyLock<Result<tokio::runtime::Runtime, String>> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("elyms-login")
+        .enable_all()
+        .build()
+        .map_err(|err| format!("login runtime init failed: {err}"))
+});
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+fn ensure_runtime() -> Result<&'static tokio::runtime::Runtime, LoginErrorPayload> {
+    match LOGIN_RUNTIME.as_ref() {
+        Ok(rt) => Ok(rt),
+        Err(msg) => Err(LoginErrorPayload::unavailable(msg.clone())),
+    }
+}
+
+pub(crate) fn lookup_attempt(id: jlong) -> Option<AttemptSlot> {
+    if id <= 0 {
+        return None;
+    }
+    lock(&ATTEMPTS).slots.get(&id).cloned()
+}
+
+fn set_global_error(payload: LoginErrorPayload) {
+    *lock(&GLOBAL_LAST_ERROR) = Some(payload);
+}
+
+fn take_global_error() -> Option<LoginErrorPayload> {
+    lock(&GLOBAL_LAST_ERROR).take()
+}
+
+fn set_attempt_or_global_error(attempt_id: jlong, payload: LoginErrorPayload) {
+    if let Some(slot) = lookup_attempt(attempt_id) {
+        let mut guard = lock(&slot);
+        if let Some(state) = guard.as_mut() {
+            state.last_error = Some(payload);
+            return;
+        }
+    }
+    set_global_error(payload);
+}
+
+pub(crate) fn take_error(attempt_id: jlong) -> Option<LoginErrorPayload> {
+    if attempt_id == 0 {
+        return take_global_error();
+    }
+    let slot = lookup_attempt(attempt_id)?;
+    let mut guard = lock(&slot);
+    guard.as_mut().and_then(|state| state.last_error.take())
+}
+
+#[allow(dead_code)]
+pub(crate) fn push_attempt_event(attempt_id: jlong, event: LoginEvent) -> bool {
+    let Some(slot) = lookup_attempt(attempt_id) else {
+        return false;
+    };
+    let mut guard = lock(&slot);
+    let Some(state) = guard.as_mut() else {
+        return false;
+    };
+    state.push_event(event);
+    true
+}
+
+#[allow(dead_code)]
+pub(crate) fn store_attempt_qrsig(attempt_id: jlong, qrsig: Zeroizing<String>) -> bool {
+    let Some(slot) = lookup_attempt(attempt_id) else {
+        return false;
+    };
+    let mut guard = lock(&slot);
+    let Some(state) = guard.as_mut() else {
+        return false;
+    };
+    state.qrsig = Some(qrsig);
+    true
+}
+
+#[allow(dead_code)]
+pub(crate) fn map_qm_error(err: &QmError) -> (jlong, LoginErrorPayload) {
+    match err {
+        QmError::Network(net) if net.kind == NetworkErrorKind::Cancelled => (
+            STATUS_CANCELLED,
+            LoginErrorPayload::new(
+                "cancelled",
+                Some(STATUS_CANCELLED),
+                None,
+                false,
+                "login attempt cancelled",
+            ),
+        ),
+        QmError::Network(net) => (
+            STATUS_NETWORK,
+            LoginErrorPayload::new(
+                "network",
+                Some(STATUS_NETWORK),
+                Some(network_kind_str(net.kind)),
+                err.is_retryable(),
+                net.message.clone(),
+            ),
+        ),
+        QmError::CredentialExpired(msg) | QmError::CredentialInvalid(msg) => (
+            STATUS_CREDENTIAL_EXPIRED,
+            LoginErrorPayload::new(
+                "credential_expired",
+                Some(STATUS_CREDENTIAL_EXPIRED),
+                None,
+                false,
+                msg.clone(),
+            ),
+        ),
+        QmError::CredentialRefresh(msg) => (
+            STATUS_CREDENTIAL_REFRESH,
+            LoginErrorPayload::new(
+                "credential_refresh",
+                Some(STATUS_CREDENTIAL_REFRESH),
+                None,
+                false,
+                msg.clone(),
+            ),
+        ),
+        QmError::Login { message, code } => (
+            STATUS_LOGIN_BUSINESS,
+            LoginErrorPayload::new("login_business", Some(*code), None, false, message.clone()),
+        ),
+        QmError::QrLogin { reason } => (
+            STATUS_QR_FLOW,
+            LoginErrorPayload::new(
+                "qr_flow",
+                Some(STATUS_QR_FLOW),
+                Some(qr_reason_str(*reason)),
+                false,
+                format!("qr login outcome: {}", qr_reason_str(*reason)),
+            ),
+        ),
+        QmError::RateLimited => (
+            STATUS_LOGIN_BUSINESS,
+            LoginErrorPayload::new("login_business", Some(2001), None, true, "rate limited"),
+        ),
+        QmError::Http { status, .. } => {
+            if *status == 429 || *status >= 500 {
+                (
+                    STATUS_NETWORK,
+                    LoginErrorPayload::new(
+                        "network",
+                        Some(i64::from(*status)),
+                        None,
+                        true,
+                        format!("http error: status {status}"),
+                    ),
+                )
+            } else {
+                (
+                    STATUS_PROTOCOL,
+                    LoginErrorPayload::new(
+                        "protocol",
+                        Some(i64::from(*status)),
+                        None,
+                        false,
+                        format!("http error: status {status}"),
+                    ),
+                )
+            }
+        }
+        QmError::GlobalApi { code, .. } => (
+            STATUS_PROTOCOL,
+            LoginErrorPayload::new(
+                "protocol",
+                Some(*code),
+                None,
+                true,
+                format!("global api error (code {code})"),
+            ),
+        ),
+        QmError::CgiApi { code, .. } => {
+            if matches!(*code, 1000 | 104401 | 104400) {
+                (
+                    STATUS_CREDENTIAL_EXPIRED,
+                    LoginErrorPayload::new(
+                        "credential_expired",
+                        Some(*code),
+                        None,
+                        false,
+                        format!("credential expired (code {code})"),
+                    ),
+                )
+            } else {
+                (
+                    STATUS_LOGIN_BUSINESS,
+                    LoginErrorPayload::new(
+                        "login_business",
+                        Some(*code),
+                        None,
+                        err.is_retryable(),
+                        format!("cgi api error (code {code})"),
+                    ),
+                )
+            }
+        }
+        QmError::Protocol { stage, message } => (
+            STATUS_PROTOCOL,
+            LoginErrorPayload::new(
+                "protocol",
+                Some(STATUS_PROTOCOL),
+                Some(stage),
+                false,
+                message.clone(),
+            ),
+        ),
+        QmError::ApiData(msg)
+        | QmError::Deserialize(msg)
+        | QmError::JsonPath(msg)
+        | QmError::ValueError(msg)
+        | QmError::Other(msg) => (STATUS_PROTOCOL, LoginErrorPayload::protocol(msg.clone())),
+        QmError::SignatureRequired => (
+            STATUS_PROTOCOL,
+            LoginErrorPayload::new(
+                "protocol",
+                Some(2000),
+                None,
+                false,
+                "signature required (code 2000)",
+            ),
+        ),
+        QmError::Io(msg) => (
+            STATUS_NETWORK,
+            LoginErrorPayload::new("network", Some(STATUS_NETWORK), None, false, msg.clone()),
+        ),
+    }
+}
+
+#[allow(dead_code)]
+fn network_kind_str(kind: NetworkErrorKind) -> &'static str {
+    match kind {
+        NetworkErrorKind::Timeout => "timeout",
+        NetworkErrorKind::Connect => "connect",
+        NetworkErrorKind::Builder => "builder",
+        NetworkErrorKind::Redirect => "redirect",
+        NetworkErrorKind::Body => "body",
+        NetworkErrorKind::Cancelled => "cancelled",
+        NetworkErrorKind::Other => "other",
+    }
+}
+
+#[allow(dead_code)]
+fn qr_reason_str(reason: QrLoginReason) -> &'static str {
+    match reason {
+        QrLoginReason::Refused => "refused",
+        QrLoginReason::Timeout => "timeout",
+        QrLoginReason::MissingCredential => "missing_credential",
+        QrLoginReason::LoginFailed => "login_failed",
+        QrLoginReason::FlowEnded => "flow_ended",
+    }
+}
+
+fn attempt_create_impl() -> Result<jlong, jlong> {
+    if let Err(err) = ensure_runtime() {
+        set_global_error(err);
+        return Err(STATUS_UNAVAILABLE);
+    }
+    let client = Client::new(None, Some(Platform::Android)).map_err(|err| {
+        set_global_error(LoginErrorPayload::unavailable(format!(
+            "login client init failed: {err}"
+        )));
+        STATUS_UNAVAILABLE
+    })?;
+    let mut registry = lock(&ATTEMPTS);
+    let id = registry.last_id.checked_add(1).ok_or_else(|| {
+        set_global_error(LoginErrorPayload::protocol("login attempt id overflow"));
+        STATUS_PROTOCOL
+    })?;
+    let generation = registry.generation.wrapping_add(1);
+    registry.last_id = id;
+    registry.generation = generation;
+    let state = AttemptState {
+        generation,
+        client,
+        cancellation: CancellationToken::new(),
+        task_abort: None,
+        qrsig: None,
+        events: VecDeque::new(),
+        last_error: None,
+    };
+    registry.slots.insert(id, Arc::new(Mutex::new(Some(state))));
+    Ok(id)
+}
+
+fn attempt_cancel_impl(id: jlong) -> Result<jlong, jlong> {
+    let Some(slot) = lookup_attempt(id) else {
+        set_global_error(LoginErrorPayload::protocol("invalid login attempt"));
+        return Err(STATUS_PROTOCOL);
+    };
+    let mut guard = lock(&slot);
+    let Some(state) = guard.as_mut() else {
+        set_global_error(LoginErrorPayload::protocol("invalid login attempt"));
+        return Err(STATUS_PROTOCOL);
+    };
+    state.cancellation.cancel();
+    if let Some(abort) = state.task_abort.take() {
+        abort.abort();
+    }
+    Ok(LOGIN_OK)
+}
+
+fn attempt_destroy_impl(id: jlong) -> jlong {
+    if let Some(slot) = lookup_attempt(id) {
+        let mut guard = lock(&slot);
+        if let Some(mut state) = guard.take() {
+            state.cancellation.cancel();
+            if let Some(abort) = state.task_abort.take() {
+                abort.abort();
+            }
+            drop(state.qrsig.take());
+            state.events.clear();
+            state.last_error = None;
+            drop(state);
+        }
+        lock(&ATTEMPTS).slots.remove(&id);
+    }
+    LOGIN_OK
+}
+
+fn poll_events_impl(id: jlong) -> String {
+    let Some(slot) = lookup_attempt(id) else {
+        return "[]".to_owned();
+    };
+    let drained: Vec<LoginEvent> = {
+        let mut guard = lock(&slot);
+        let Some(state) = guard.as_mut() else {
+            return "[]".to_owned();
+        };
+        state.events.drain(..).collect()
+    };
+    if drained.is_empty() {
+        return "[]".to_owned();
+    }
+    serde_json::to_string(&drained).unwrap_or_else(|_| "[]".to_owned())
+}
+
+fn boundary_status(env: &JNIEnv, operation: impl FnOnce() -> Result<jlong, jlong>) -> jlong {
+    let result = catch_unwind(AssertUnwindSafe(operation)).unwrap_or_else(|_| {
+        set_global_error(LoginErrorPayload::protocol("panic in login jni boundary"));
+        Err(STATUS_PROTOCOL)
+    });
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+    result.unwrap_or_else(|status| status)
+}
+
+fn boundary_string(env: &mut JNIEnv, operation: impl FnOnce(&mut JNIEnv) -> String) -> jstring {
+    let text = catch_unwind(AssertUnwindSafe(|| operation(env))).unwrap_or_else(|_| {
+        let _ = env.exception_clear();
+        set_global_error(LoginErrorPayload::protocol("panic in login jni boundary"));
+        String::new()
+    });
+    match env.new_string(&text) {
+        Ok(jstr) => jstr.into_raw(),
+        Err(_) => {
+            let _ = env.exception_clear();
+            env.new_string("")
+                .map(JString::into_raw)
+                .unwrap_or(std::ptr::null_mut())
+        }
+    }
+}
+
+fn read_jstring(env: &mut JNIEnv, input: &JString) -> Result<String, LoginErrorPayload> {
+    if input.is_null() {
+        return Err(LoginErrorPayload::protocol("null string argument"));
+    }
+    let text = env
+        .get_string(input)
+        .map(String::from)
+        .map_err(|_| LoginErrorPayload::protocol("failed to read string argument"))?;
+    if env.exception_check().unwrap_or(true) {
+        let _ = env.exception_clear();
+        return Err(LoginErrorPayload::protocol("pending jni exception"));
+    }
+    Ok(text)
+}
+
+fn read_secret_jstring(
+    env: &mut JNIEnv,
+    input: &JString,
+) -> Result<Zeroizing<String>, LoginErrorPayload> {
+    read_jstring(env, input).map(Zeroizing::new)
+}
+
+// ---------------------------------------------------------------------------
+// JNI 导出：真实落地（attempt 生命周期 + 事件抽干 + 错误槽 + 纯构造三件）
+// ---------------------------------------------------------------------------
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginAttemptCreate(
+    env: JNIEnv,
+    _receiver: JObject,
+) -> jlong {
+    boundary_status(&env, attempt_create_impl)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginAttemptCancel(
+    env: JNIEnv,
+    _receiver: JObject,
+    attempt: jlong,
+) -> jlong {
+    boundary_status(&env, || attempt_cancel_impl(attempt))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginAttemptDestroy(
+    env: JNIEnv,
+    _receiver: JObject,
+    attempt: jlong,
+) -> jlong {
+    boundary_status(&env, || Ok(attempt_destroy_impl(attempt)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginPollEvents(
+    mut env: JNIEnv,
+    _receiver: JObject,
+    attempt: jlong,
+) -> jstring {
+    boundary_string(&mut env, |_| poll_events_impl(attempt))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginLastError(
+    mut env: JNIEnv,
+    _receiver: JObject,
+    attempt: jlong,
+) -> jstring {
+    boundary_string(&mut env, |_| {
+        take_error(attempt)
+            .map(|payload| payload.to_json())
+            .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginOAuthAuthorizeUrl(
+    mut env: JNIEnv,
+    _receiver: JObject,
+    state_hex32: JString,
+) -> jstring {
+    boundary_string(&mut env, |env| {
+        let state = match read_jstring(env, &state_hex32) {
+            Ok(s) => s,
+            Err(err) => {
+                set_global_error(err);
+                return String::new();
+            }
+        };
+        match LoginApi::build_oauth_mobile_authorize_url(OAuthLoginProvider::Qq, &state) {
+            Ok(Some(url)) => url.to_string(),
+            Ok(None) => {
+                set_global_error(LoginErrorPayload::protocol(
+                    "mobile oauth authorize url unavailable",
+                ));
+                String::new()
+            }
+            Err(err) => {
+                let (_, payload) = map_qm_error(&err);
+                set_global_error(payload);
+                String::new()
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginOAuthCallbackContract(
+    mut env: JNIEnv,
+    _receiver: JObject,
+) -> jstring {
+    boundary_string(&mut env, |_| {
+        let contract = oauth_callback_contract(OAuthLoginProvider::Qq);
+        let url_prefix = oauth_callback_url_prefix(OAuthLoginProvider::Qq);
+        let dto = OAuthCallbackContractJson {
+            host: contract.host,
+            path: contract.path,
+            login_type: contract.login_type,
+            surl: contract.surl,
+            url_prefix,
+        };
+        serde_json::to_string(&dto).unwrap_or_else(|_| {
+            set_global_error(LoginErrorPayload::protocol(
+                "failed to serialize oauth callback contract",
+            ));
+            String::new()
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginMobileQrLaunchUrl(
+    mut env: JNIEnv,
+    _receiver: JObject,
+    qrcode_id: JString,
+) -> jstring {
+    boundary_string(&mut env, |env| {
+        let identifier = match read_jstring(env, &qrcode_id) {
+            Ok(s) => s,
+            Err(err) => {
+                set_global_error(err);
+                return String::new();
+            }
+        };
+        match mobile_qr_launch_url(&identifier) {
+            Ok(url) => url,
+            Err(err) => {
+                let (_, payload) = map_qm_error(&err);
+                set_global_error(payload);
+                String::new()
+            }
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// JNI 导出：RB-1 立桩（全部返回 -16 / 空串并在错误 JSON 标明 not_wired）
+// ---------------------------------------------------------------------------
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginMobileQrCreate(
+    mut env: JNIEnv,
+    _receiver: JObject,
+    attempt: jlong,
+) -> jstring {
+    boundary_string(&mut env, |_| {
+        set_attempt_or_global_error(attempt, LoginErrorPayload::not_wired("loginMobileQrCreate"));
+        String::new()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginMobileQrRun(
+    env: JNIEnv,
+    _receiver: JObject,
+    attempt: jlong,
+    _timeout_ms: jlong,
+) -> jlong {
+    boundary_status(&env, || {
+        set_attempt_or_global_error(attempt, LoginErrorPayload::not_wired("loginMobileQrRun"));
+        Err(STATUS_PROTOCOL)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginDesktopQrCreate(
+    mut env: JNIEnv,
+    _receiver: JObject,
+    attempt: jlong,
+) -> jstring {
+    boundary_string(&mut env, |_| {
+        set_attempt_or_global_error(
+            attempt,
+            LoginErrorPayload::not_wired("loginDesktopQrCreate"),
+        );
+        String::new()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginDesktopQrPoll(
+    mut env: JNIEnv,
+    _receiver: JObject,
+    attempt: jlong,
+) -> jstring {
+    boundary_string(&mut env, |_| {
+        set_attempt_or_global_error(attempt, LoginErrorPayload::not_wired("loginDesktopQrPoll"));
+        String::new()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginOAuthExchange(
+    mut env: JNIEnv,
+    _receiver: JObject,
+    attempt: jlong,
+    code: JString,
+    cookie_header: JString,
+    _now_ms: jlong,
+) -> jstring {
+    boundary_string(&mut env, |env| {
+        // 入参即使用于立桩亦按惯例以 Zeroizing 包裹后立即销毁，不残留明文。
+        let _code = read_secret_jstring(env, &code).ok();
+        let _cookies = read_secret_jstring(env, &cookie_header).ok();
+        set_attempt_or_global_error(attempt, LoginErrorPayload::not_wired("loginOAuthExchange"));
+        String::new()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginRefresh(
+    mut env: JNIEnv,
+    _receiver: JObject,
+    credential_json: JString,
+) -> jstring {
+    boundary_string(&mut env, |env| {
+        let _cred = read_secret_jstring(env, &credential_json).ok();
+        set_global_error(LoginErrorPayload::not_wired("loginRefresh"));
+        String::new()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginCheckExpired(
+    mut env: JNIEnv,
+    _receiver: JObject,
+    credential_json: JString,
+) -> jlong {
+    let _cred = read_secret_jstring(&mut env, &credential_json).ok();
+    boundary_status(&env, || {
+        set_global_error(LoginErrorPayload::not_wired("loginCheckExpired"));
+        Err(STATUS_PROTOCOL)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginLogout(
+    mut env: JNIEnv,
+    _receiver: JObject,
+    credential_json: JString,
+) -> jlong {
+    let _cred = read_secret_jstring(&mut env, &credential_json).ok();
+    boundary_status(&env, || {
+        set_global_error(LoginErrorPayload::not_wired("loginLogout"));
+        Err(STATUS_PROTOCOL)
+    })
+}
