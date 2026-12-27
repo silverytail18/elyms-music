@@ -21,3 +21,4 @@
 - 2026-12-27 18:41 CST **放行记录（第二十任）**：apr_e0113195ad4ff777——只读工具链盘点（which curl/git/javac/python3、find libjvm、ls .rustup/.cargo/.sdkman 目录、dpkg -l 工具链过滤），RB-1 简报范围内，无写入，本任 approve 放行（allow-once）。worker 仍在环境探测阶段（三连只读探测，尚未动代码）。
 - 2026-12-27 18:44 CST **提示关闭记录**：apr_6c48357d9232fd7a（worktree 内只读读 source-api 源码）在本任 approve 抵达前已关闭，Orca 记 outcome.by=unknown（非本任放行、不归名）；worker 随即恢复 activity=working，本任继续盯梢。
 - 2026-12-27 18:46 CST **放行记录（第二十任）**：apr_d67e2617032e555e——只读定位独立 Rust 工具链（/root/orca-scratch）与 kotlin-compiler（/root/.gradle），RB-1 简报范围内，无写入，本任 approve 放行（allow-once）。
+- 2026-12-27 18:48 CST **放行记录（第二十任）**：apr_137ae2de268096d1——只读查看 /root/orca-scratch/qm-api-rs-audit-b2 独立工具链（rustc/cargo 1.100.1）目录、会话 PATH 指向之并打印版本，RB-1 简报范围内，无写入，本任 approve 放行（allow-once）。
