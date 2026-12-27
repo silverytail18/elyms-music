@@ -64,3 +64,4 @@
 - 2026-12-28 00:3x CST **放行记录（第二十五任）**：apr_e9459478c72742a7——件一落码：python3 heredoc 脚本（267 行、界面隐藏）改 worktree 内 `rust-bridge/native/elyms-bridge/src/login.rs`（loginRefresh/loginCheckExpired 实装），目标文件与机制在 RB-2 简报面内、无凭据、无外推，本任 approve 放行（allow-once）；**脚本全文留待拣入时 diff 全文审读兜底（沿第二十一任 heredoc 处置口径）**。
 - 2026-12-28 00:3x CST **放行记录（第二十五任）**：apr_71b1e1b50109b096——件一落码续步：python3 heredoc 脚本（539 行、界面隐藏）整理 login.rs（避免双重 JSON 解析、保留可测入口），目标文件在简报面内、无凭据、无外推，本任 approve 放行（allow-once）；全文留待拣入 diff 审读兜底。
 - 2026-12-28 00:4x CST **放行记录（第二十五任）**：apr_52b4af06a3f360b7——自检环境设置（PATH 借 RB-1 scratch 的 sysroot 工具链、自有 scratch 建 target 目录，6 行隐藏为同批环境/测试命令），写入仅限 worker 自有 scratch、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。worktree 实况：login.rs、tests.rs 已改（件一落码中）。
+- 2026-12-28 00:4x CST **放行记录（第二十五任）**：apr_c93054fb2ef64f56——件一 host 自检环境与命令续批（独立工具链 cargo 路径 + 自有 scratch target，8 行隐藏为同批自检命令），写入仅限 scratch、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
