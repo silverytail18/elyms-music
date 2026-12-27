@@ -34,3 +34,4 @@
 - 2026-12-27 19:10 CST **放行记录（第二十一任）**：apr_9944192183d0b4f0——件二 Kotlin 门面本体以 shell 落盘 rust-bridge/src/main/kotlin/my/elyms/music/rustbridge/NativeLoginBindings.kt（简报明列文件面），worktree 内写入、无凭据，本任 approve 放行；全文留待拣入 diff 审读。
 - 2026-12-27 19:15 CST **放行记录（第二十一任）**：apr_d8ff1eb8f354b9ce——件二合成自检命令：以独立 kotlinc（gradle 缓存 compiler-embeddable/stdlib jar）在 worker scratch 编译并运行 :rust-bridge Kotlin 门面 JVM 测试，简报许可的非 Gradle 自查、无凭据，本任 approve 放行。
 - 2026-12-27 19:20 CST **放行记录（第二十一任）**：apr_ab7c02665c22cf14——件二合成自检续跑（独立 kotlinc 编译/运行 :rust-bridge JVM 测试，stdlib jar 定位口径微调），与 apr_d8ff1eb8 同范围、无凭据，本任 approve 放行。
+- 2026-12-27 19:25 CST **放行记录（第二十一任）**：apr_40bf19f0023321ad——件二合成自检组合命令（shell 落盘 :rust-bridge JVM 测试源码 + 独立 kotlinc 编译运行），限 worktree/scratch 内、无凭据，本任 approve 放行；落盘全文留待拣入 diff 审读。
