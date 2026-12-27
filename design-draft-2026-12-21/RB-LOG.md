@@ -85,3 +85,4 @@
 - 2026-12-28 02:0x CST **放行记录（第二十五任）**：apr_38b131bb633b2304——件二落码修订：python3 heredoc 脚本（47 行隐藏）改 worktree 内 data/account/SessionRefreshCoordinator.kt，目标在简报面内、无凭据，本任 approve 放行（allow-once）；全文留待拣入 diff 审读。
 - 2026-12-28 02:0x CST **放行记录（第二十五任）**：apr_76e1e2fea4075465——独立 kotlinc 合成自检续跑（修订后复验批次，68 行隐藏），产物仅入自有 scratch、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
 - 2026-12-28 02:0x CST **放行记录（第二十五任）**：apr_677bb3f08d41c269——测试修订：python3 heredoc 脚本（52 行隐藏）改 worktree 内 data 测试 SessionRefreshAndMigrationTest.kt，目标在简报面内、无凭据，本任 approve 放行（allow-once）；全文留待拣入 diff 审读。
+- 2026-12-28 02:0x CST **放行记录（第二十五任）**：apr_376c96d5e51d9983——独立 kotlinc 合成自检续跑（测试修订后复验批次，101 行隐藏），产物仅入自有 scratch、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
