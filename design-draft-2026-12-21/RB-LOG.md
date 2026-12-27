@@ -59,3 +59,4 @@
 - 2026-12-28 00:0x CST **放行记录（第二十五任）**：apr_f09a0fc3b0a710b2——会话 PATH 指向独立工具链（/root/orca-scratch/qm-api-rs-audit-b2 的 rustc/cargo 1.100.1）并打印版本，无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。worker 已定位到 RB-1 已证工具链路径，工具链定位阶段收口。
 - 2026-12-28 00:1x CST **放行记录（第二十五任）**：apr_fea23b5ae7e5d793——只读定位（ls .cache/.local/share/RB-1 worktree 桥目录清单 + find agy 自有 brain 目录 rust/cargo 文件名），无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
 - 2026-12-28 00:1x CST **放行记录（第二十五任）**：apr_544dacef781fdf2d——只读查看（cat source-api/build.gradle.kts + diff data/source 两份 gradle.lockfile），worktree 内、无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。worker 已通读 qm-api-rs 侧 request.rs/login.rs/client.rs 等 15 文件，进入设计落点勘查。
+- 2026-12-28 00:2x CST **放行记录（第二十五任）**：apr_6aa67248891b76ae——只读 jar 定位（find gradle 缓存/系统路径的 stdlib/compiler/serialization/coroutines/junit/android.jar 清单，供独立 kotlinc 合成自检），无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
