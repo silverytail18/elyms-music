@@ -52,3 +52,4 @@
 - 2026-12-27 23:2x CST **放行记录（第二十五任）**：apr_a0c824c8640d19ad——只读勘查（find cargo git checkouts 目录名定位 qqmusic-api 检出 + grep worktree 源码 AccountPort/AccountRuntime/过期文案引用），无写入、不读凭据文件，RB-2 简报范围内，本任 approve 放行（allow-once）。
 - 2026-12-27 23:3x CST **放行记录（第二十五任）**：apr_6ad498eb8f891850——只读定位（find qm-api-rs 检出目录 + gradle 缓存中 kotlin/serialization/coroutines/junit 等 jar 清单，供独立 kotlinc 合成自检），无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
 - 2026-12-27 23:4x CST **放行记录（第二十五任）**：apr_fd064ce7f0eb80e5——只读盘点（ls/git log E3 审计独立工具链副本、gradle 缓存 jar 清单、which 工具链），无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
+- 2026-12-27 23:4x CST **放行记录（第二十五任）**：apr_bdc8ed407769bc5a——只读定位（ls scratch/cargo 目录、find 库源码文件名 login.rs/request.rs/error.rs、gradle 缓存 jar 清单），无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。worker 仍在环境/源码定位阶段，尚未落码。
