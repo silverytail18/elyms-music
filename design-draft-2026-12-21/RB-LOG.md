@@ -54,3 +54,4 @@
 - 2026-12-27 23:4x CST **放行记录（第二十五任）**：apr_fd064ce7f0eb80e5——只读盘点（ls/git log E3 审计独立工具链副本、gradle 缓存 jar 清单、which 工具链），无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
 - 2026-12-27 23:4x CST **放行记录（第二十五任）**：apr_bdc8ed407769bc5a——只读定位（ls scratch/cargo 目录、find 库源码文件名 login.rs/request.rs/error.rs、gradle 缓存 jar 清单），无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。worker 仍在环境/源码定位阶段，尚未落码。
 - 2026-12-27 23:5x CST **放行记录（第二十五任）**：apr_a14bce9b4c8c6f4d——只读工具链定位（env + ls cargo git checkouts + find cargo/rustc/cargo-clippy 二进制），输出仅入 worker 自有终端、无外传、无写入，RB-2 简报范围内（沿第二十任 env 探测放行先例），本任 approve 放行（allow-once）。
+- 2026-12-27 23:5x CST **放行记录（第二十五任）**：apr_7d8dea3791d47726——只读工具链定位（ls 独立工具链 cache 目录、find cargo/rustc/clippy-driver/libjvm.so 路径），无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
