@@ -80,12 +80,19 @@ class SettingsUiController(
                 return
             }
             val (limitBytes, accountSnapshot) = loaded
+            val accountUi = mapAccountSnapshot(accountSnapshot)
+            val expiredNotice = if (accountUi is AccountUiState.LoggedOut) {
+                accountPort.sessionExpiredNotice()
+            } else {
+                null
+            }
             _state.value = SettingsUiState(
                 activeScope = targetScope,
                 content = SettingsContentState.Ready(
                     scope = targetScope,
                     cache = CacheUiState(limitBytes = limitBytes),
-                    account = mapAccountSnapshot(accountSnapshot),
+                    account = accountUi,
+                    accountErrorMessage = expiredNotice,
                 ),
             )
         }

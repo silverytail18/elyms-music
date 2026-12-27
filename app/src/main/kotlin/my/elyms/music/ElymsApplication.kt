@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import my.elyms.music.data.account.AccountRuntime
+import my.elyms.music.data.account.AccountSessionStatus
 import my.elyms.music.data.account.OAuthLogin
 import my.elyms.music.data.catalog.musicCatalog
 import my.elyms.music.data.lyrics.publicLyrics
@@ -59,6 +60,7 @@ class ElymsApplication : Application(), PlaybackOwner {
     internal val ports = MutableStateFlow<EnginePorts?>(null)
     internal val accounts = object : AccountPort {
         override suspend fun current() = accountServices?.accounts?.current()
+        override fun sessionExpiredNotice() = accountServices?.accounts?.sessionExpiredNotice()
 
         override suspend fun logout(expected: AccountScope) {
             withContext(Dispatchers.Main.immediate) {
@@ -114,6 +116,13 @@ class ElymsApplication : Application(), PlaybackOwner {
             override val lyrics = runtime.lyrics
             override fun sources(scope: AccountScope): PlaybackSourcePort = runtime.sources(scope)
         })
+        main.launch {
+            runtime.sessionStatus.collect { status ->
+                if (status is AccountSessionStatus.Expired) {
+                    refresh()
+                }
+            }
+        }
     }
 
     override fun onEngineChanged(engine: PlaybackEngine?) {

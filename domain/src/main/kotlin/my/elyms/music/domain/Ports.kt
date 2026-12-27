@@ -28,6 +28,8 @@ data class Library<T>(val scope: AccountScope, val capturedAtMs: Long, val items
 interface AccountPort {
     suspend fun current(): AccountSnapshot?
     suspend fun logout(expected: AccountScope)
+    /** 当最近一次会话因凭据过期或老会话降级而失效时返回脱敏提示文案，否则为 null。 */
+    fun sessionExpiredNotice(): String? = null
 }
 
 interface CatalogPort {

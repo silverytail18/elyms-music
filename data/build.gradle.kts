@@ -25,6 +25,7 @@ android {
 dependencies {
     implementation(project(":domain"))
     implementation(project(":source-api"))
+    implementation(project(":rust-bridge"))
     implementation(libs.serialization.json)
     implementation(libs.okhttp)
     implementation(libs.coroutines.android)

@@ -19,9 +19,13 @@ class AccountUnavailableException : IllegalStateException("Account state unavail
  * 无法确认活动会话有效性时抛出脱敏 [AccountUnavailableException]，避免宿主误判退出销毁数据。
  */
 internal class VaultAccountPort(
-    private val vaultProvider: () -> AccountVault
+    private val vaultProvider: () -> AccountVault,
+    private val sessionCoordinator: SessionRefreshCoordinator? = null
 ) : AccountPort {
-    constructor(vault: AccountVault) : this({ vault })
+    constructor(
+        vault: AccountVault,
+        sessionCoordinator: SessionRefreshCoordinator? = null
+    ) : this({ vault }, sessionCoordinator)
 
     private val verifiedNicknames = ConcurrentHashMap<String, String>()
 
@@ -30,7 +34,12 @@ internal class VaultAccountPort(
         if (account.isNotBlank() && clean.isNotEmpty()) {
             verifiedNicknames[account] = clean
         }
+        if (account.isNotBlank()) {
+            sessionCoordinator?.onNewLoginCommitted(account)
+        }
     }
+
+    override fun sessionExpiredNotice(): String? = sessionCoordinator?.sessionExpiredNotice()
 
     fun currentScope(): AccountScope? {
         val vault = try {
@@ -45,6 +54,7 @@ internal class VaultAccountPort(
         }
         val account = active.accountKey?.takeIf { it.isNotBlank() } ?: return null
         if (active.state != State.ACTIVE || active.generation <= 0L) return null
+        if (sessionCoordinator?.isGenerationDegraded(active.generation) == true) return null
         return AccountScope(account, active.generation)
     }
 
@@ -61,6 +71,7 @@ internal class VaultAccountPort(
                 return null
             }
             if (active.state == State.INACTIVE) return null
+            if (sessionCoordinator?.isGenerationDegraded(active.generation) == true) return null
             val account = active.accountKey?.takeIf { it.isNotBlank() } ?: return null
             if (active.generation <= 0L) return null
 
@@ -89,6 +100,10 @@ internal class VaultAccountPort(
     }
 
     override suspend fun current(): AccountSnapshot? {
+        // 触发点 1（启动/恢复探活）+ 件三（老会话一次性接管迁移）：
+        // 首次恢复会话时执行一次性接管或 checkExpired 探活；-11 降级则返回 null，网络失败保留会话。
+        sessionCoordinator?.ensureRecoveredOnStartup()
+
         repeat(MAX_READ_ATTEMPTS) {
             val vault = try {
                 vaultProvider()
@@ -101,6 +116,7 @@ internal class VaultAccountPort(
                 throw AccountUnavailableException()
             }
             if (active.state == State.INACTIVE) return null
+            if (sessionCoordinator?.isGenerationDegraded(active.generation) == true) return null
 
             val account = active.accountKey?.takeIf { it.isNotBlank() }
                 ?: throw AccountUnavailableException()
@@ -115,8 +131,10 @@ internal class VaultAccountPort(
                 throw AccountUnavailableException()
             }
             if (borrowed) {
+                val scope = AccountScope(account, active.generation)
+                sessionCoordinator?.onActiveObserved(scope)
                 val nickname = verifiedNicknames[account] ?: storedNickname ?: account
-                return AccountSnapshot(AccountScope(account, active.generation), nickname)
+                return AccountSnapshot(scope, nickname)
             }
             // 借用期间指针发生变化（刷新、切号或退出），重读并再次核验，不把换代竞争当成访客。
         }
@@ -137,6 +155,7 @@ internal class VaultAccountPort(
         ) { "Account scope mismatch" }
         check(vault.logout(expected.generation)) { "Account logout rejected" }
         verifiedNicknames.remove(expected.accountKey)
+        sessionCoordinator?.onExplicitLogout(expected.generation)
     }
 
     private companion object {
