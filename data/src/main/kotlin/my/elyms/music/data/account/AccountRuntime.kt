@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.StateFlow
 import my.elyms.music.data.catalog.musicCatalog
 import my.elyms.music.data.lyrics.MusicuLyrics
 import my.elyms.music.data.protocol.PlaybackApi
@@ -19,6 +20,8 @@ import my.elyms.music.domain.LyricsPort
 import my.elyms.music.domain.MusicCatalog
 import my.elyms.music.domain.QrLoginPort
 import my.elyms.music.domain.Refusal
+import my.elyms.music.rustbridge.LoginBridge
+import my.elyms.music.rustbridge.RustLoginBridge
 import my.elyms.music.sourceapi.PlaybackSourcePort
 import my.elyms.music.sourceapi.PreparedPlayback
 
@@ -144,8 +147,12 @@ class AccountRuntime internal constructor(
     private val oauthLoginFactory: () -> OAuthLogin,
     val catalog: MusicCatalog,
     val lyrics: LyricsPort,
-    private val playbackSourcesFactory: (AccountScope) -> PlaybackSourcePort
+    private val playbackSourcesFactory: (AccountScope) -> PlaybackSourcePort,
+    internal val sessionCoordinator: SessionRefreshCoordinator
 ) {
+    /** 可断言/可订阅的会话健康与降级状态（区分网络临时失败保留与凭据过期降级）。 */
+    val sessionStatus: StateFlow<AccountSessionStatus>
+        get() = sessionCoordinator.status
     private var currentQr: QrLoginMachine? = null
 
     /** 登录页可重建。串行检查和替换，避免并发入口各自启动一单。 */
@@ -191,14 +198,19 @@ class AccountRuntime internal constructor(
             store = FileVaultStore(vaultDirectory),
             keysFactory = { AndroidKeys().apply { ensureLoaded() } },
             workerScope = workerScope,
-            onCorruptedRecovery = onCorruptedRecovery
+            onCorruptedRecovery = onCorruptedRecovery,
+            loginBridge = RustLoginBridge(),
+            migrationMarker = FileMigrationMarkerStore(vaultDirectory)
         )
 
         internal fun createInternal(
             store: VaultStore,
             keysFactory: () -> KeyProvider,
             workerScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-            onCorruptedRecovery: () -> Unit = {}
+            onCorruptedRecovery: () -> Unit = {},
+            loginBridge: LoginBridge = RustLoginBridge(),
+            migrationMarker: MigrationMarkerStore = MemoryMigrationMarkerStore(),
+            nowEpochMs: () -> Long = System::currentTimeMillis
         ): AccountRuntime {
             val holder = VaultHolder(
                 store = store,
@@ -218,7 +230,10 @@ class AccountRuntime internal constructor(
                 vaultHolder = holder,
                 sender = sender,
                 socketFactory = socketFactory,
-                workerScope = workerScope
+                workerScope = workerScope,
+                loginBridge = loginBridge,
+                migrationMarker = migrationMarker,
+                nowEpochMs = nowEpochMs
             )
         }
 
@@ -230,7 +245,10 @@ class AccountRuntime internal constructor(
             now: () -> Long = { android.os.SystemClock.elapsedRealtime() },
             spec: PollSpec = PollSpec(),
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-            sourceProvider: PlaybackSourceProvider? = loadTrustedSourceProvider()
+            sourceProvider: PlaybackSourceProvider? = loadTrustedSourceProvider(),
+            loginBridge: LoginBridge = RustLoginBridge(),
+            migrationMarker: MigrationMarkerStore = MemoryMigrationMarkerStore(),
+            nowEpochMs: () -> Long = System::currentTimeMillis
         ): AccountRuntime = assemble(
             vaultProvider = { vault },
             sender = sender,
@@ -239,7 +257,10 @@ class AccountRuntime internal constructor(
             now = now,
             spec = spec,
             ioDispatcher = ioDispatcher,
-            sourceProvider = sourceProvider
+            sourceProvider = sourceProvider,
+            loginBridge = loginBridge,
+            migrationMarker = migrationMarker,
+            nowEpochMs = nowEpochMs
         )
 
         internal fun assemble(
@@ -250,7 +271,10 @@ class AccountRuntime internal constructor(
             now: () -> Long = { android.os.SystemClock.elapsedRealtime() },
             spec: PollSpec = PollSpec(),
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-            sourceProvider: PlaybackSourceProvider? = loadTrustedSourceProvider()
+            sourceProvider: PlaybackSourceProvider? = loadTrustedSourceProvider(),
+            loginBridge: LoginBridge = RustLoginBridge(),
+            migrationMarker: MigrationMarkerStore = MemoryMigrationMarkerStore(),
+            nowEpochMs: () -> Long = System::currentTimeMillis
         ): AccountRuntime = assemble(
             vaultProvider = vaultHolder::getOrInit,
             sender = sender,
@@ -259,7 +283,10 @@ class AccountRuntime internal constructor(
             now = now,
             spec = spec,
             ioDispatcher = ioDispatcher,
-            sourceProvider = sourceProvider
+            sourceProvider = sourceProvider,
+            loginBridge = loginBridge,
+            migrationMarker = migrationMarker,
+            nowEpochMs = nowEpochMs
         )
 
         private fun assemble(
@@ -270,13 +297,22 @@ class AccountRuntime internal constructor(
             now: () -> Long,
             spec: PollSpec,
             ioDispatcher: CoroutineDispatcher,
-            sourceProvider: PlaybackSourceProvider?
+            sourceProvider: PlaybackSourceProvider?,
+            loginBridge: LoginBridge,
+            migrationMarker: MigrationMarkerStore,
+            nowEpochMs: () -> Long
         ): AccountRuntime {
-            val accountPort = VaultAccountPort(vaultProvider)
+            val sessionCoordinator = SessionRefreshCoordinator(
+                vaultProvider = vaultProvider,
+                loginBridge = loginBridge,
+                migrationMarker = migrationMarker,
+                nowEpochMs = nowEpochMs
+            )
+            val accountPort = VaultAccountPort(vaultProvider, sessionCoordinator)
             val probe = MusicuCandidateProbe(sender)
             val verifier = CandidateVerifier(probe)
             val authorized: (AccountScope) -> Post = { scope ->
-                AuthorizedPost(vaultProvider, scope, sender, ioDispatcher)
+                AuthorizedPost(vaultProvider, scope, sender, ioDispatcher, sessionCoordinator)
             }
             val catalog = musicCatalog(accountPort::catalogOwner, authorized)
             val lyrics = MusicuLyrics(accountPort::currentScope, authorized)
@@ -307,7 +343,8 @@ class AccountRuntime internal constructor(
                 },
                 catalog = catalog,
                 lyrics = lyrics,
-                playbackSourcesFactory = sourcesFactory
+                playbackSourcesFactory = sourcesFactory,
+                sessionCoordinator = sessionCoordinator
             )
         }
     }

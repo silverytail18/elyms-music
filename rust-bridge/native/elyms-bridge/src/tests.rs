@@ -19,9 +19,10 @@ use super::login::{
     Java_my_elyms_music_rustbridge_NativeLoginBindings_loginOAuthExchange as login_oauth_exchange,
     Java_my_elyms_music_rustbridge_NativeLoginBindings_loginPollEvents as login_poll_events,
     Java_my_elyms_music_rustbridge_NativeLoginBindings_loginRefresh as login_refresh,
-    LOGIN_OK, LoginErrorPayload, LoginEvent, STATUS_CANCELLED, STATUS_CREDENTIAL_EXPIRED,
-    STATUS_CREDENTIAL_REFRESH, STATUS_LOGIN_BUSINESS, STATUS_NETWORK, STATUS_PROTOCOL,
-    STATUS_QR_FLOW, lookup_attempt, map_qm_error, push_attempt_event, store_attempt_qrsig,
+    LOGIN_CHECK_EXPIRED, LOGIN_OK, LoginErrorPayload, LoginEvent, STATUS_CANCELLED,
+    STATUS_CREDENTIAL_EXPIRED, STATUS_CREDENTIAL_REFRESH, STATUS_LOGIN_BUSINESS, STATUS_NETWORK,
+    STATUS_PROTOCOL, STATUS_QR_FLOW, check_expired_with_client, lookup_attempt, map_qm_error,
+    push_attempt_event, refresh_credential_with_client, store_attempt_qrsig,
 };
 use super::{
     INVALID_INPUT, INVALID_SESSION, Java_my_elyms_music_rustbridge_NativeBindings_create as create,
@@ -293,30 +294,7 @@ fn login_error_slot_clear_on_read_and_stubs_report_not_wired() {
     assert!(p2.message.contains("loginMobileQrRun"));
     assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt)).is_empty());
 
-    // 2. 非 attempt 级立桩（走全局错误槽 attempt=0，取后即清）
-    let refresh_raw = login_refresh(current(), JObject::null(), new_jstring(&mut env, "{}"));
-    assert!(read_returned_jstring(&mut env, refresh_raw).is_empty());
-    let g1: LoginErrorPayload = serde_json::from_str(&read_returned_jstring(
-        &mut env,
-        login_last_error(current(), JObject::null(), 0),
-    ))
-    .unwrap();
-    assert_eq!(g1.reason.as_deref(), Some("not_wired"));
-    assert_eq!(g1.code, Some(STATUS_PROTOCOL));
-    assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), 0)).is_empty());
-
-    assert_eq!(
-        login_check_expired(current(), JObject::null(), new_jstring(&mut env, "{}")),
-        STATUS_PROTOCOL
-    );
-    let g2: LoginErrorPayload = serde_json::from_str(&read_returned_jstring(
-        &mut env,
-        login_last_error(current(), JObject::null(), 0),
-    ))
-    .unwrap();
-    assert_eq!(g2.reason.as_deref(), Some("not_wired"));
-    assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), 0)).is_empty());
-
+    // 2. 非 attempt 级仍立桩项（loginLogout 仍在 RB-2 保持立桩，走全局错误槽 attempt=0，取后即清）
     assert_eq!(
         login_logout(current(), JObject::null(), new_jstring(&mut env, "{}")),
         STATUS_PROTOCOL
@@ -327,6 +305,7 @@ fn login_error_slot_clear_on_read_and_stubs_report_not_wired() {
     ))
     .unwrap();
     assert_eq!(g3.reason.as_deref(), Some("not_wired"));
+    assert_eq!(g3.code, Some(STATUS_PROTOCOL));
     assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), 0)).is_empty());
 
     assert_eq!(login_attempt_destroy(current(), JObject::null(), attempt), LOGIN_OK);
@@ -495,4 +474,364 @@ fn qm_error_status_mapping_covers_login_codes() {
         .0,
         STATUS_CANCELLED
     );
+}
+
+
+struct MockApiTransport {
+    handler: Box<
+        dyn Fn(qqmusic_api::TransportRequest) -> qqmusic_api::Result<qqmusic_api::TransportResponse>
+            + Send
+            + Sync,
+    >,
+}
+
+impl MockApiTransport {
+    fn new<F>(f: F) -> std::sync::Arc<Self>
+    where
+        F: Fn(qqmusic_api::TransportRequest) -> qqmusic_api::Result<qqmusic_api::TransportResponse>
+            + Send
+            + Sync
+            + 'static,
+    {
+        std::sync::Arc::new(Self {
+            handler: Box::new(f),
+        })
+    }
+}
+
+impl qqmusic_api::ApiTransport for MockApiTransport {
+    fn execute<'life0, 'async_trait>(
+        &'life0 self,
+        request: qqmusic_api::TransportRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = qqmusic_api::Result<qqmusic_api::TransportResponse>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        // Platform::Android 会先调用 music.getSession.session.GetSession 申请临时 session，
+        // 本地桩在业务请求前自动应答该握手请求，网络错误用例除外（由调用方决定是否拦截）。
+        if let qqmusic_api::HttpBody::Json(ref body) = request.body
+            && body["req_0"]["module"] == "music.getSession.session"
+            && body["req_0"]["method"] == "GetSession"
+        {
+            let resp = mock_json_response(
+                &request.url,
+                serde_json::json!({
+                    "code": 0,
+                    "req_0": {
+                        "code": 0,
+                        "data": { "session": { "uid": "synthetic-uid", "sid": "synthetic-sid" } }
+                    }
+                }),
+            );
+            return Box::pin(async move { Ok(resp) });
+        }
+        let res = (self.handler)(request);
+        Box::pin(async move { res })
+    }
+}
+
+fn mock_json_response(url: &str, body: serde_json::Value) -> qqmusic_api::TransportResponse {
+    qqmusic_api::TransportResponse {
+        status: 200,
+        final_url: url.to_owned(),
+        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+        body: serde_json::to_vec(&body).unwrap(),
+    }
+}
+
+fn synthetic_valid_qq_cred_json() -> String {
+    serde_json::json!({
+        "musicid": 987654,
+        "str_musicid": "987654",
+        "encrypt_uin": "SYNTHETIC_EUIN",
+        "musickey": "SYNTHETIC_MKEY_OLD",
+        "refresh_key": "SYNTHETIC_RKEY_OLD",
+        "refresh_token": "SYNTHETIC_RTOK_OLD",
+        "access_token": "SYNTHETIC_ATOK_OLD",
+        "openid": "SYNTHETIC_OPENID",
+        "musickey_create_time": 1700000000,
+        "key_expires_in": 259200,
+        "expired_at": 1700259200,
+        "login_type": 2
+    })
+    .to_string()
+}
+
+#[test]
+fn login_refresh_rejects_malformed_and_incomplete_credentials_via_jni() {
+    let _guard = TEST_VM.attach_current_thread().unwrap();
+    let current = || TEST_VM.get_env().unwrap();
+    let mut env = current();
+
+    // 1. 空串 / 非法 JSON（不得回显任何敏感片段）
+    for bad in ["", "   ", r#"{"musickey":"TOP_SECRET_MUST_NOT_ECHO""#] {
+        let raw = login_refresh(current(), JObject::null(), new_jstring(&mut env, bad));
+        assert!(read_returned_jstring(&mut env, raw).is_empty());
+        let err_json =
+            read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), 0));
+        let payload: LoginErrorPayload = serde_json::from_str(&err_json).unwrap();
+        assert_eq!(payload.category, "protocol");
+        assert_eq!(payload.code, Some(STATUS_PROTOCOL));
+        assert!(payload.reason.is_none(), "wired entry must not report not_wired");
+        assert!(!payload.message.contains("TOP_SECRET_MUST_NOT_ECHO"));
+        assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), 0)).is_empty());
+    }
+
+    // 2. 关键字段缺失（不发网即拦截）：缺 musickey / 缺 openid / 缺 refresh_token / 缺 refresh_key / 微信缺 unionid
+    let incomplete_cases = [
+        serde_json::json!({"musicid": 100, "openid": "o", "refresh_token": "rt", "refresh_key": "rk", "login_type": 2}),
+        serde_json::json!({"musicid": 100, "musickey": "mk", "refresh_token": "rt", "refresh_key": "rk", "login_type": 2}),
+        serde_json::json!({"musicid": 100, "musickey": "mk", "openid": "o", "refresh_key": "rk", "login_type": 2}),
+        serde_json::json!({"musicid": 100, "musickey": "mk", "openid": "o", "refresh_token": "rt", "login_type": 2}),
+        serde_json::json!({"musicid": 100, "musickey": "mk", "openid": "o", "refresh_token": "rt", "refresh_key": "rk", "login_type": 1}),
+    ];
+    for case in incomplete_cases {
+        let raw = login_refresh(
+            current(),
+            JObject::null(),
+            new_jstring(&mut env, &case.to_string()),
+        );
+        assert!(read_returned_jstring(&mut env, raw).is_empty());
+        let err_json =
+            read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), 0));
+        let payload: LoginErrorPayload = serde_json::from_str(&err_json).unwrap();
+        assert_eq!(payload.category, "protocol");
+        assert_eq!(payload.code, Some(STATUS_PROTOCOL));
+        assert!(payload.message.contains("missing required"));
+    }
+}
+
+#[test]
+fn login_check_expired_rejects_malformed_and_incomplete_credentials_via_jni() {
+    let _guard = TEST_VM.attach_current_thread().unwrap();
+    let current = || TEST_VM.get_env().unwrap();
+    let mut env = current();
+
+    for bad in ["", "not-json", r#"{"musicid":0,"musickey":"mk"}"#, r#"{"musicid":100}"#] {
+        let status = login_check_expired(current(), JObject::null(), new_jstring(&mut env, bad));
+        assert_eq!(status, STATUS_PROTOCOL);
+        let err_json =
+            read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), 0));
+        let payload: LoginErrorPayload = serde_json::from_str(&err_json).unwrap();
+        assert_eq!(payload.category, "protocol");
+        assert_eq!(payload.code, Some(STATUS_PROTOCOL));
+        assert!(payload.reason.is_none());
+        assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), 0)).is_empty());
+    }
+}
+
+#[test]
+fn login_refresh_with_mock_transport_succeeds_and_maps_errors() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let input = synthetic_valid_qq_cred_json();
+
+    // 1. 刷新成功：核对请求含 loginMode=2、tmeLoginType=2、expired_in=expired_at，并返回新 Credential wire JSON
+    let captured_req = std::sync::Arc::new(std::sync::Mutex::new(None::<serde_json::Value>));
+    let captured_clone = captured_req.clone();
+    let ok_transport = MockApiTransport::new(move |req| {
+        if let qqmusic_api::HttpBody::Json(body) = &req.body {
+            *captured_clone.lock().unwrap() = Some(body.clone());
+        }
+        Ok(mock_json_response(
+            &req.url,
+            serde_json::json!({
+                "code": 0,
+                "req_0": {
+                    "code": 0,
+                    "data": {
+                        "musicid": 987654,
+                        "str_musicid": "987654",
+                        "encryptUin": "SYNTHETIC_EUIN_NEW",
+                        "musickey": "SYNTHETIC_MKEY_NEW",
+                        "refresh_key": "SYNTHETIC_RKEY_NEW",
+                        "refresh_token": "SYNTHETIC_RTOK_NEW",
+                        "access_token": "SYNTHETIC_ATOK_NEW",
+                        "openid": "SYNTHETIC_OPENID",
+                        "musickeyCreateTime": 1700250000,
+                        "keyExpiresIn": 259200,
+                        "expired_at": 1700509200,
+                        "loginType": 2
+                    }
+                }
+            }),
+        ))
+    });
+    let ok_client = qqmusic_api::Client::new_with_transport(
+        None,
+        Some(qqmusic_api::Platform::Android),
+        ok_transport,
+    );
+    let refreshed_json = refresh_credential_with_client(&rt, &ok_client, &input).unwrap();
+    let refreshed: Credential = serde_json::from_str(&refreshed_json).unwrap();
+    assert_eq!(refreshed.musicid, 987654);
+    assert_eq!(refreshed.musickey, "SYNTHETIC_MKEY_NEW");
+    assert_eq!(refreshed.refresh_key, "SYNTHETIC_RKEY_NEW");
+    assert_eq!(refreshed.musickey_create_time, 1700250000);
+    assert_eq!(refreshed.key_expires_in, 259200);
+    assert_eq!(refreshed.login_type, 2);
+
+    let sent_body = captured_req.lock().unwrap().clone().unwrap();
+    assert_eq!(sent_body["comm"]["tmeLoginType"], 2);
+    assert_eq!(sent_body["req_0"]["module"], "music.login.LoginServer");
+    assert_eq!(sent_body["req_0"]["method"], "Login");
+    assert_eq!(sent_body["req_0"]["param"]["loginMode"], 2);
+    assert_eq!(sent_body["req_0"]["param"]["expired_in"], 1700259200);
+
+    // 2. 服务端返回 1000 / 104401 / 104400 -> 映射为 STATUS_CREDENTIAL_EXPIRED (-11)
+    for exp_code in [1000_i64, 104401, 104400] {
+        let transport = MockApiTransport::new(move |req| {
+            Ok(mock_json_response(
+                &req.url,
+                serde_json::json!({
+                    "code": 0,
+                    "req_0": { "code": exp_code, "data": { "musickey": "RAW_BODY_SECRET" } }
+                }),
+            ))
+        });
+        let client = qqmusic_api::Client::new_with_transport(
+            None,
+            Some(qqmusic_api::Platform::Android),
+            transport,
+        );
+        let (status, payload) = refresh_credential_with_client(&rt, &client, &input).unwrap_err();
+        assert_eq!(status, STATUS_CREDENTIAL_EXPIRED);
+        assert_eq!(payload.category, "credential_expired");
+        assert!(!payload.message.contains("RAW_BODY_SECRET"));
+    }
+
+    // 3. 服务端返回其他登录业务错（如 20277）-> LoginApi 转 QmError::CredentialRefresh -> -12
+    let refresh_err_transport = MockApiTransport::new(move |req| {
+        Ok(mock_json_response(
+            &req.url,
+            serde_json::json!({
+                "code": 0,
+                "req_0": { "code": 20277, "data": { "musickey": "RAW_BODY_SECRET" } }
+            }),
+        ))
+    });
+    let refresh_err_client = qqmusic_api::Client::new_with_transport(
+        None,
+        Some(qqmusic_api::Platform::Android),
+        refresh_err_transport,
+    );
+    let (status, payload) =
+        refresh_credential_with_client(&rt, &refresh_err_client, &input).unwrap_err();
+    assert_eq!(status, STATUS_CREDENTIAL_REFRESH);
+    assert_eq!(payload.category, "credential_refresh");
+    assert!(!payload.message.contains("RAW_BODY_SECRET"));
+
+    // 4. 传输层网络超时 -> STATUS_NETWORK (-10) 且 retryable=true
+    let net_transport = MockApiTransport::new(move |_req| {
+        Err(QmError::Network(qqmusic_api::NetworkError {
+            kind: qqmusic_api::NetworkErrorKind::Timeout,
+            message: "synthetic timeout".into(),
+        }))
+    });
+    let net_client = qqmusic_api::Client::new_with_transport(
+        None,
+        Some(qqmusic_api::Platform::Android),
+        net_transport,
+    );
+    let (status, payload) = refresh_credential_with_client(&rt, &net_client, &input).unwrap_err();
+    assert_eq!(status, STATUS_NETWORK);
+    assert_eq!(payload.category, "network");
+    assert!(payload.retryable);
+}
+
+#[test]
+fn login_check_expired_with_mock_transport_returns_alive_expired_and_maps_errors() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let input = synthetic_valid_qq_cred_json();
+
+    // 1. code=0 -> LOGIN_OK (0) 存活
+    let alive_transport = MockApiTransport::new(move |req| {
+        Ok(mock_json_response(
+            &req.url,
+            serde_json::json!({
+                "code": 0,
+                "req_0": { "code": 0, "data": {} }
+            }),
+        ))
+    });
+    let alive_client = qqmusic_api::Client::new_with_transport(
+        None,
+        Some(qqmusic_api::Platform::Android),
+        alive_transport,
+    );
+    assert_eq!(
+        check_expired_with_client(&rt, &alive_client, &input).unwrap(),
+        LOGIN_OK
+    );
+
+    // 2. code=1000/104401/104400 -> LOGIN_CHECK_EXPIRED (1) 已过期
+    for exp_code in [1000_i64, 104401, 104400] {
+        let transport = MockApiTransport::new(move |req| {
+            Ok(mock_json_response(
+                &req.url,
+                serde_json::json!({
+                    "code": 0,
+                    "req_0": { "code": exp_code, "data": {} }
+                }),
+            ))
+        });
+        let client = qqmusic_api::Client::new_with_transport(
+            None,
+            Some(qqmusic_api::Platform::Android),
+            transport,
+        );
+        assert_eq!(
+            check_expired_with_client(&rt, &client, &input).unwrap(),
+            LOGIN_CHECK_EXPIRED
+        );
+    }
+
+    // 3. 未知非过期业务码（如 10007）-> 负状态码 (-13)，不误判为过期
+    let other_transport = MockApiTransport::new(move |req| {
+        Ok(mock_json_response(
+            &req.url,
+            serde_json::json!({
+                "code": 0,
+                "req_0": { "code": 10007, "data": { "musickey": "RAW_BODY_SECRET" } }
+            }),
+        ))
+    });
+    let other_client = qqmusic_api::Client::new_with_transport(
+        None,
+        Some(qqmusic_api::Platform::Android),
+        other_transport,
+    );
+    let (status, payload) = check_expired_with_client(&rt, &other_client, &input).unwrap_err();
+    assert_eq!(status, STATUS_LOGIN_BUSINESS);
+    assert_eq!(payload.category, "login_business");
+    assert_eq!(payload.code, Some(10007));
+    assert!(!payload.message.contains("RAW_BODY_SECRET"));
+
+    // 4. 网络错误 -> STATUS_NETWORK (-10)
+    let net_transport = MockApiTransport::new(move |_req| {
+        Err(QmError::Network(qqmusic_api::NetworkError {
+            kind: qqmusic_api::NetworkErrorKind::Connect,
+            message: "synthetic connect failure".into(),
+        }))
+    });
+    let net_client = qqmusic_api::Client::new_with_transport(
+        None,
+        Some(qqmusic_api::Platform::Android),
+        net_transport,
+    );
+    let (status, payload) = check_expired_with_client(&rt, &net_client, &input).unwrap_err();
+    assert_eq!(status, STATUS_NETWORK);
+    assert_eq!(payload.category, "network");
 }

@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 // 与 NativeLoginBindings 的状态码段严格配对（独立于解密面 0/-1/-2/-3）。
 // 正数保留给 attempt 编号，永不传出指针。
 pub(crate) const LOGIN_OK: jlong = 0;
+pub(crate) const LOGIN_CHECK_EXPIRED: jlong = 1;
 pub(crate) const STATUS_NETWORK: jlong = -10;
 pub(crate) const STATUS_CREDENTIAL_EXPIRED: jlong = -11;
 pub(crate) const STATUS_CREDENTIAL_REFRESH: jlong = -12;
@@ -559,6 +560,139 @@ fn boundary_status(env: &JNIEnv, operation: impl FnOnce() -> Result<jlong, jlong
     result.unwrap_or_else(|status| status)
 }
 
+fn boundary_status_mut(
+    env: &mut JNIEnv,
+    operation: impl FnOnce(&mut JNIEnv) -> Result<jlong, jlong>,
+) -> jlong {
+    let result = catch_unwind(AssertUnwindSafe(|| operation(env))).unwrap_or_else(|_| {
+        let _ = env.exception_clear();
+        set_global_error(LoginErrorPayload::protocol("panic in login jni boundary"));
+        Err(STATUS_PROTOCOL)
+    });
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+    result.unwrap_or_else(|status| status)
+}
+
+pub(crate) fn parse_credential_json(raw: &str) -> Result<Credential, LoginErrorPayload> {
+    if raw.trim().is_empty() {
+        return Err(LoginErrorPayload::protocol("empty credential json"));
+    }
+    // 严格不回传原始输入或 serde 片段，防止错误槽泄露凭据字段值。
+    serde_json::from_str::<Credential>(raw)
+        .map_err(|_| LoginErrorPayload::protocol("invalid credential json"))
+}
+
+pub(crate) fn validate_credential_for_check(cred: &Credential) -> Result<(), LoginErrorPayload> {
+    if cred.musicid <= 0 && cred.str_musicid.trim().is_empty() {
+        return Err(LoginErrorPayload::protocol(
+            "missing required credential field: musicid",
+        ));
+    }
+    if cred.musickey.trim().is_empty() {
+        return Err(LoginErrorPayload::protocol(
+            "missing required credential field: musickey",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_credential_for_refresh(cred: &Credential) -> Result<(), LoginErrorPayload> {
+    validate_credential_for_check(cred)?;
+    if cred.openid.trim().is_empty() {
+        return Err(LoginErrorPayload::protocol(
+            "missing required refresh field: openid",
+        ));
+    }
+    if cred.refresh_token.trim().is_empty() {
+        return Err(LoginErrorPayload::protocol(
+            "missing required refresh field: refresh_token",
+        ));
+    }
+    if cred.refresh_key.trim().is_empty() {
+        return Err(LoginErrorPayload::protocol(
+            "missing required refresh field: refresh_key",
+        ));
+    }
+    if cred.login_type == 1 && cred.unionid.trim().is_empty() {
+        return Err(LoginErrorPayload::protocol(
+            "missing required refresh field: unionid",
+        ));
+    }
+    Ok(())
+}
+
+fn refresh_parsed_credential_with_client(
+    rt: &tokio::runtime::Runtime,
+    client: &Client,
+    cred: &Credential,
+) -> Result<String, (jlong, LoginErrorPayload)> {
+    let refreshed = rt
+        .block_on(client.login.refresh_credential(Some(cred)))
+        .map_err(|err| map_qm_error(&err))?;
+    if (refreshed.musicid <= 0 && refreshed.str_musicid.trim().is_empty())
+        || refreshed.musickey.trim().is_empty()
+    {
+        return Err((
+            STATUS_PROTOCOL,
+            LoginErrorPayload::protocol("refresh returned incomplete credential"),
+        ));
+    }
+    serde_json::to_string(&refreshed).map_err(|_| {
+        (
+            STATUS_PROTOCOL,
+            LoginErrorPayload::protocol("failed to serialize refreshed credential"),
+        )
+    })
+}
+
+#[allow(dead_code)]
+pub(crate) fn refresh_credential_with_client(
+    rt: &tokio::runtime::Runtime,
+    client: &Client,
+    raw_json: &str,
+) -> Result<String, (jlong, LoginErrorPayload)> {
+    let cred = parse_credential_json(raw_json).map_err(|payload| (STATUS_PROTOCOL, payload))?;
+    validate_credential_for_refresh(&cred).map_err(|payload| (STATUS_PROTOCOL, payload))?;
+    refresh_parsed_credential_with_client(rt, client, &cred)
+}
+
+fn check_expired_parsed_with_client(
+    rt: &tokio::runtime::Runtime,
+    client: &Client,
+    cred: &Credential,
+) -> Result<jlong, (jlong, LoginErrorPayload)> {
+    let expired = rt
+        .block_on(client.login.check_expired(Some(cred)))
+        .map_err(|err| map_qm_error(&err))?;
+    Ok(if expired {
+        LOGIN_CHECK_EXPIRED
+    } else {
+        LOGIN_OK
+    })
+}
+
+#[allow(dead_code)]
+pub(crate) fn check_expired_with_client(
+    rt: &tokio::runtime::Runtime,
+    client: &Client,
+    raw_json: &str,
+) -> Result<jlong, (jlong, LoginErrorPayload)> {
+    let cred = parse_credential_json(raw_json).map_err(|payload| (STATUS_PROTOCOL, payload))?;
+    validate_credential_for_check(&cred).map_err(|payload| (STATUS_PROTOCOL, payload))?;
+    check_expired_parsed_with_client(rt, client, &cred)
+}
+
+fn new_stateless_login_client() -> Result<Client, (jlong, LoginErrorPayload)> {
+    Client::new(None, Some(Platform::Android)).map_err(|err| {
+        (
+            STATUS_UNAVAILABLE,
+            LoginErrorPayload::unavailable(format!("login client init failed: {err}")),
+        )
+    })
+}
+
 fn boundary_string(env: &mut JNIEnv, operation: impl FnOnce(&mut JNIEnv) -> String) -> jstring {
     let text = catch_unwind(AssertUnwindSafe(|| operation(env))).unwrap_or_else(|_| {
         let _ = env.exception_clear();
@@ -811,9 +945,46 @@ pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginR
     credential_json: JString,
 ) -> jstring {
     boundary_string(&mut env, |env| {
-        let _cred = read_secret_jstring(env, &credential_json).ok();
-        set_global_error(LoginErrorPayload::not_wired("loginRefresh"));
-        String::new()
+        let raw_cred = match read_secret_jstring(env, &credential_json) {
+            Ok(s) => s,
+            Err(err) => {
+                set_global_error(err);
+                return String::new();
+            }
+        };
+        // 先完成解析与关键字段校验，非法输入绝不构造网络客户端或发起请求。
+        let parsed = match parse_credential_json(&raw_cred) {
+            Ok(c) => c,
+            Err(err) => {
+                set_global_error(err);
+                return String::new();
+            }
+        };
+        if let Err(err) = validate_credential_for_refresh(&parsed) {
+            set_global_error(err);
+            return String::new();
+        }
+        let rt = match ensure_runtime() {
+            Ok(rt) => rt,
+            Err(err) => {
+                set_global_error(err);
+                return String::new();
+            }
+        };
+        let client = match new_stateless_login_client() {
+            Ok(c) => c,
+            Err((_, err)) => {
+                set_global_error(err);
+                return String::new();
+            }
+        };
+        match refresh_parsed_credential_with_client(rt, &client, &parsed) {
+            Ok(refreshed_json) => refreshed_json,
+            Err((_, payload)) => {
+                set_global_error(payload);
+                String::new()
+            }
+        }
     })
 }
 
@@ -823,10 +994,38 @@ pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginC
     _receiver: JObject,
     credential_json: JString,
 ) -> jlong {
-    let _cred = read_secret_jstring(&mut env, &credential_json).ok();
-    boundary_status(&env, || {
-        set_global_error(LoginErrorPayload::not_wired("loginCheckExpired"));
-        Err(STATUS_PROTOCOL)
+    boundary_status_mut(&mut env, |env| {
+        let raw_cred = match read_secret_jstring(env, &credential_json) {
+            Ok(s) => s,
+            Err(err) => {
+                set_global_error(err);
+                return Err(STATUS_PROTOCOL);
+            }
+        };
+        // 先完成解析与关键字段校验，非法输入绝不构造网络客户端或发起请求。
+        let parsed = match parse_credential_json(&raw_cred) {
+            Ok(c) => c,
+            Err(err) => {
+                set_global_error(err);
+                return Err(STATUS_PROTOCOL);
+            }
+        };
+        if let Err(err) = validate_credential_for_check(&parsed) {
+            set_global_error(err);
+            return Err(STATUS_PROTOCOL);
+        }
+        let rt = ensure_runtime().map_err(|err| {
+            set_global_error(err);
+            STATUS_UNAVAILABLE
+        })?;
+        let client = new_stateless_login_client().map_err(|(status, err)| {
+            set_global_error(err);
+            status
+        })?;
+        check_expired_parsed_with_client(rt, &client, &parsed).map_err(|(status, payload)| {
+            set_global_error(payload);
+            status
+        })
     })
 }
 
