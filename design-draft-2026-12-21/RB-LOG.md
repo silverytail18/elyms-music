@@ -77,3 +77,4 @@
 - 2026-12-28 01:4x CST **放行记录（第二十五任）**：apr_a12874729d96d230——独立 kotlinc 合成自检本体（编译并运行 :data 四类测试，59 行隐藏为 classpath/编译/运行命令），产物仅入 worker 自有 scratch、无凭据，简报许可口径，本任 approve 放行（allow-once）。
 - 2026-12-28 01:5x CST **放行记录（第二十五任）**：apr_c04a82bc2be4c206——合成自检续跑（只读 ls /tmp 旧 FIX 轮 scratch 目录 + 独立 kotlinc 编译运行，23 行隐藏），产物仅入自有 scratch、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
 - 2026-12-28 01:5x CST **放行记录（第二十五任）**：apr_7a4e87ae0b01c23a——独立 kotlinc 合成自检（借旧轮 scratch jars 作 classpath，72 行隐藏），产物仅入自有 scratch、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
+- 2026-12-28 01:5x CST **放行记录（第二十五任）**：apr_2d33f9d8772154e8——独立 kotlinc 合成自检续跑（同类编译/运行批次，74 行隐藏），产物仅入自有 scratch、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
