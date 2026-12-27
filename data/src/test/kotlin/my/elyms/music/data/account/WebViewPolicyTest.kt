@@ -4,6 +4,10 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.util.UUID
 
+internal val testOAuthContract = OAuthCallbackContract(
+    "y.qq.com", "/portal/wx_redirect.html", "1", "https://y.qq.com/", "https://y.qq.com/portal/wx_redirect.html"
+)
+
 /**
  * Pure-JVM unit tests for revised T04 WebView navigation policy, Execution Points A–D,
  * `wtloginmqq://ptlogin/qlogin` external-jump decisions, and cross-attempt cleanup gating.
@@ -107,10 +111,10 @@ class WebViewPolicyTest {
     @Test
     fun callbackCandidateAndStrictParamSetPreservePlusAndRejectMalformedInputs() {
         val valid = validCallback(code = "abc+def_123")
-        assertTrue(isCallbackCandidate(valid))
-        assertTrue(hasValidCallbackShape(valid))
+        assertTrue(testOAuthContract.isCallbackCandidate(valid))
+        assertTrue(testOAuthContract.hasValidCallbackShape(valid))
         // Strict percent-decoding preserves literal '+' instead of turning it into space.
-        assertEquals("abc+def_123", callbackCode(valid, validState))
+        assertEquals("abc+def_123", testOAuthContract.callbackCode(valid, validState))
 
         // Broad callback candidate detection catches malformed/trick URLs so they never slip past.
         for (candidate in listOf(
@@ -121,12 +125,12 @@ class WebViewPolicyTest {
             "https://y.qq.com/portal/a/../wx_redirect.html",
             "https://y.qq.com/portal/a/..%2fwx_redirect.html"
         )) {
-            assertTrue("Expected callback candidate: $candidate", isCallbackCandidate(candidate))
-            assertNull("Expected callbackCode null: $candidate", callbackCode(candidate, validState))
+            assertTrue("Expected callback candidate: $candidate", testOAuthContract.isCallbackCandidate(candidate))
+            assertNull("Expected callbackCode null: $candidate", testOAuthContract.callbackCode(candidate, validState))
         }
 
-        assertFalse(isCallbackCandidate("https://y.qq.com/portal/other.html"))
-        assertFalse(isCallbackCandidate("https://y.qq.com.evil.invalid/portal/wx_redirect.html"))
+        assertFalse(testOAuthContract.isCallbackCandidate("https://y.qq.com/portal/other.html"))
+        assertFalse(testOAuthContract.isCallbackCandidate("https://y.qq.com.evil.invalid/portal/wx_redirect.html"))
 
         val badCallbacks = listOf(
             "$valid&extra=1",
@@ -143,15 +147,15 @@ class WebViewPolicyTest {
             valid.replace("wx_redirect.html", "wx_redirect.html/extra")
         )
         for (bad in badCallbacks) {
-            assertNull("Expected callback rejected: $bad", callbackCode(bad, validState))
+            assertNull("Expected callback rejected: $bad", testOAuthContract.callbackCode(bad, validState))
         }
-        assertNull(callbackCode(valid, "wrong_state"))
-        assertNull(callbackCode(valid, ""))
+        assertNull(testOAuthContract.callbackCode(valid, "wrong_state"))
+        assertNull(testOAuthContract.callbackCode(valid, ""))
     }
 
     @Test
     fun executionPointAInitialLoadRequiresAwaitingCallbackAndNeverPreConfirmsOrigin() {
-        val controller = LoginNavigationController()
+        val controller = LoginNavigationController(testOAuthContract)
         assertEquals(
             InitialLoadDecision.Reject(InitialLoadRejectReason.NOT_AWAITING_CALLBACK),
             controller.prepareInitialLoad(authUrl, LoginState.Idle)
@@ -171,7 +175,7 @@ class WebViewPolicyTest {
     @Test
     fun executionPointBEnforcesConfirmedOriginCallbackIsolationAndSubframeBan() {
         var dismissed = 0
-        val controller = LoginNavigationController(onDismissExternalJumpPrompt = { dismissed++ })
+        val controller = LoginNavigationController(testOAuthContract, onDismissExternalJumpPrompt = { dismissed++ })
         val cb = validCallback()
 
         // Pending target alone is NOT a confirmed origin -> callback rejected.
@@ -284,7 +288,7 @@ class WebViewPolicyTest {
 
     @Test
     fun executionPointCHandlesMainFramePostCallbackBlockingAndSubresourcePolicy() {
-        val controller = LoginNavigationController()
+        val controller = LoginNavigationController(testOAuthContract)
         val cb = validCallback()
 
         // Main-frame GET and POST within 9-host allowlist -> allowed (first hop).
@@ -387,7 +391,7 @@ class WebViewPolicyTest {
     @Test
     fun executionPointDInvalidatesOriginOnRedirectMismatchAndLoadErrors() {
         var dismissed = 0
-        val controller = LoginNavigationController(onDismissExternalJumpPrompt = { dismissed++ })
+        val controller = LoginNavigationController(testOAuthContract, onDismissExternalJumpPrompt = { dismissed++ })
 
         // Confirm page 1 (token = 1).
         controller.prepareInitialLoad(authUrl, LoginState.AwaitingCallback)
@@ -501,7 +505,7 @@ class WebViewPolicyTest {
             assertFalse("Expected rejected external jump: $bad", isAllowedExternalJump(bad))
         }
 
-        val controller = LoginNavigationController()
+        val controller = LoginNavigationController(testOAuthContract)
         // Unconfirmed origin -> rejected.
         assertEquals(
             ExternalJumpDecision.Rejected(ExternalJumpRejectReason.UNCONFIRMED_ORIGIN),
@@ -728,7 +732,7 @@ class WebViewPolicyTest {
         val vault = AccountVault(store, keys)
         var exchanges = 0
         val gateway = object : AuthGateway {
-            override fun exchange(code: String): Candidate {
+            override fun exchange(code: String, cookieHeader: String): Candidate {
                 exchanges++
                 return Candidate("u1", byteArrayOf(1, 2))
             }
@@ -736,8 +740,8 @@ class WebViewPolicyTest {
             override fun read(candidate: Candidate): IdentityEvidence? = fakeIdentity()
         }
         val now = 0L
-        val machine = LoginMachine(vault, gateway) { now }
-        val controller = LoginNavigationController()
+        val machine = LoginMachine(vault, gateway, testOAuthContract) { now }
+        val controller = LoginNavigationController(testOAuthContract)
 
         // Start OAuth attempt at generation 0 and confirm xlogin origin.
         val attempt = machine.begin()
@@ -766,10 +770,10 @@ class WebViewPolicyTest {
         val store = MemoryStore()
         val vault = AccountVault(store, keys)
         val gateway = object : AuthGateway {
-            override fun exchange(code: String): Candidate = error("unexpected")
+            override fun exchange(code: String, cookieHeader: String): Candidate = error("unexpected")
             override fun read(candidate: Candidate): IdentityEvidence? = error("unexpected")
         }
-        val machine = LoginMachine(vault, gateway) { 0L }
+        val machine = LoginMachine(vault, gateway, testOAuthContract) { 0L }
         val attempt = machine.begin()
 
         var dismissed = 0
@@ -777,7 +781,7 @@ class WebViewPolicyTest {
         var containCount = 0
         val loadedBlankUrls = mutableListOf<String>()
         lateinit var controller: LoginNavigationController
-        controller = LoginNavigationController(onDismissExternalJumpPrompt = { dismissed++ })
+        controller = LoginNavigationController(testOAuthContract, onDismissExternalJumpPrompt = { dismissed++ })
 
         fun triggerContainment() {
             containCount++
@@ -846,7 +850,7 @@ class WebViewPolicyTest {
         // Late onPageFinished for old allowlisted page A while navigating to allowlisted page B
         // does NOT trigger containment and preserves pendingMainFrameTarget for B.
         var dismissed2 = 0
-        val controller2 = LoginNavigationController(onDismissExternalJumpPrompt = { dismissed2++ })
+        val controller2 = LoginNavigationController(testOAuthContract, onDismissExternalJumpPrompt = { dismissed2++ })
         var contain2 = 0
         controller2.prepareInitialLoad(authUrl, LoginState.AwaitingCallback)
         controller2.handlePageStarted(authUrl, {}, { contain2++ })
@@ -890,7 +894,7 @@ class WebViewPolicyTest {
 
         // Unexpected non-self about:blank (when containment was NOT triggered) triggers containment once,
         // and subsequent self about:blank does not recurse.
-        val controller3 = LoginNavigationController()
+        val controller3 = LoginNavigationController(testOAuthContract)
         var contain3 = 0
         fun containSelfBlank() {
             contain3++
@@ -918,7 +922,7 @@ class WebViewPolicyTest {
         val cb = validCallback()
         val attemptId = UUID.randomUUID()
         var dismissed = 0
-        val controller = LoginNavigationController(onDismissExternalJumpPrompt = { dismissed++ })
+        val controller = LoginNavigationController(testOAuthContract, onDismissExternalJumpPrompt = { dismissed++ })
 
         fun confirmPageA(): ConfirmedMainFramePage {
             controller.prepareInitialLoad(authUrl, LoginState.AwaitingCallback)

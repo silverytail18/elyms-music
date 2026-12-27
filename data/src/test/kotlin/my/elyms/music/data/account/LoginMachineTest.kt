@@ -16,7 +16,7 @@ private class FakeAuthGateway : AuthGateway {
     fun redirect(attempt: Attempt) =
         "https://y.qq.com/portal/wx_redirect.html?state=${attempt.state}&login_type=1&surl=https%3A%2F%2Fy.qq.com%2F&code=demo"
 
-    override fun exchange(code: String): Candidate {
+    override fun exchange(code: String, cookieHeader: String): Candidate {
         exchanges++
         check(code == "demo")
         onExchange()
@@ -36,7 +36,7 @@ class LoginMachineTest {
     private val store = MemoryStore()
     private val vault = AccountVault(store, keys)
     private val gateway = FakeAuthGateway()
-    private val machine = LoginMachine(vault, gateway) { now }
+    private val machine = LoginMachine(vault, gateway, testOAuthContract) { now }
 
     private fun deliver(attempt: Attempt) =
         machine.callback(attempt.attemptId, SOURCE, gateway.redirect(attempt), true)

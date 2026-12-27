@@ -768,7 +768,6 @@ private fun checkLoginBridgeErrorJsonCategoryMappingAndStubs() {
     for (call in listOf<() -> Unit>(
         { bridge.createDesktopQrJson(attempt) },
         { bridge.pollDesktopQrJson(attempt) },
-        { bridge.exchangeOAuthCodeJson(attempt, "code", "k=v", 1L) },
         { bridge.logout("{}") },
     )) {
         val failure = expectLogin(LoginBridgeError.PROTOCOL, NativeLoginBindings.STATUS_PROTOCOL) {
@@ -846,6 +845,30 @@ private fun checkLoginAndDecryptFaultDomainIsolation() {
     }
 }
 
+private fun checkOAuthExchange() {
+    val reply = """{"credential":{"musicid":7,"login_type":2},"cookieHeader":"fixture=v","expiresAtMs":1700086400000}"""
+    val ops = StubNativeLoginOps(onOAuthExchange = { id, code, cookies, now ->
+        check(id == 1L && code == "test+code" && cookies == "fixture=v" && now == 1700000000000L)
+        reply
+    })
+    val bridge = RustLoginBridge(ops)
+    val attempt = bridge.createAttempt()
+    fun exchange() = bridge.exchangeOAuthCodeJson(attempt, "test+code", "fixture=v", 1700000000000L)
+    check(exchange() == reply)
+    ops.onOAuthExchange = { _, _, _, _ -> "" }
+    for ((reason, code) in listOf(
+        LoginBridgeError.PROTOCOL to -16L, LoginBridgeError.CREDENTIAL_EXPIRED to -11L,
+        LoginBridgeError.CREDENTIAL_EXPIRED to 104401L, LoginBridgeError.CANCELLED to -15L,
+        LoginBridgeError.LOGIN_BUSINESS to 20279L, LoginBridgeError.NETWORK to -10L,
+    )) {
+        val error = """{"category":"${reason.name.lowercase()}","code":$code,"retryable":false}"""
+        ops.onLastError = { id -> check(id == 1L); error }
+        check(expectLogin(reason, code) { exchange() }.errorJson == error)
+    }
+    bridge.destroyAttempt(attempt)
+    expectLogin(LoginBridgeError.PROTOCOL, -16L) { exchange() }
+}
+
 private fun checkMobileQrCreate() {
     val ops = StubNativeLoginOps(onMobileQrCreate = { id ->
         check(id == 1L)
@@ -916,8 +939,9 @@ fun main() {
     checkLoginBridgeErrorJsonCategoryMappingAndStubs()
     checkLoginBridgeAttemptLifecycleAndPureConstructors()
     checkLoginAndDecryptFaultDomainIsolation()
+    checkOAuthExchange()
     checkMobileQrCreate()
     checkMobileQrRunStatus()
     checkMobileQrConcurrentDrainAndCancel()
-    println("BridgeChecks OK: 14 checks passed (6 decrypt + 8 login)")
+    println("BridgeChecks OK: 15 checks passed (6 decrypt + 9 login)")
 }

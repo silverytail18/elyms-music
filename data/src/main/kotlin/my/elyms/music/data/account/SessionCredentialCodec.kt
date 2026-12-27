@@ -113,7 +113,9 @@ internal object SessionCredentialCodec {
         val rawExpiresIn = root.longField("key_expires_in", "keyExpiresIn")
         val rawExpiredAt = root.longField("expired_at")
 
+        // 与库换票门面一致，兼容毫秒级创建时间。Session 与刷新计算统一使用秒。
         val createTime = rawCreateTime?.takeIf { it > 0L }
+            ?.let { if (it >= 1_000_000_000_000L) it / MILLIS_PER_SECOND else it }
             ?: fallback?.musickeyCreateTime?.takeIf { it > 0L }
         val expiresIn = rawExpiresIn?.takeIf { it > 0L }
             ?: run {

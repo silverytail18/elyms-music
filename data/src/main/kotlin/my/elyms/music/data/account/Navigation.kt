@@ -5,6 +5,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
+import kotlinx.serialization.Serializable
 
 internal const val MAX_OAUTH_URL_BYTES = 8 * 1024
 private const val MAX_OAUTH_CODE_CHARS = 2048
@@ -56,10 +57,21 @@ internal val ALLOWED_MAIN_FRAME_HOSTS: Set<String> = setOf(
     "ui.ptlogin2.qq.com"
 )
 
-internal const val CALLBACK_HOST = "y.qq.com"
-internal const val CALLBACK_PATH = "/portal/wx_redirect.html"
-internal const val CALLBACK_SURL = "https://y.qq.com/"
-internal const val CALLBACK_LOGIN_TYPE = "1"
+/** 每次授权从桥读取一次，导航与后台状态机共享同一份不可变契约。 */
+@Serializable
+internal class OAuthCallbackContract(
+    val host: String,
+    val path: String,
+    val loginType: String,
+    val surl: String,
+    val urlPrefix: String
+) {
+    init {
+        val endpoint = requireNotNull(official(urlPrefix))
+        require(endpoint.host == host && endpoint.rawPath == path && endpoint.rawQuery == null)
+        require(path.startsWith('/') && loginType.isNotBlank() && surl.isNotBlank())
+    }
+}
 
 internal const val EXTERNAL_JUMP_SCHEME = "wtloginmqq"
 internal const val EXTERNAL_JUMP_HOST = "ptlogin"
@@ -144,11 +156,11 @@ internal fun allowedPage(raw: String?): Boolean {
 
 /**
  * Broadly identifies any request targeting the QQ OAuth callback endpoint
- * (`y.qq.com/portal/wx_redirect.html`), regardless of scheme, port, query validity, or
+ * regardless of scheme, port, query validity, or
  * path normalization tricks, so callback candidates are always intercepted and never fall
  * through to generic navigation or non-main-frame HTTPS resource allow rules.
  */
-internal fun isCallbackCandidate(raw: String?): Boolean {
+internal fun OAuthCallbackContract.isCallbackCandidate(raw: String?): Boolean {
     if (raw.isNullOrBlank()) return false
     val uri = try {
         URI(raw)
@@ -156,13 +168,13 @@ internal fun isCallbackCandidate(raw: String?): Boolean {
         return false
     }
     val host = uri.host ?: return false
-    if (!host.equals(CALLBACK_HOST, ignoreCase = true)) return false
+    if (!host.equals(this.host, ignoreCase = true)) return false
     val rawPath = uri.rawPath ?: return false
-    if (rawPath == CALLBACK_PATH || uri.normalize().rawPath == CALLBACK_PATH) return true
+    if (rawPath == path || uri.normalize().rawPath == path) return true
     val decoded = strictPercentDecode(rawPath) ?: return false
-    if (decoded == CALLBACK_PATH) return true
+    if (decoded == path) return true
     return try {
-        URI(null, null, decoded, null).normalize().rawPath == CALLBACK_PATH
+        URI(null, null, decoded, null).normalize().rawPath == path
     } catch (_: java.net.URISyntaxException) {
         false
     }
@@ -213,9 +225,9 @@ private fun hexNibble(c: Char): Int = when (c) {
     else -> -1
 }
 
-private fun parseCallbackParams(raw: String): Map<String, String>? {
+private fun OAuthCallbackContract.parseCallbackParams(raw: String): Map<String, String>? {
     val uri = official(raw) ?: return null
-    if (uri.host != CALLBACK_HOST || uri.rawPath != CALLBACK_PATH) return null
+    if (uri.host != host || uri.rawPath != path) return null
     val query = uri.rawQuery ?: return null
     if (query.isEmpty()) return null
     val values = mutableMapOf<String, String>()
@@ -227,7 +239,7 @@ private fun parseCallbackParams(raw: String): Map<String, String>? {
         val decoded = strictPercentDecode(part.substring(eq + 1)) ?: return null
         values[key] = decoded
     }
-    if (values["login_type"] != CALLBACK_LOGIN_TYPE || values["surl"] != CALLBACK_SURL) return null
+    if (values["login_type"] != loginType || values["surl"] != surl) return null
     val state = values["state"] ?: return null
     if (state.isBlank() || state.any(Char::isISOControl)) return null
     val code = values["code"] ?: return null
@@ -240,13 +252,13 @@ private fun parseCallbackParams(raw: String): Map<String, String>? {
 /**
  * Validates exact callback URL shape and parameter set without checking expected `state`.
  */
-internal fun hasValidCallbackShape(raw: String): Boolean = parseCallbackParams(raw) != null
+internal fun OAuthCallbackContract.hasValidCallbackShape(raw: String): Boolean = parseCallbackParams(raw) != null
 
 /**
  * Validates exact callback URL path, unique parameter set, constant-time `state` match,
  * and returns the strictly percent-decoded authorization `code` (preserving literal `+`).
  */
-internal fun callbackCode(raw: String, state: String): String? {
+internal fun OAuthCallbackContract.callbackCode(raw: String, state: String): String? {
     if (state.isBlank()) return null
     val values = parseCallbackParams(raw) ?: return null
     val actualState = values["state"] ?: return null
@@ -265,7 +277,7 @@ internal fun callbackCode(raw: String, state: String): String? {
  * Rejects callback candidates first, then allows only `https` requests without userinfo,
  * within 8 KiB, with safe methods (`GET`, `POST`, `HEAD`, `OPTIONS`).
  */
-internal fun allowedSubresourceRequest(raw: String?, method: String): Boolean {
+internal fun OAuthCallbackContract.allowedSubresourceRequest(raw: String?, method: String): Boolean {
     if (isCallbackCandidate(raw)) return false
     if (method !in ALLOWED_SUBRESOURCE_METHODS) return false
     val uri = parseBoundedUri(raw) ?: return false

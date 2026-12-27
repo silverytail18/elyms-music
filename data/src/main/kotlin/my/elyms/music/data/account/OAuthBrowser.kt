@@ -9,6 +9,21 @@ import android.net.Uri
 import android.webkit.WebView
 import android.widget.Toast
 
+// FIX3 回程仅供真机对照时手动启用，默认完整保留授权页给出的拉起地址。
+private const val USE_CUSTOM_QQ_RETURN = false
+
+internal class QqLaunchRoute(val launchUrl: String, val pendingReturn: QqLoginReturn?)
+
+/** 只接受已经过用户确认、来源与代次复查的外跳。 */
+internal fun prepareQqLaunch(
+    decision: ExternalJumpCommitDecision.ReadyToLaunch,
+    origin: ConfirmedMainFramePage
+): QqLaunchRoute? {
+    if (!USE_CUSTOM_QQ_RETURN) return QqLaunchRoute(decision.targetUrl, null)
+    val route = QqLoginReturn.prepare(decision.targetUrl, origin) ?: return null
+    return QqLaunchRoute(route.launchUrl, route)
+}
+
 /** 只执行 T04 放行的启动与外跳决策。会话结束后不可重用。 */
 class OAuthBrowser(
     private val activity: Activity,
@@ -17,7 +32,7 @@ class OAuthBrowser(
 ) {
     private var dialog: AlertDialog? = null
     private var pendingReturn: QqLoginReturn? = null
-    private val controller = LoginNavigationController { dismissPrompt() }
+    private val controller = LoginNavigationController(login.contract) { dismissPrompt() }
     private lateinit var client: LoginClient
     val view = WebView(activity)
 
@@ -40,7 +55,7 @@ class OAuthBrowser(
             }
         }
         view.webViewClient = client
-        check(client.loadInitialUrl(view, mobileAuthorizationUrl(login.attempt)) is InitialLoadDecision.Allow)
+        check(client.loadInitialUrl(view, login.mobileAuthorizationUrl) is InitialLoadDecision.Allow)
     }
 
     private fun alive() = !activity.isFinishing && !activity.isDestroyed && view.isShown
@@ -96,12 +111,12 @@ class OAuthBrowser(
             return
         }
         pendingReturn = null
-        val route = QqLoginReturn.prepare(decision.targetUrl, request.origin)
+        val route = prepareQqLaunch(decision, request.origin)
         if (route == null) {
             notifyFailure("不支持此 QQ 授权回程，可继续网页登录")
             return
         }
-        if (!hasExclusiveReturnHandler()) {
+        if (route.pendingReturn != null && !hasExclusiveReturnHandler()) {
             notifyFailure("无法确认 QQ 授权回程由本应用接收，可继续网页登录")
             return
         }
@@ -115,7 +130,7 @@ class OAuthBrowser(
                 // launch. Use resolution for diagnostics, never drop the package restriction.
                 if (intent.resolveActivity(activity.packageManager) != null) resolved = true
                 activity.startActivity(intent)
-                pendingReturn = route
+                pendingReturn = route.pendingReturn
                 return
             } catch (_: ActivityNotFoundException) {
                 continue

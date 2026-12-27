@@ -18,6 +18,7 @@ import java.io.ByteArrayInputStream
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
+import my.elyms.music.data.protocol.Gateway
 
 internal const val BLANK_CONTAINMENT_URL = "about:blank"
 
@@ -152,8 +153,12 @@ internal sealed interface PageFinishedDecision {
  *    external jumps remain application-layer hard invariants.
  */
 internal class LoginNavigationController(
+    private val contract: OAuthCallbackContract?,
     private val onDismissExternalJumpPrompt: () -> Unit = {}
 ) {
+    // 没有登录契约的占位页一律阻断导航和资源请求。
+    fun isCallbackCandidate(url: String?) = contract?.isCallbackCandidate(url) ?: true
+
     private var pendingMainFrameTarget: String? = null
     private var confirmedMainFramePage: ConfirmedMainFramePage? = null
     private var pendingLoadFailed: Boolean = false
@@ -213,7 +218,7 @@ internal class LoginNavigationController(
 
     /**
      * Execution Point B — `shouldOverrideUrlLoading` decision (strict order):
-     * 1. Callback candidate (`y.qq.com/portal/wx_redirect.html`) — never falls through;
+     * 1. Callback candidate — never falls through;
      *    only consumed from main frame with confirmed matching allowlisted origin & valid shape.
      *    Top-level origin mismatch immediately invalidates confirmed origin and any active prompt.
      * 2. Controlled external jump (`wtloginmqq://ptlogin/qlogin`, allowed from hidden subframe) —
@@ -264,7 +269,7 @@ internal class LoginNavigationController(
             if (mismatch) {
                 return NavigationDecision.Reject(NavigationRejectReason.CALLBACK_ORIGIN_MISMATCH)
             }
-            if (!hasValidCallbackShape(targetUrl)) {
+            if (contract?.hasValidCallbackShape(targetUrl) != true) {
                 return NavigationDecision.Reject(NavigationRejectReason.CALLBACK_INVALID_SHAPE)
             }
             return NavigationDecision.ConsumeCallback(source = confirmedUrl!!, target = targetUrl)
@@ -441,7 +446,7 @@ internal class LoginNavigationController(
     /**
      * Execution Point C — `shouldInterceptRequest` decision (stateless, safe on WebView IO thread):
      * 1. Priority block ALL callback candidates regardless of `isForMainFrame` (prevents network
-     *    transmission of `y.qq.com/portal/wx_redirect.html` from main frame or iframe).
+     *    transmission of the callback from main frame or iframe).
      * 2. Main-frame branch: allow ONLY `GET`/`POST` to the 9-host HTTPS allowlist (first hop).
      * 3. Non-main-frame branch: allow ONLY `https` requests without userinfo within 8 KiB for
      *    `GET`/`POST`/`HEAD`/`OPTIONS`; block `http:`, `file:`, `content:`, etc.
@@ -465,7 +470,7 @@ internal class LoginNavigationController(
                 RequestInterceptDecision.Block(RequestBlockReason.DISALLOWED_MAIN_FRAME_REQUEST)
             }
         }
-        return if (allowedSubresourceRequest(targetUrl, method)) {
+        return if (contract?.allowedSubresourceRequest(targetUrl, method) == true) {
             RequestInterceptDecision.Allow
         } else {
             RequestInterceptDecision.Block(RequestBlockReason.DISALLOWED_SUBRESOURCE_REQUEST)
@@ -826,7 +831,7 @@ internal fun applyRestrictions(view: WebView, spec: WebViewRestrictionSpec) {
 }
 
 internal class LoginClient(
-    internal val controller: LoginNavigationController = LoginNavigationController(),
+    internal val controller: LoginNavigationController = LoginNavigationController(null),
     private val loginState: () -> LoginState = { LoginState.AwaitingCallback },
     private val intercept: (String, String) -> Unit = { _, _ -> },
     private val onInvalidCallback: () -> Unit = {},
@@ -869,7 +874,7 @@ internal class LoginClient(
                 true
             }
             is NavigationDecision.Reject -> {
-                if (request.isForMainFrame && isCallbackCandidate(request.url?.toString())) {
+                if (request.isForMainFrame && controller.isCallbackCandidate(request.url?.toString())) {
                     onInvalidCallback()
                 }
                 true
@@ -954,21 +959,40 @@ internal class LoginClient(
         WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(byteArrayOf()))
 }
 
+/** 在已确认的主框架回调处取一次快照。只读取换票目标可见的 Cookie，禁止跨域拼接。 */
+internal fun dispatchOAuthCallback(
+    machine: LoginMachine, attempt: Attempt, worker: Executor,
+    source: String, target: String, onInvalidCallback: () -> Unit,
+    readCookies: (String) -> String?
+) {
+    if (machine.state != LoginState.AwaitingCallback) return
+    if (machine.contract.callbackCode(target, attempt.state) == null) {
+        onInvalidCallback()
+        return
+    }
+    val cookies = try {
+        readCookies(Gateway.STANDARD.url).orEmpty()
+    } catch (_: RuntimeException) {
+        ""
+    }
+    // 后台再次核对来源、state、代次和时限，缺 Cookie 时本次换票失败。
+    worker.execute { machine.callback(attempt.attemptId, source, target, true, cookies) }
+}
+
 internal fun boundClient(
     machine: LoginMachine,
     attempt: Attempt,
     worker: Executor,
-    controller: LoginNavigationController = LoginNavigationController(),
+    controller: LoginNavigationController,
     onInvalidCallback: () -> Unit = {},
     onExternalJump: (ExternalJumpDecision) -> Unit = {}
 ): LoginClient = LoginClient(
     controller = controller,
     loginState = { machine.state },
     intercept = { source, target ->
-        // Give the current page immediate feedback. The machine independently verifies state
-        // and attempt freshness on the worker before exchanging anything.
-        if (callbackCode(target, attempt.state) == null) onInvalidCallback()
-        else worker.execute { machine.callback(attempt.attemptId, source, target, mainFrame = true) }
+        dispatchOAuthCallback(machine, attempt, worker, source, target, onInvalidCallback) {
+            CookieManager.getInstance().getCookie(it)
+        }
     },
     onInvalidCallback = onInvalidCallback,
     onExternalJump = onExternalJump,
