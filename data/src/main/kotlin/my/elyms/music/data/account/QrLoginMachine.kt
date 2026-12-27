@@ -8,6 +8,7 @@ import kotlinx.coroutines.*
 import my.elyms.music.data.protocol.*
 import my.elyms.music.rustbridge.LoginBridgeFailure
 import my.elyms.music.rustbridge.LoginBridgeError
+import my.elyms.music.domain.QrDriver
 import my.elyms.music.domain.QrLoginCommand
 import my.elyms.music.domain.QrLoginPort
 import my.elyms.music.domain.QrLoginSnapshot
@@ -34,6 +35,7 @@ internal fun Throwable.isQrTransportLoss() =
 // 同一尝试至多一条活跃订阅。断流后由下一次 poll 重订，创建和交换不重放。
 internal interface QrGateway {
     suspend fun create(attemptId: String): Challenge
+    fun pollDelayMs(attemptId: String, spec: PollSpec): Long = spec.intervalMs
     suspend fun poll(attemptId: String, subscription: QrRequests.Subscription): QrEvent?
     // 旧网关需要原始请求，桥网关按本次尝试消费库内换票结果。
     suspend fun exchange(attemptId: String, request: Request<QrExchange>?): Candidate
@@ -45,6 +47,7 @@ internal class QrLoginMachine(
     private val scope: CoroutineScope,
     private val vaultProvider: () -> AccountVault,
     private val gateway: QrGateway,
+    private val desktopGateway: QrGateway? = null,
     private val verifier: CandidateVerifier,
     private val spec: PollSpec = PollSpec(),
     private val now: () -> Long = { android.os.SystemClock.elapsedRealtime() },
@@ -60,9 +63,12 @@ internal class QrLoginMachine(
         now: () -> Long = { android.os.SystemClock.elapsedRealtime() },
         pause: suspend (Long) -> Unit = { delay(it) },
         onCommittedNickname: (account: String, nickname: String) -> Unit = { _, _ -> }
-    ) : this(scope, { vault }, gateway, verifier, spec, now, pause, onCommittedNickname)
+    ) : this(scope, { vault }, gateway, null, verifier, spec, now, pause, onCommittedNickname)
 
-    private class Run(val vault: AccountVault, val generation: Long, var deadline: Long) {
+    private class Run(
+        val vault: AccountVault, val generation: Long, var deadline: Long,
+        val driver: QrDriver, val gateway: QrGateway,
+    ) {
         val id = UUID.randomUUID().toString()
         lateinit var job: Job
         var timer: Job? = null
@@ -81,7 +87,16 @@ internal class QrLoginMachine(
     }
 
     @Synchronized override fun submit(command: QrLoginCommand) {
+        val driver = (command as? QrLoginCommand.SwitchDriver)?.target ?: view.driver
+        val selected = when (driver) {
+            QrDriver.Mobile -> gateway
+            QrDriver.Desktop -> desktopGateway ?: return
+        }
         when (command) {
+            is QrLoginCommand.SwitchDriver -> {
+                if (command.attemptId != view.attemptId || driver == view.driver || !view.canSwitchDriver) return
+                active?.let { finish(it, Cancelled) }
+            }
             QrLoginCommand.Start -> if (active != null || view.state == Expired) return
             is QrLoginCommand.Refresh -> {
                 if (command.attemptId != view.attemptId || view.state == Committed) return
@@ -104,18 +119,18 @@ internal class QrLoginMachine(
         val vault = try {
             vaultProvider()
         } catch (_: Exception) {
-            view = QrLoginSnapshot(Interrupted)
+            view = QrLoginSnapshot(Interrupted, driver = driver)
             return
         }
         val generation = try {
             vault.pointer().generation
         } catch (_: Exception) {
-            view = QrLoginSnapshot(Interrupted)
+            view = QrLoginSnapshot(Interrupted, driver = driver)
             return
         }
-        val run = Run(vault, generation, now() + spec.limitMs)
+        val run = Run(vault, generation, now() + spec.limitMs, driver, selected)
         active = run
-        view = QrLoginSnapshot(Starting, run.id, run.deadline)
+        view = QrLoginSnapshot(Starting, run.id, run.deadline, driver = run.driver)
         run.job = scope.launch(start = CoroutineStart.LAZY) { execute(run) }
         run.job.invokeOnCompletion { finish(run, Interrupted) }
         if (active !== run) return
@@ -139,7 +154,7 @@ internal class QrLoginMachine(
         run.pendingToken = null
         run.confirmation?.cancel()
         run.confirmation = null
-        view = QrLoginSnapshot(state, run.id, run.deadline)
+        view = QrLoginSnapshot(state, run.id, run.deadline, driver = run.driver)
         run.timer?.cancel()
         run.job.cancel()
     }
@@ -162,11 +177,12 @@ internal class QrLoginMachine(
 
     @Synchronized private fun step(run: Run, state: QrLoginState, image: String? = null, launchUrl: String? = null): Boolean {
         if (!valid(run)) return false
-        view = QrLoginSnapshot(state, run.id, run.deadline, image, launchUrl = launchUrl)
+        view = QrLoginSnapshot(state, run.id, run.deadline, image, launchUrl = launchUrl, driver = run.driver)
         return true
     }
 
     private suspend fun execute(run: Run) {
+        val gateway = run.gateway
         try {
             val challenge = gateway.create(run.id)
             val image = challenge.image
@@ -181,7 +197,7 @@ internal class QrLoginMachine(
             }
             var retries = 0
             while (true) {
-                pause(minOf(spec.intervalMs, run.deadline - now()).coerceAtLeast(0))
+                pause(minOf(gateway.pollDelayMs(run.id, spec), run.deadline - now()).coerceAtLeast(0))
                 if (!synchronized(this) { valid(run) }) return
                 val event = try {
                     gateway.poll(run.id, subscription)
@@ -200,6 +216,7 @@ internal class QrLoginMachine(
                     else -> return finish(run, Interrupted)
                 }
                 when (event.type) {
+                    "waiting" -> if (!step(run, ChallengeReady, png, challenge.launchUrl)) return
                     "scanned" -> if (!step(run, Scanned, png)) return
                     "timeout" -> return finish(run, Expired)
                     "canceled" -> return finish(run, Cancelled)
@@ -230,7 +247,7 @@ internal class QrLoginMachine(
 
     private suspend fun redeem(run: Run, request: Request<QrExchange>?) {
         if (!step(run, Exchanging)) return
-        val candidate = gateway.exchange(run.id, request)
+        val candidate = run.gateway.exchange(run.id, request)
         try {
             if (!step(run, CandidateVerify)) return
             if (request != null) check(candidate.account == request.req_0.param.musicid.toString())
@@ -247,6 +264,7 @@ internal class QrLoginMachine(
                     attemptId = run.id,
                     expiresAtMs = run.deadline,
                     candidateNickname = verified.nickname,
+                    driver = run.driver,
                     candidateToken = token
                 )
                 true

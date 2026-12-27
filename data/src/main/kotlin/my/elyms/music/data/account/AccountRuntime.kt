@@ -331,6 +331,7 @@ class AccountRuntime internal constructor(
                     vaultProvider = vaultProvider,
                     gateway = qrGatewayFactory?.invoke(sender, ioDispatcher, now)
                         ?: BridgeQrGateway(loginBridge, ioDispatcher, now, spec.limitMs),
+                    desktopGateway = DesktopQrGateway(loginBridge, ioDispatcher, now, nowEpochMs),
                     verifier = verifier,
                     spec = spec,
                     now = now,

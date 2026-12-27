@@ -145,6 +145,7 @@ fn login_attempt_lifecycle_cancel_destroy_and_qrsig_cleanup() {
     {
         let first_state = first_slot.lock().unwrap();
         assert!(first_state.as_ref().unwrap().cancellation.is_cancelled());
+        assert!(first_state.as_ref().unwrap().qrsig.is_none());
         let second_state = second_slot.lock().unwrap();
         assert!(!second_state.as_ref().unwrap().cancellation.is_cancelled());
     }
@@ -240,7 +241,7 @@ fn login_event_queue_drain_and_credential_wire_names() {
 }
 
 #[test]
-fn login_error_slot_clear_on_read_and_stubs_report_not_wired() {
+fn login_error_slot_clear_on_read_and_uninitialized_calls_rejected() {
     let _guard = TEST_VM.attach_current_thread().unwrap();
     let current = || TEST_VM.get_env().unwrap();
     let mut env = current();
@@ -252,21 +253,17 @@ fn login_error_slot_clear_on_read_and_stubs_report_not_wired() {
     let init_err = read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt));
     assert!(init_err.is_empty());
 
-    // 逐个验证 attempt 级立桩取后即清
-    let raw = login_desktop_qr_create(current(), JObject::null(), attempt);
+    // 未出码时本地拒绝轮询，错误取后即清。
+    let raw = login_desktop_qr_poll(current(), JObject::null(), attempt);
     assert!(read_returned_jstring(&mut env, raw).is_empty());
     let err1 = read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt));
     let p1: LoginErrorPayload = serde_json::from_str(&err1).unwrap();
     assert_eq!(p1.category, "protocol");
     assert_eq!(p1.code, Some(STATUS_PROTOCOL));
-    assert_eq!(p1.reason.as_deref(), Some("not_wired"));
-    assert!(p1.message.contains("loginDesktopQrCreate"));
+    assert!(p1.reason.is_none());
+    assert!(p1.message.contains("尚未出码"));
     // 二次读取即清
     assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt)).is_empty());
-
-    let raw = login_desktop_qr_poll(current(), JObject::null(), attempt);
-    assert!(read_returned_jstring(&mut env, raw).is_empty());
-    assert_eq!(super::login::take_error(attempt).unwrap().reason.as_deref(), Some("not_wired"));
 
     assert_eq!(login_mobile_qr_run(current(), JObject::null(), attempt, 180_000), STATUS_PROTOCOL);
     let err2 = read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt));
@@ -276,7 +273,7 @@ fn login_error_slot_clear_on_read_and_stubs_report_not_wired() {
     assert!(p2.message.contains("尚未出码"));
     assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt)).is_empty());
 
-    // 2. 非 attempt 级仍立桩项（loginLogout 仍在 RB-2 保持立桩，走全局错误槽 attempt=0，取后即清）
+    // 登出入参错误走全局错误槽。
     assert_eq!(
         login_logout(current(), JObject::null(), new_jstring(&mut env, "{}")),
         STATUS_PROTOCOL
@@ -286,7 +283,7 @@ fn login_error_slot_clear_on_read_and_stubs_report_not_wired() {
         login_last_error(current(), JObject::null(), 0),
     ))
     .unwrap();
-    assert_eq!(g3.reason.as_deref(), Some("not_wired"));
+    assert!(g3.reason.is_none());
     assert_eq!(g3.code, Some(STATUS_PROTOCOL));
     assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), 0)).is_empty());
 
@@ -1007,7 +1004,7 @@ fn mobile_never_replays_a_dropped_exchange() {
     login_attempt_destroy(current(), JObject::null(), id);
 }
 
-fn oauth_fixture(transport: std::sync::Arc<MockApiTransport>) -> i64 {
+fn attempt_fixture(transport: std::sync::Arc<MockApiTransport>) -> i64 {
     let id = login_attempt_create(TEST_VM.get_env().unwrap(), JObject::null());
     lookup_attempt(id).unwrap().lock().unwrap().as_mut().unwrap().client =
         qqmusic_api::Client::new_with_transport(None, Some(qqmusic_api::Platform::Android), transport);
@@ -1033,7 +1030,7 @@ fn oauth_invalid_inputs_are_local_and_redacted() {
     let _env = TEST_VM.attach_current_thread().unwrap();
     let count = Arc::new(AtomicUsize::new(0));
     let calls = count.clone();
-    let id = oauth_fixture(MockApiTransport::new(move |_| {
+    let id = attempt_fixture(MockApiTransport::new(move |_| {
         calls.fetch_add(1, Ordering::SeqCst);
         Err(QmError::Other("不应发网".into()))
     }));
@@ -1061,7 +1058,7 @@ fn oauth_exchange_preserves_wire_and_epoch_units() {
         (1_700_000_000, 1_700_003_600_000),
         (now, now + 3_600_000),
     ] {
-        let id = oauth_fixture(MockApiTransport::new(move |req| {
+        let id = attempt_fixture(MockApiTransport::new(move |req| {
             let qqmusic_api::HttpBody::Json(body) = req.body else { panic!() };
             assert_eq!(body["req"]["method"], "QQLogin");
             assert_eq!(body["req"]["param"]["code"], "fixture+code");
@@ -1090,7 +1087,7 @@ fn oauth_exchange_preserves_wire_and_epoch_units() {
 fn oauth_identity_conflict_business_and_typed_errors_stay_scoped() {
     let _env = TEST_VM.attach_current_thread().unwrap();
     for (case, expected) in [(0, STATUS_PROTOCOL), (1, STATUS_PROTOCOL), (2, STATUS_CREDENTIAL_EXPIRED), (3, STATUS_NETWORK)] {
-        let id = oauth_fixture(MockApiTransport::new(move |req| match case {
+        let id = attempt_fixture(MockApiTransport::new(move |req| match case {
             0 => Ok(mock_json_response(&req.url, serde_json::json!({
                 "code":0,"req":{"code":0,"data":{"musicid":7,"str_musicid":"8","musickey":"synthetic"}}
             }))),
@@ -1117,7 +1114,7 @@ fn oauth_inflight_cancel_and_destroy_discard_late_credential() {
         let (entered, ready) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         let wait = Mutex::new(wait);
-        let id = oauth_fixture(MockApiTransport::new(move |req| {
+        let id = attempt_fixture(MockApiTransport::new(move |req| {
             entered.send(req.cancellation.clone()).unwrap();
             wait.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
             Ok(mock_json_response(&req.url, serde_json::json!({
@@ -1142,6 +1139,173 @@ fn oauth_inflight_cancel_and_destroy_discard_late_credential() {
         if !destroy {
             assert_eq!(super::login::take_error(id).unwrap().code, Some(STATUS_CANCELLED));
             login_attempt_destroy(current(), JObject::null(), id);
+        }
+    }
+}
+
+fn desktop_fixture(statuses: &[&str], exchange: impl Fn(&qqmusic_api::TransportRequest) + Send + Sync + 'static) -> i64 {
+    let steps = std::sync::Mutex::new(statuses.iter().map(|s| s.to_string()).collect::<std::collections::VecDeque<_>>());
+    attempt_fixture(MockApiTransport::new(move |req| {
+        let mut reply = qqmusic_api::TransportResponse {
+            status: 200,
+            final_url: req.url.clone(),
+            headers: vec![],
+            body: vec![],
+        };
+        if req.url.contains("/ptqrshow") {
+            reply.headers.push(("Set-Cookie".into(), "qrsig=synthetic-marker; Path=/".into()));
+            reply.body = b"\x89PNG\r\n\x1a\n".to_vec();
+        } else if req.url.contains("/ptqrlogin") {
+            assert!(req.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("cookie") && v == "qrsig=synthetic-marker"));
+            let status = steps.lock().unwrap().pop_front().unwrap();
+            reply.body = format!("ptuiCB('{status}','0','https://ssl.ptlogin2.graph.qq.com/check_sig')").into_bytes();
+        } else if req.url.contains("/check_sig") {
+            reply.status = 302;
+            reply.headers.push(("Location".into(), "https://graph.qq.com/oauth2.0/login_jump".into()));
+            reply.headers.push(("Set-Cookie".into(), "p_skey=synthetic-only".into()));
+        } else if req.url.contains("/oauth2.0/authorize") {
+            reply.status = 302;
+            reply.headers.push(("Location".into(), "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https%3A%2F%2Fy.qq.com%2F&state=state&code=fixture".into()));
+        } else {
+            let qqmusic_api::HttpBody::Json(body) = &req.body else { panic!() };
+            assert_eq!(body["req"]["method"], "QQLogin");
+            assert_eq!(body["req"]["param"]["code"], "fixture");
+            exchange(&req);
+            let data: serde_json::Value = serde_json::from_str(&synthetic_valid_qq_cred_json()).unwrap();
+            return Ok(mock_json_response(&req.url, serde_json::json!({"code":0,"req":{"code":0,"data":data}})));
+        }
+        Ok(reply)
+    }))
+}
+
+fn desktop_call(id: i64, create: bool) -> String {
+    let mut env = TEST_VM.get_env().unwrap();
+    let call = if create { login_desktop_qr_create } else { login_desktop_qr_poll };
+    let raw = call(TEST_VM.get_env().unwrap(), JObject::null(), id);
+    read_returned_jstring(&mut env, raw)
+}
+
+#[test]
+fn desktop_create_keeps_secret_until_destroy() {
+    let _env = TEST_VM.attach_current_thread().unwrap();
+    let id = desktop_fixture(&[], |_| panic!());
+    let slot = lookup_attempt(id).unwrap();
+    let text = desktop_call(id, true);
+    assert!(!text.contains("qrsig") && !text.contains("synthetic-marker"));
+    let image: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(image.as_object().unwrap().len(), 3);
+    assert_eq!(image["imagePngBase64"], "iVBORw0KGgo=");
+    assert_eq!(image["mime"], "image/png");
+    assert!(image["expiresAtMs"].as_u64().unwrap() > 0);
+    assert!(slot.lock().unwrap().as_ref().unwrap().qrsig.is_some());
+    assert!(desktop_call(id, true).is_empty());
+    login_attempt_destroy(TEST_VM.get_env().unwrap(), JObject::null(), id);
+    assert!(slot.lock().unwrap().is_none());
+    assert!(desktop_call(id, false).is_empty());
+}
+
+#[test]
+fn desktop_poll_exchanges_and_delivers_native_credential_once() {
+    let _env = TEST_VM.attach_current_thread().unwrap();
+    let id = desktop_fixture(&["66", "67", "0"], |_| {});
+    assert!(!desktop_call(id, true).is_empty());
+    for expected in ["WaitingScan", "WaitingConfirm"] {
+        assert_eq!(desktop_call(id, false), serde_json::json!({"status":expected}).to_string());
+    }
+    let result: serde_json::Value = serde_json::from_str(&desktop_call(id, false)).unwrap();
+    let mut expected: serde_json::Value = serde_json::from_str(&synthetic_valid_qq_cred_json()).unwrap();
+    for key in ["first_login", "bind_account_type", "need_refresh_key_in"] {
+        expected[key] = 0.into();
+    }
+    assert_eq!(result, serde_json::json!({"status":"Confirmed","session":expected}));
+    let slot = lookup_attempt(id).unwrap();
+    assert!(slot.lock().unwrap().as_ref().unwrap().qrsig.is_none());
+    assert!(slot.lock().unwrap().as_ref().unwrap().events.is_empty());
+    assert!(desktop_call(id, false).is_empty());
+    assert_eq!(super::login::take_error(id).unwrap().code, Some(STATUS_PROTOCOL));
+    login_attempt_destroy(TEST_VM.get_env().unwrap(), JObject::null(), id);
+}
+
+#[test]
+fn desktop_expired_and_rejected_consume_secret() {
+    let _env = TEST_VM.attach_current_thread().unwrap();
+    for (code, expected) in [("65", "Expired"), ("68", "Rejected")] {
+        let id = desktop_fixture(&[code], |_| panic!());
+        assert!(!desktop_call(id, true).is_empty());
+        assert_eq!(desktop_call(id, false), serde_json::json!({"status":expected}).to_string());
+        assert!(lookup_attempt(id).unwrap().lock().unwrap().as_ref().unwrap().qrsig.is_none());
+        login_attempt_destroy(TEST_VM.get_env().unwrap(), JObject::null(), id);
+    }
+}
+
+#[test]
+fn desktop_cancel_discards_inflight_confirmation() {
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+    let _env = TEST_VM.attach_current_thread().unwrap();
+    let (entered, ready) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let wait = Mutex::new(wait);
+    let id = desktop_fixture(&["0"], move |req| {
+        entered.send(req.cancellation.clone()).unwrap();
+        wait.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    assert!(!desktop_call(id, true).is_empty());
+    let worker = std::thread::spawn(move || {
+        let _env = TEST_VM.attach_current_thread().unwrap();
+        desktop_call(id, false)
+    });
+    let token = ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!token.is_cancelled());
+    assert_eq!(login_attempt_cancel(TEST_VM.get_env().unwrap(), JObject::null(), id), LOGIN_OK);
+    assert!(token.is_cancelled());
+    assert!(lookup_attempt(id).unwrap().lock().unwrap().as_ref().unwrap().qrsig.is_none());
+    release.send(()).unwrap();
+    assert!(worker.join().unwrap().is_empty());
+    assert_eq!(super::login::take_error(id).unwrap().code, Some(STATUS_CANCELLED));
+    login_attempt_destroy(TEST_VM.get_env().unwrap(), JObject::null(), id);
+}
+
+#[test]
+fn desktop_errors_are_scoped_and_redacted() {
+    let _env = TEST_VM.attach_current_thread().unwrap();
+    let id = attempt_fixture(MockApiTransport::new(|_| Err(QmError::Io("synthetic-marker".into()))));
+    assert!(desktop_call(id, true).is_empty());
+    let error = super::login::take_error(id).unwrap();
+    assert_eq!(error.code, Some(STATUS_NETWORK));
+    assert_eq!(error.message, "桌面扫码失败");
+    login_attempt_destroy(TEST_VM.get_env().unwrap(), JObject::null(), id);
+}
+
+#[test]
+fn logout_checks_business_result_and_redacts_errors() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let cred = serde_json::from_str(&synthetic_valid_qq_cred_json()).unwrap();
+    for code in [0, 20279, -1] {
+        let transport = MockApiTransport::new(move |req| {
+            let qqmusic_api::HttpBody::Json(body) = req.body else { panic!() };
+            // Android Client 在业务请求前还会尝试申请设备标识。
+            if req.url.ends_with("/tme/trpc/proxy") {
+                return Ok(mock_json_response(&req.url, serde_json::json!({})));
+            }
+            assert_eq!(body["req_0"]["method"], "Logout");
+            assert_eq!(body["req_0"]["module"], "music.login.LoginServer");
+            if code == -1 {
+                return Err(QmError::Io("synthetic-marker".into()));
+            }
+            Ok(mock_json_response(&req.url, serde_json::json!({
+                "code":0,"req_0":{"code":code,"data":{"msg":"synthetic-marker"}}
+            })))
+        });
+        let client = qqmusic_api::Client::new_with_transport(None, Some(qqmusic_api::Platform::Android), transport);
+        let result = super::login::logout_with_client(&rt, &client, &cred);
+        if code == 0 {
+            assert_eq!(result.unwrap(), LOGIN_OK);
+        } else {
+            let (status, error) = result.unwrap_err();
+            assert_eq!(status, if code == -1 { STATUS_NETWORK } else { STATUS_LOGIN_BUSINESS });
+            assert_eq!(error.message, "服务端登出失败");
+            assert!(!error.retryable);
         }
     }
 }

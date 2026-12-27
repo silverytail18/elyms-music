@@ -1,5 +1,6 @@
 package my.elyms.music.ui.login
 
+import my.elyms.music.domain.QrDriver
 import my.elyms.music.domain.QrLoginSnapshot
 import my.elyms.music.domain.QrLoginState
 
@@ -37,6 +38,7 @@ fun mapQrLoginUiState(
     snapshot: QrLoginSnapshot,
     nowElapsedMs: Long,
 ): QrLoginUiState {
+    val desktop = snapshot.driver == QrDriver.Desktop
     val hasAttempt = !snapshot.attemptId.isNullOrBlank()
     return when (snapshot.state) {
         QrLoginState.Idle -> QrLoginUiState(
@@ -86,8 +88,9 @@ fun mapQrLoginUiState(
             QrLoginUiState(
                 state = snapshot.state,
                 attemptId = snapshot.attemptId,
-                headline = "请用 QQ 音乐 App 扫码",
-                detail = "可在本机打开 QQ 音乐确认，或用另一台设备扫码。",
+                headline = if (desktop) "请用手机 QQ 扫码" else "请用 QQ 音乐 App 扫码",
+                detail = if (desktop) "请用另一台设备上的 QQ 扫描二维码并确认登录。"
+                    else "可在本机打开 QQ 音乐确认，或用另一台设备扫码。",
                 showQr = true,
                 isLoading = false,
                 isSuccess = false,
@@ -104,7 +107,7 @@ fun mapQrLoginUiState(
             state = snapshot.state,
             attemptId = snapshot.attemptId,
             headline = "已扫码，待确认",
-            detail = "请在 QQ 音乐 App 中点击确认登录。",
+            detail = if (desktop) "请在手机 QQ 中确认登录。" else "请在 QQ 音乐 App 中点击确认登录。",
             showQr = false,
             isLoading = true,
             isSuccess = false,
@@ -240,7 +243,8 @@ fun mapQrLoginUiState(
             state = snapshot.state,
             attemptId = snapshot.attemptId,
             headline = "扫码登录不可用",
-            detail = "当前版本无法加载登录组件，请安装包含完整组件的版本。",
+            detail = if (desktop) "QQ 扫码暂不可用。若两种方式都不可用，请安装包含完整登录组件的版本。"
+                else "QQ 音乐扫码暂不可用，可切换到备用的 QQ 扫码。两种方式都需要登录组件。",
             showQr = false,
             isLoading = false,
             isSuccess = false,
