@@ -8,6 +8,10 @@
     <queries>
         <package android:name="com.tencent.mobileqq" />
         <package android:name="com.tencent.tim" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="my.elyms.music" android:host="ptlogin" />
+        </intent>
     </queries>
 
     <application
@@ -32,6 +36,21 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTop" />
+
+        <activity
+            android:name=".QqReturnActivity"
+            android:exported="true"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="my.elyms.music" android:host="ptlogin" android:path="/jump" />
+            </intent-filter>
+        </activity>
 
         <service
             android:name=".playback.PlaybackService"

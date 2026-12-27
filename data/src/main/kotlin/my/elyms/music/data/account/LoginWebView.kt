@@ -829,6 +829,7 @@ internal class LoginClient(
     internal val controller: LoginNavigationController = LoginNavigationController(),
     private val loginState: () -> LoginState = { LoginState.AwaitingCallback },
     private val intercept: (String, String) -> Unit = { _, _ -> },
+    private val onInvalidCallback: () -> Unit = {},
     private val onExternalJump: (ExternalJumpDecision) -> Unit = {},
     private val onDisallowedPage: (WebView) -> Unit = { it.loadUrl(BLANK_CONTAINMENT_URL) },
     private val onRenderProcessCrashed: (WebView) -> Unit = {
@@ -867,7 +868,12 @@ internal class LoginClient(
                 onExternalJump(decision.decision)
                 true
             }
-            is NavigationDecision.Reject -> true
+            is NavigationDecision.Reject -> {
+                if (request.isForMainFrame && isCallbackCandidate(request.url?.toString())) {
+                    onInvalidCallback()
+                }
+                true
+            }
         }
     }
 
@@ -953,13 +959,18 @@ internal fun boundClient(
     attempt: Attempt,
     worker: Executor,
     controller: LoginNavigationController = LoginNavigationController(),
+    onInvalidCallback: () -> Unit = {},
     onExternalJump: (ExternalJumpDecision) -> Unit = {}
 ): LoginClient = LoginClient(
     controller = controller,
     loginState = { machine.state },
     intercept = { source, target ->
-        worker.execute { machine.callback(attempt.attemptId, source, target, mainFrame = true) }
+        // Give the current page immediate feedback. The machine independently verifies state
+        // and attempt freshness on the worker before exchanging anything.
+        if (callbackCode(target, attempt.state) == null) onInvalidCallback()
+        else worker.execute { machine.callback(attempt.attemptId, source, target, mainFrame = true) }
     },
+    onInvalidCallback = onInvalidCallback,
     onExternalJump = onExternalJump,
     onDisallowedPage = { view ->
         view.loadUrl(BLANK_CONTAINMENT_URL)
