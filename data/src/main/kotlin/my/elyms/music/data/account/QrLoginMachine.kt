@@ -1,6 +1,9 @@
 package my.elyms.music.data.account
 
+import java.io.IOException
+import java.net.ProtocolException
 import java.util.UUID
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.*
 import my.elyms.music.data.protocol.*
 import my.elyms.music.domain.QrLoginCommand
@@ -20,8 +23,13 @@ internal class QrEvent(
     val code: Int = 0, val signals: Set<Signal> = emptySet()
 )
 
-// One subscription per attempt. poll drains its events, never reconnects.
-// Transport failures during creation/exchange must also propagate classified stops.
+private const val MAX_POLL_RETRIES = 2
+
+// poll 只用 IO 异常上报断流。协议错误、TLS 错误及明确的服务端信号不可重试。
+internal fun Throwable.isQrTransportLoss() =
+    this is IOException && this !is ProtocolException && this !is SSLException
+
+// 同一尝试至多一条活跃订阅。断流后由下一次 poll 重订，创建和交换不重放。
 internal interface QrGateway {
     suspend fun create(attemptId: String): Challenge
     suspend fun poll(attemptId: String, subscription: QrRequests.Subscription): QrEvent?
@@ -168,10 +176,18 @@ internal class QrLoginMachine(
                 if (!step(run, ChallengeReady, png)) return
                 arm(run)
             }
+            var retries = 0
             while (true) {
                 pause(minOf(spec.intervalMs, run.deadline - now()).coerceAtLeast(0))
                 if (!synchronized(this) { valid(run) }) return
-                val event = gateway.poll(run.id, subscription) ?: continue
+                val event = try {
+                    gateway.poll(run.id, subscription)
+                } catch (failure: IOException) {
+                    if (!failure.isQrTransportLoss() || retries >= MAX_POLL_RETRIES) throw failure
+                    retries++
+                    // 保持本单快照。下一轮仍需等待原间隔，并重新校验期限、代次和取消状态。
+                    continue
+                } ?: continue
                 if (!synchronized(this) { valid(run) }) return
                 if (event.attemptId != run.id) continue
                 when (classify(Operation.LOGIN, Layer.DATA, event.code, event.signals)) {

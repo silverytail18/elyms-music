@@ -2,6 +2,11 @@
 
 package my.elyms.music.data.account
 
+import java.io.IOException
+import java.net.ProtocolException
+import java.net.SocketTimeoutException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.*
 import my.elyms.music.data.protocol.*
@@ -71,6 +76,164 @@ class QrLoginMachineTest {
             onCommittedNickname = { account, nick -> publishedNicknames.add(account to nick) }
         )
         machine.submit(Start)
+    }
+
+    @Test fun transientPollFailureAfterScanResumesSameAttempt() = runTest {
+        setup()
+        val start = machine.snapshot
+        gateway.reply = {
+            when (gateway.polls.size) {
+                1 -> QrEvent(it, "scanned")
+                2 -> throw SocketTimeoutException()
+                else -> confirmation(it)
+            }
+        }
+        advanceTimeBy(21)
+        assertEquals(Scanned, machine.snapshot.state)
+        assertTrue(machine.canReattach())
+        advanceTimeBy(10)
+        assertEquals(CandidateConfirm, machine.snapshot.state)
+        assertEquals(start.attemptId, id)
+        assertEquals(start.expiresAtMs, machine.snapshot.expiresAtMs)
+        machine.submit(ConfirmCandidate(id, requireNotNull(machine.snapshot.candidateToken)))
+        advanceUntilIdle()
+        assertEquals(Committed, machine.snapshot.state)
+        assertEquals(listOf(10L, 20L, 30L), gateway.polls)
+        assertEquals(1, gateway.created)
+        assertEquals(1, gateway.exchanges)
+        assertEquals(1, gateway.closed)
+    }
+
+    @Test fun pollFailuresAreBoundedByAttemptAndShorterDeadline() = runTest {
+        setup()
+        gateway.reply = { throw IOException() }
+        advanceUntilIdle()
+        assertEquals(listOf(10L, 20L, 30L), gateway.polls)
+        assertEquals(Interrupted, machine.snapshot.state)
+        assertEquals(1, gateway.closed)
+
+        val start = testScheduler.currentTime
+        setup()
+        gateway.deadline = start + 15
+        gateway.reply = { throw IOException() }
+        advanceTimeBy(14)
+        assertEquals(start + 15, machine.snapshot.expiresAtMs)
+        assertTrue(machine.canReattach())
+        advanceTimeBy(1)
+        assertFalse(machine.canReattach())
+        advanceUntilIdle()
+        assertEquals(Expired, machine.snapshot.state)
+        assertEquals(listOf(start + 10), gateway.polls)
+        assertEquals(1, gateway.closed)
+    }
+
+    @Test fun terminalSignalsAndProtocolErrorsNeverRetry() = runTest {
+        for ((event, expected) in listOf(
+            QrEvent("id", "error", code = 20279) to ChallengeStopped,
+            QrEvent("id", "error", code = 1000) to Expired,
+            QrEvent("id", "timeout") to Expired,
+            QrEvent("id", "canceled") to Cancelled,
+            QrEvent("id", "error", signals = setOf(Signal.MALFORMED)) to Interrupted,
+            null to Interrupted
+        )) {
+            setup()
+            gateway.reply = {
+                if (event == null) throw ProtocolException()
+                QrEvent(it, event.type, code = event.code, signals = event.signals)
+            }
+            advanceUntilIdle()
+            assertEquals(expected, machine.snapshot.state)
+            assertEquals(1, gateway.polls.size)
+            assertEquals(1, gateway.closed)
+        }
+    }
+
+    @Test fun repeatedReattachAcrossLaunchPollAndConfirmationObservesOneCommit() = runTest {
+        fun checkLive() {
+            repeat(20) { assertTrue(machine.canReattach()) }
+            assertEquals(0L, store.read().counter)
+            assertEquals(0L, vault.pointer().generation)
+        }
+        setup {
+            assertEquals(CandidateVerify, machine.snapshot.state)
+            checkLive()
+            fakeIdentity(confirmed = false)
+        }
+        assertEquals(Starting, machine.snapshot.state)
+        checkLive()
+        gateway.deadline = 35
+        gateway.reply = {
+            delay(2)
+            confirmation(it)
+        }
+        runCurrent()
+        assertEquals(35L, machine.snapshot.expiresAtMs)
+        checkLive()
+        advanceTimeBy(11)
+        checkLive()
+        advanceTimeBy(2)
+        assertEquals(CandidateConfirm, machine.snapshot.state)
+        checkLive()
+        machine.submit(ConfirmCandidate(id, requireNotNull(machine.snapshot.candidateToken)))
+        checkLive()
+        advanceUntilIdle()
+        assertEquals(Committed, machine.snapshot.state)
+        assertFalse(machine.canReattach())
+        assertEquals(1L, store.read().counter)
+        assertEquals(1L, vault.pointer().generation)
+        assertEquals(listOf("7" to "demo"), publishedNicknames)
+    }
+
+    @Test fun generationChangeBetweenFinalPointerAndLoginRejectsCommit() = runTest {
+        for (logout in listOf(false, true)) {
+            val backing = MemoryStore()
+            // 最后一次 valid 读到旧快照，模拟外部写入抢在 login 的下一次读之前发布。
+            var afterRead: (() -> Unit)? = null
+            val racing = AccountVault(object : VaultStore by backing {
+                override fun read(): VaultImage = backing.read().also {
+                    val action = afterRead
+                    afterRead = null
+                    action?.invoke()
+                }
+            }, TestKeys())
+            val old = racing.login(0, "old", Channel.QQ_OAUTH, byteArrayOf(1))
+            gateway = FakeQrGateway { testScheduler.currentTime }
+            machine = QrLoginMachine(this, racing, gateway, CandidateVerifier { fakeIdentity(confirmed = false) },
+                PollSpec(10, 45), now = { testScheduler.currentTime },
+                onCommittedNickname = { _, _ -> fail("stale candidate published") })
+            machine.submit(Start)
+            advanceTimeBy(21)
+            machine.submit(ConfirmCandidate(id, requireNotNull(machine.snapshot.candidateToken)))
+            afterRead = {
+                if (logout) assertTrue(racing.logout(old.generation))
+                else racing.login(old.generation, "other", Channel.QQ_OAUTH, byteArrayOf(2))
+            }
+            advanceUntilIdle()
+            assertEquals(Interrupted, machine.snapshot.state)
+            assertEquals(2L, backing.read().counter)
+            assertEquals(if (logout) null else "other", racing.pointer().accountKey)
+            assertArrayEquals(byteArrayOf(0, 0), gateway.bytes)
+        }
+    }
+
+    @Test fun externalScopeCancellationInterruptsOnlyActiveRun() = runTest {
+        val parent = SupervisorJob()
+        gateway = FakeQrGateway { testScheduler.currentTime }
+        machine = QrLoginMachine(CoroutineScope(coroutineContext + parent), vault, gateway,
+            CandidateVerifier { fakeIdentity(confirmed = false) }, PollSpec(10, 45), now = { testScheduler.currentTime })
+        machine.submit(Start)
+        advanceTimeBy(21)
+        assertEquals(CandidateConfirm, machine.snapshot.state)
+        parent.cancel()
+        assertFalse(machine.canReattach())
+        advanceUntilIdle()
+        assertEquals(Interrupted, machine.snapshot.state)
+        assertEquals(1, gateway.closed)
+        assertArrayEquals(byteArrayOf(0, 0), gateway.bytes)
+        assertEquals(0L, vault.pointer().generation)
+        machine.submit(Start)
+        assertEquals(Interrupted, machine.snapshot.state)
+        assertEquals(1, gateway.created)
     }
 
     @Test fun invalidAccountStopsBeforeExchange() = runTest {
