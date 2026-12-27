@@ -156,5 +156,7 @@ pub extern "system" fn Java_my_elyms_music_rustbridge_NativeBindings_destroy(
     })
 }
 
+mod login;
+
 #[cfg(all(test, not(target_os = "android")))]
 mod tests;

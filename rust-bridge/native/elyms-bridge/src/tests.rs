@@ -1,23 +1,66 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::sync::LazyLock;
+
+use super::login::{
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginAttemptCancel as login_attempt_cancel,
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginAttemptCreate as login_attempt_create,
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginAttemptDestroy as login_attempt_destroy,
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginCheckExpired as login_check_expired,
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginDesktopQrCreate as login_desktop_qr_create,
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginDesktopQrPoll as login_desktop_qr_poll,
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginLastError as login_last_error,
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginLogout as login_logout,
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginMobileQrCreate as login_mobile_qr_create,
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginMobileQrLaunchUrl as login_mobile_qr_launch_url,
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginMobileQrRun as login_mobile_qr_run,
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginOAuthAuthorizeUrl as login_oauth_authorize_url,
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginOAuthCallbackContract as login_oauth_callback_contract,
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginOAuthExchange as login_oauth_exchange,
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginPollEvents as login_poll_events,
+    Java_my_elyms_music_rustbridge_NativeLoginBindings_loginRefresh as login_refresh,
+    LOGIN_OK, LoginErrorPayload, LoginEvent, STATUS_CANCELLED, STATUS_CREDENTIAL_EXPIRED,
+    STATUS_CREDENTIAL_REFRESH, STATUS_LOGIN_BUSINESS, STATUS_NETWORK, STATUS_PROTOCOL,
+    STATUS_QR_FLOW, lookup_attempt, map_qm_error, push_attempt_event, store_attempt_qrsig,
+};
 use super::{
     INVALID_INPUT, INVALID_SESSION, Java_my_elyms_music_rustbridge_NativeBindings_create as create,
     Java_my_elyms_music_rustbridge_NativeBindings_destroy as destroy,
     Java_my_elyms_music_rustbridge_NativeBindings_process as process, OK,
 };
-use jni::objects::{JByteArray, JObject};
-use jni::{InitArgsBuilder, JNIVersion, JavaVM};
+use jni::objects::{JByteArray, JObject, JString};
+use jni::sys::jstring;
+use jni::{InitArgsBuilder, JNIEnv, JNIVersion, JavaVM};
+use qqmusic_api::modules::login::MobileLoginEvent;
+use qqmusic_api::{Credential, QmError, QrLoginReason};
+use zeroize::Zeroizing;
 
-#[test]
-fn synthetic_jni_round_trip() {
+static TEST_VM: LazyLock<JavaVM> = LazyLock::new(|| {
     let args = InitArgsBuilder::new()
         .version(JNIVersion::V8)
         .option("-Xcheck:jni")
         .build()
         .unwrap();
-    let vm = JavaVM::new(args).unwrap();
-    let env = vm.attach_current_thread().unwrap();
-    let current = || vm.get_env().unwrap();
+    JavaVM::new(args).unwrap()
+});
+
+fn read_returned_jstring(env: &mut JNIEnv, raw: jstring) -> String {
+    assert!(!raw.is_null(), "JNI string return must not be null");
+    // SAFETY: `raw` is a fresh local reference returned by a JNI entry in this thread.
+    let jstr = unsafe { JString::from_raw(raw) };
+    let text: String = env.get_string(&jstr).unwrap().into();
+    assert!(!env.exception_check().unwrap());
+    text
+}
+
+fn new_jstring<'local>(env: &mut JNIEnv<'local>, s: &str) -> JString<'local> {
+    env.new_string(s).unwrap()
+}
+
+#[test]
+fn synthetic_jni_round_trip() {
+    let env = TEST_VM.attach_current_thread().unwrap();
+    let current = || TEST_VM.get_env().unwrap();
     let array = |bytes: &[u8]| env.byte_array_from_slice(bytes).unwrap();
     let open = |bytes: &[u8]| create(current(), JObject::null(), array(bytes));
     let close = |id| destroy(current(), JObject::null(), id);
@@ -79,4 +122,377 @@ fn synthetic_jni_round_trip() {
         assert_eq!(close(second), OK);
         assert!(!env.exception_check().unwrap());
     }
+}
+
+#[test]
+fn login_attempt_lifecycle_cancel_destroy_and_qrsig_cleanup() {
+    let _guard = TEST_VM.attach_current_thread().unwrap();
+    let current = || TEST_VM.get_env().unwrap();
+
+    // 创建两个独立 attempt，确认编号递增且各自拥有独立 CancellationToken
+    let first = login_attempt_create(current(), JObject::null());
+    let second = login_attempt_create(current(), JObject::null());
+    assert!(first > 0);
+    assert!(second > first);
+
+    let first_slot = lookup_attempt(first).unwrap();
+    let second_slot = lookup_attempt(second).unwrap();
+    assert!(store_attempt_qrsig(first, Zeroizing::new("synthetic-qrsig-1".into())));
+
+    // 取消 first 不影响 second
+    assert_eq!(login_attempt_cancel(current(), JObject::null(), first), LOGIN_OK);
+    {
+        let first_state = first_slot.lock().unwrap();
+        assert!(first_state.as_ref().unwrap().cancellation.is_cancelled());
+        let second_state = second_slot.lock().unwrap();
+        assert!(!second_state.as_ref().unwrap().cancellation.is_cancelled());
+    }
+
+    // 销毁 first 后槽位清零并从注册表移除，重复销毁幂等返回 OK
+    assert_eq!(login_attempt_destroy(current(), JObject::null(), first), LOGIN_OK);
+    assert!(first_slot.lock().unwrap().is_none());
+    assert!(lookup_attempt(first).is_none());
+    assert_eq!(login_attempt_destroy(current(), JObject::null(), first), LOGIN_OK);
+    assert_eq!(login_attempt_destroy(current(), JObject::null(), 0), LOGIN_OK);
+
+    // 对已销毁 / 非法 attempt 调用 cancel 返回 -16 且不触发 JNI 异常
+    assert_eq!(login_attempt_cancel(current(), JObject::null(), first), STATUS_PROTOCOL);
+    assert_eq!(login_attempt_cancel(current(), JObject::null(), -5), STATUS_PROTOCOL);
+    let mut env = current();
+    let err_raw = login_last_error(current(), JObject::null(), 0);
+    let err_json = read_returned_jstring(&mut env, err_raw);
+    let parsed: LoginErrorPayload = serde_json::from_str(&err_json).unwrap();
+    assert_eq!(parsed.category, "protocol");
+    assert_eq!(parsed.code, Some(STATUS_PROTOCOL));
+
+    assert_eq!(login_attempt_destroy(current(), JObject::null(), second), LOGIN_OK);
+    assert!(second_slot.lock().unwrap().is_none());
+}
+
+#[test]
+fn login_event_queue_drain_and_credential_wire_names() {
+    let _guard = TEST_VM.attach_current_thread().unwrap();
+    let current = || TEST_VM.get_env().unwrap();
+    let mut env = current();
+
+    let attempt = login_attempt_create(current(), JObject::null());
+    assert!(attempt > 0);
+
+    // 初始队列为空，非阻塞返回 []
+    let empty_raw = login_poll_events(current(), JObject::null(), attempt);
+    assert_eq!(read_returned_jstring(&mut env, empty_raw), "[]");
+
+    // 注入合成进度事件与终态 Credential，核对抽干顺序与库 Credential serde wire 字段名
+    let synthetic_cred = Credential {
+        musicid: 123456,
+        str_musicid: "123456".into(),
+        musickey: "SYNTHETIC_KEY".into(),
+        refresh_key: "SYNTHETIC_RKEY".into(),
+        refresh_token: "SYNTHETIC_RTOK".into(),
+        access_token: "SYNTHETIC_ATOK".into(),
+        openid: "SYNTHETIC_OPENID".into(),
+        encrypt_uin: "SYNTHETIC_EUIN".into(),
+        musickey_create_time: 1_700_000_000,
+        key_expires_in: 86_400,
+        expired_at: 1_700_086_400,
+        login_type: 2,
+        ..Default::default()
+    };
+    assert!(push_attempt_event(
+        attempt,
+        LoginEvent::from_mobile_event(MobileLoginEvent::Connected, None)
+    ));
+    assert!(push_attempt_event(
+        attempt,
+        LoginEvent::from_mobile_event(MobileLoginEvent::Scanned, None)
+    ));
+    assert!(push_attempt_event(
+        attempt,
+        LoginEvent::from_mobile_event(MobileLoginEvent::Exchanged, Some(synthetic_cred))
+    ));
+
+    let batch_raw = login_poll_events(current(), JObject::null(), attempt);
+    let batch_json = read_returned_jstring(&mut env, batch_raw);
+    let events: Vec<serde_json::Value> = serde_json::from_str(&batch_json).unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["type"], "connected");
+    assert_eq!(events[1]["type"], "scanned");
+    assert_eq!(events[2]["type"], "exchanged");
+    assert_eq!(events[2]["credential"]["musicid"], 123456);
+    assert_eq!(events[2]["credential"]["str_musicid"], "123456");
+    assert_eq!(events[2]["credential"]["musickey"], "SYNTHETIC_KEY");
+    assert_eq!(events[2]["credential"]["login_type"], 2);
+    // 直接反序列化回库 Credential 无损往返
+    let roundtrip: Credential = serde_json::from_value(events[2]["credential"].clone()).unwrap();
+    assert_eq!(roundtrip.musicid, 123456);
+    assert_eq!(roundtrip.musickey, "SYNTHETIC_KEY");
+    assert_eq!(roundtrip.expired_at, 1_700_086_400);
+
+    // 抽干后再次 poll 返回 []
+    let drained_raw = login_poll_events(current(), JObject::null(), attempt);
+    assert_eq!(read_returned_jstring(&mut env, drained_raw), "[]");
+
+    // 销毁后 poll 也安全返回 []
+    assert_eq!(login_attempt_destroy(current(), JObject::null(), attempt), LOGIN_OK);
+    let after_raw = login_poll_events(current(), JObject::null(), attempt);
+    assert_eq!(read_returned_jstring(&mut env, after_raw), "[]");
+}
+
+#[test]
+fn login_error_slot_clear_on_read_and_stubs_report_not_wired() {
+    let _guard = TEST_VM.attach_current_thread().unwrap();
+    let current = || TEST_VM.get_env().unwrap();
+    let mut env = current();
+
+    let attempt = login_attempt_create(current(), JObject::null());
+    assert!(attempt > 0);
+
+    // 初始错误槽为空
+    let init_err = read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt));
+    assert!(init_err.is_empty());
+
+    // 1. Attempt 级立桩（String 返回空串 + Long 返回 -16），每次均写 not_wired 错误槽且取后即清
+    let stub_str_calls: Vec<(&str, jstring)> = vec![
+        ("loginMobileQrCreate", login_mobile_qr_create(current(), JObject::null(), attempt)),
+        ("loginDesktopQrCreate", login_desktop_qr_create(current(), JObject::null(), attempt)),
+        ("loginDesktopQrPoll", login_desktop_qr_poll(current(), JObject::null(), attempt)),
+        (
+            "loginOAuthExchange",
+            login_oauth_exchange(
+                current(),
+                JObject::null(),
+                attempt,
+                new_jstring(&mut env, "SYNTHETIC_CODE"),
+                new_jstring(&mut env, "k=v"),
+                1_700_000_000_000,
+            ),
+        ),
+    ];
+    for (name, raw) in stub_str_calls {
+        assert!(read_returned_jstring(&mut env, raw).is_empty(), "{name} must return empty string");
+        // 重新触发单次检查（上面已按序覆盖，单独再核对最后一次或逐个立即核对）
+        let _ = name;
+    }
+    // 逐个验证 attempt 级立桩取后即清
+    let raw = login_mobile_qr_create(current(), JObject::null(), attempt);
+    assert!(read_returned_jstring(&mut env, raw).is_empty());
+    let err1 = read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt));
+    let p1: LoginErrorPayload = serde_json::from_str(&err1).unwrap();
+    assert_eq!(p1.category, "protocol");
+    assert_eq!(p1.code, Some(STATUS_PROTOCOL));
+    assert_eq!(p1.reason.as_deref(), Some("not_wired"));
+    assert!(p1.message.contains("loginMobileQrCreate"));
+    // 二次读取即清
+    assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt)).is_empty());
+
+    assert_eq!(login_mobile_qr_run(current(), JObject::null(), attempt, 180_000), STATUS_PROTOCOL);
+    let err2 = read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt));
+    let p2: LoginErrorPayload = serde_json::from_str(&err2).unwrap();
+    assert_eq!(p2.code, Some(STATUS_PROTOCOL));
+    assert_eq!(p2.reason.as_deref(), Some("not_wired"));
+    assert!(p2.message.contains("loginMobileQrRun"));
+    assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt)).is_empty());
+
+    // 2. 非 attempt 级立桩（走全局错误槽 attempt=0，取后即清）
+    let refresh_raw = login_refresh(current(), JObject::null(), new_jstring(&mut env, "{}"));
+    assert!(read_returned_jstring(&mut env, refresh_raw).is_empty());
+    let g1: LoginErrorPayload = serde_json::from_str(&read_returned_jstring(
+        &mut env,
+        login_last_error(current(), JObject::null(), 0),
+    ))
+    .unwrap();
+    assert_eq!(g1.reason.as_deref(), Some("not_wired"));
+    assert_eq!(g1.code, Some(STATUS_PROTOCOL));
+    assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), 0)).is_empty());
+
+    assert_eq!(
+        login_check_expired(current(), JObject::null(), new_jstring(&mut env, "{}")),
+        STATUS_PROTOCOL
+    );
+    let g2: LoginErrorPayload = serde_json::from_str(&read_returned_jstring(
+        &mut env,
+        login_last_error(current(), JObject::null(), 0),
+    ))
+    .unwrap();
+    assert_eq!(g2.reason.as_deref(), Some("not_wired"));
+    assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), 0)).is_empty());
+
+    assert_eq!(
+        login_logout(current(), JObject::null(), new_jstring(&mut env, "{}")),
+        STATUS_PROTOCOL
+    );
+    let g3: LoginErrorPayload = serde_json::from_str(&read_returned_jstring(
+        &mut env,
+        login_last_error(current(), JObject::null(), 0),
+    ))
+    .unwrap();
+    assert_eq!(g3.reason.as_deref(), Some("not_wired"));
+    assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), 0)).is_empty());
+
+    assert_eq!(login_attempt_destroy(current(), JObject::null(), attempt), LOGIN_OK);
+}
+
+#[test]
+fn login_pure_constructors_match_upstream_facade() {
+    let _guard = TEST_VM.attach_current_thread().unwrap();
+    let current = || TEST_VM.get_env().unwrap();
+    let mut env = current();
+
+    // 1. OAuth 移动授权 URL：32 位 hex 合法，非 32 位 hex 失败并写全局错误槽
+    let valid_state = "0123456789abcdef0123456789abcdef";
+    let url_raw = login_oauth_authorize_url(
+        current(),
+        JObject::null(),
+        new_jstring(&mut env, valid_state),
+    );
+    let auth_url = read_returned_jstring(&mut env, url_raw);
+    assert!(auth_url.starts_with("https://graph.qq.com/oauth2.0/authorize?"));
+    assert!(auth_url.contains("display=mobile"));
+    assert!(auth_url.contains("client_id=100497308"));
+    assert!(auth_url.contains(&format!("state={valid_state}")));
+
+    let bad_url_raw = login_oauth_authorize_url(
+        current(),
+        JObject::null(),
+        new_jstring(&mut env, "not-32-hex"),
+    );
+    assert!(read_returned_jstring(&mut env, bad_url_raw).is_empty());
+    let err_json = read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), 0));
+    let parsed: LoginErrorPayload = serde_json::from_str(&err_json).unwrap();
+    assert_eq!(parsed.category, "protocol");
+    assert_eq!(parsed.code, Some(STATUS_PROTOCOL));
+
+    // 2. OAuth 回调契约 JSON
+    let contract_raw = login_oauth_callback_contract(current(), JObject::null());
+    let contract_json = read_returned_jstring(&mut env, contract_raw);
+    let contract: serde_json::Value = serde_json::from_str(&contract_json).unwrap();
+    assert_eq!(contract["host"], "y.qq.com");
+    assert_eq!(contract["path"], "/portal/wx_redirect.html");
+    assert_eq!(contract["loginType"], "1");
+    assert_eq!(contract["surl"], "https://y.qq.com/");
+    assert_eq!(
+        contract["urlPrefix"],
+        "https://y.qq.com/portal/wx_redirect.html"
+    );
+
+    // 3. 移动扫码深链构造
+    let qr_url_raw = login_mobile_qr_launch_url(
+        current(),
+        JObject::null(),
+        new_jstring(&mut env, "qr_synthetic_42"),
+    );
+    let qr_url = read_returned_jstring(&mut env, qr_url_raw);
+    assert_eq!(
+        qr_url,
+        "https://y.qq.com/m/client/qr_code_login/authorize.html?qrcode_id=qr_synthetic_42"
+    );
+
+    let bad_qr_raw =
+        login_mobile_qr_launch_url(current(), JObject::null(), new_jstring(&mut env, ""));
+    assert!(read_returned_jstring(&mut env, bad_qr_raw).is_empty());
+    let qr_err = read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), 0));
+    let qr_parsed: LoginErrorPayload = serde_json::from_str(&qr_err).unwrap();
+    assert_eq!(qr_parsed.category, "protocol");
+}
+
+#[test]
+fn login_registry_and_decrypt_registry_do_not_interfere() {
+    let env = TEST_VM.attach_current_thread().unwrap();
+    let current = || TEST_VM.get_env().unwrap();
+
+    // 先建立解密会话
+    let material: Vec<u8> = (0..301).map(|i| (i * 19 + 5) as u8).collect();
+    let decrypt_id = create(
+        current(),
+        JObject::null(),
+        env.byte_array_from_slice(&material).unwrap(),
+    );
+    assert!(decrypt_id > 0);
+
+    // 创建、取消、销毁多个登录 attempt（涵盖与 decrypt_id 相同数字编号）
+    let mut attempts = Vec::new();
+    for _ in 0..4 {
+        let a = login_attempt_create(current(), JObject::null());
+        assert!(a > 0);
+        attempts.push(a);
+    }
+    for &a in &attempts {
+        assert_eq!(login_attempt_cancel(current(), JObject::null(), a), LOGIN_OK);
+        assert_eq!(login_attempt_destroy(current(), JObject::null(), a), LOGIN_OK);
+    }
+
+    // 登录 attempt 全销毁后，解密会话仍完好并正常完成密文往返
+    let plain: Vec<u8> = (0..4096).map(|i| (i * 17 + 3) as u8).collect();
+    let block = env.byte_array_from_slice(&plain).unwrap();
+    let arg1 = JByteArray::from(env.new_local_ref(&block).unwrap());
+    assert_eq!(process(current(), JObject::null(), decrypt_id, 0, arg1), OK);
+    let cipher = env.convert_byte_array(&block).unwrap();
+    assert_ne!(cipher, plain);
+
+    let arg2 = JByteArray::from(env.new_local_ref(&block).unwrap());
+    assert_eq!(process(current(), JObject::null(), decrypt_id, 0, arg2), OK);
+    let roundtrip = env.convert_byte_array(block).unwrap();
+    assert_eq!(roundtrip, plain);
+
+    assert_eq!(destroy(current(), JObject::null(), decrypt_id), OK);
+    assert!(!env.exception_check().unwrap());
+}
+
+#[test]
+fn qm_error_status_mapping_covers_login_codes() {
+    assert_eq!(
+        map_qm_error(&QmError::CredentialExpired("expired".into())).0,
+        STATUS_CREDENTIAL_EXPIRED
+    );
+    assert_eq!(
+        map_qm_error(&QmError::CredentialRefresh("refresh".into())).0,
+        STATUS_CREDENTIAL_REFRESH
+    );
+    assert_eq!(
+        map_qm_error(&QmError::Login {
+            message: "limited".into(),
+            code: 20277
+        })
+        .0,
+        STATUS_LOGIN_BUSINESS
+    );
+    assert_eq!(
+        map_qm_error(&QmError::QrLogin {
+            reason: QrLoginReason::Refused
+        })
+        .0,
+        STATUS_QR_FLOW
+    );
+    assert_eq!(
+        map_qm_error(&QmError::Http {
+            status: 503,
+            body: "secret-body-must-not-echo".into()
+        }),
+        (
+            STATUS_NETWORK,
+            LoginErrorPayload {
+                category: "network".into(),
+                code: Some(503),
+                reason: None,
+                retryable: true,
+                message: "http error: status 503".into(),
+            }
+        )
+    );
+    assert_eq!(
+        map_qm_error(&QmError::Protocol {
+            stage: "oauth",
+            message: "bad".into()
+        })
+        .0,
+        STATUS_PROTOCOL
+    );
+    assert_eq!(
+        map_qm_error(&QmError::Network(qqmusic_api::NetworkError {
+            kind: qqmusic_api::NetworkErrorKind::Cancelled,
+            message: "cancelled".into()
+        }))
+        .0,
+        STATUS_CANCELLED
+    );
 }
