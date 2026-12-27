@@ -4,6 +4,7 @@ package my.elyms.music.data.account
 
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -230,6 +231,93 @@ class HttpQrGatewayTest {
         assertTrue(sockets.opened.all { it.closed })
     }
 
+    private fun TestScope.qrRuntime(
+        vault: AccountVault = AccountVault(MemoryStore(), TestKeys()),
+        status: Int = 200
+    ) = AccountRuntime.assemble(
+        vault = vault,
+        sender = AccountHttpSender { _, _, _ ->
+            HttpResponse(status, """{"code":0,"req_0":{"code":0,"data":{"qrcode":"ZGVtbw==","qrcodeID":"demo"}}}""")
+        },
+        socketFactory = FakeQrSocketFactory(),
+        workerScope = this,
+        now = { testScheduler.currentTime },
+        spec = PollSpec(intervalMs = 10, limitMs = 45),
+        ioDispatcher = StandardTestDispatcher(testScheduler)
+    )
+
+    @Test fun runtimeReattachesToSameAttemptWithoutRestartingItsDeadline() = runTest {
+        val runtime = qrRuntime()
+        val qr = runtime.newQrLogin()
+        assertSame(qr, runtime.newQrLogin())
+        qr.submit(QrLoginCommand.Start)
+        val id = requireNotNull(qr.snapshot.attemptId)
+        val deadline = qr.snapshot.expiresAtMs
+        assertSame(qr, runtime.newQrLogin())
+        advanceTimeBy(11)
+        val restored = runtime.newQrLogin()
+        assertSame(qr, restored)
+        assertEquals(QrLoginState.ChallengeReady, restored.snapshot.state)
+        assertEquals(id, restored.snapshot.attemptId)
+        assertEquals(deadline, restored.snapshot.expiresAtMs)
+        restored.submit(QrLoginCommand.Cancel(id))
+    }
+
+    @Test fun runtimeReplacesCancelledAttemptAndIgnoresItsLateCancel() = runTest {
+        val runtime = qrRuntime()
+        val qr = runtime.newQrLogin()
+        qr.submit(QrLoginCommand.Start)
+        runCurrent()
+        val id = requireNotNull(qr.snapshot.attemptId)
+        qr.submit(QrLoginCommand.Cancel(id))
+        assertEquals(QrLoginState.Cancelled, qr.snapshot.state)
+        val next = runtime.newQrLogin()
+        assertNotSame(qr, next)
+        next.submit(QrLoginCommand.Start)
+        val nextId = requireNotNull(next.snapshot.attemptId)
+        assertNotEquals(id, nextId)
+        next.submit(QrLoginCommand.Cancel(id))
+        assertSame(next, runtime.newQrLogin())
+        next.submit(QrLoginCommand.Cancel(nextId))
+    }
+
+    @Test fun runtimeReplacesExpiredInterruptedAndStoppedAttempts() = runTest {
+        for ((status, terminal) in listOf(
+            200 to QrLoginState.Expired,
+            500 to QrLoginState.Interrupted,
+            429 to QrLoginState.ChallengeStopped
+        )) {
+            val runtime = qrRuntime(status = status)
+            val qr = runtime.newQrLogin()
+            qr.submit(QrLoginCommand.Start)
+            advanceUntilIdle()
+            assertEquals(terminal, qr.snapshot.state)
+            val next = runtime.newQrLogin()
+            assertNotSame(qr, next)
+            assertEquals(QrLoginState.Idle, next.snapshot.state)
+        }
+    }
+
+    @Test fun runtimeUsesGenerationAtStartAndRejectsOldAttemptBeforeNextPoll() = runTest {
+        val vault = AccountVault(MemoryStore(), TestKeys())
+        val runtime = qrRuntime(vault)
+        val qr = runtime.newQrLogin()
+        val first = vault.login(0, "first", Channel.QQ_OAUTH, byteArrayOf(1))
+        qr.submit(QrLoginCommand.Start)
+        runCurrent()
+        assertSame(qr, runtime.newQrLogin())
+        assertTrue(vault.logout(first.generation))
+        val guest = runtime.newQrLogin()
+        assertNotSame(qr, guest)
+        assertEquals(QrLoginState.Interrupted, qr.snapshot.state)
+
+        guest.submit(QrLoginCommand.Start)
+        runCurrent()
+        vault.login(vault.pointer().generation, "second", Channel.QQ_OAUTH, byteArrayOf(2))
+        assertNotSame(guest, runtime.newQrLogin())
+        assertEquals(QrLoginState.Interrupted, guest.snapshot.state)
+    }
+
     @Test fun endToEndAccountRuntimeQrLoginCatalogLyricsAndControlledSources() = runTest {
         val dir = temp.newFolder("runtime-e2e")
         val keys = TestKeys()
@@ -326,6 +414,7 @@ class HttpQrGatewayTest {
         )
         advanceTimeBy(11)
         assertEquals(QrLoginState.Scanned, qr.snapshot.state)
+        assertSame(qr, runtime.newQrLogin())
 
         sock.listener.onBinary(
             buildPublish(
@@ -346,10 +435,16 @@ class HttpQrGatewayTest {
         assertNull(runtime.accounts.current())
 
         // 提交绑定本次尝试与候选的显式确认命令后才提交并发布昵称
-        qr.submit(QrLoginCommand.ConfirmCandidate(attemptId, candidateToken))
+        val restored = runtime.newQrLogin()
+        assertSame(qr, restored)
+        restored.submit(QrLoginCommand.ConfirmCandidate(attemptId, candidateToken))
         advanceUntilIdle()
         assertEquals(QrLoginState.Committed, qr.snapshot.state)
         assertTrue(sock.closed)
+        val next = runtime.newQrLogin()
+        assertNotSame(qr, next)
+        assertEquals(QrLoginState.Idle, next.snapshot.state)
+        assertEquals(QrLoginState.Committed, qr.snapshot.state)
 
         val current = requireNotNull(runtime.accounts.current())
         assertEquals(AccountScope("505", 1L), current.scope)

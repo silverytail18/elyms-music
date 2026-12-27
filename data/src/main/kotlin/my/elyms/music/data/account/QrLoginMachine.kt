@@ -63,6 +63,12 @@ internal class QrLoginMachine(
     @Volatile private var view = QrLoginSnapshot(Idle)
     override val snapshot get() = view
 
+    // Start / Refresh 才绑定代次。重挂时沿用本单的期限和代次校验，终态已由 finish 清空 active。
+    @Synchronized fun canReattach(): Boolean {
+        val run = active ?: return view.state == Idle
+        return valid(run)
+    }
+
     @Synchronized override fun submit(command: QrLoginCommand) {
         when (command) {
             QrLoginCommand.Start -> if (active != null || view.state == Expired) return

@@ -33,8 +33,13 @@ import my.elyms.music.ui.theme.ElymsTheme
 internal enum class LoginMethod { WebOAuth, Qr }
 
 /** 切换只改变展示。两条路径各自持有原尝试，任一路提交都结束当前 Activity。 */
-internal class LoginEntry(val qr: QrLoginPort, private val finish: () -> Unit) {
-    var method by mutableStateOf(LoginMethod.WebOAuth)
+internal class LoginEntry(
+    val qr: QrLoginPort,
+    private val closeOAuth: () -> Unit,
+    private val finish: () -> Unit
+) {
+    // 新端口默认网页授权。重挂时直接显示原二维码或待确认的候选账号。
+    var method by mutableStateOf(if (qr.snapshot.attemptId == null) LoginMethod.WebOAuth else LoginMethod.Qr)
         private set
 
     fun switchMethod() {
@@ -47,8 +52,12 @@ internal class LoginEntry(val qr: QrLoginPort, private val finish: () -> Unit) {
         return true
     }
 
-    fun cancelQr() {
+    fun onDestroy() = closeOAuth()
+
+    fun onBack() {
+        closeOAuth()
         qr.snapshot.attemptId?.let { qr.submit(QrLoginCommand.Cancel(it)) }
+        finish()
     }
 }
 
@@ -69,14 +78,11 @@ class LoginActivity : ComponentActivity() {
             finish()
             return
         }
-        entry = LoginEntry(qr, ::finish)
+        entry = LoginEntry(qr, ::closeOAuth, ::finish)
         setContent {
             val theme by app.themes.state.collectAsState()
             var retry by remember { mutableIntStateOf(0) }
-            BackHandler {
-                cleanupSession()
-                finish()
-            }
+            BackHandler(onBack = entry::onBack)
             LaunchedEffect(retry) { startOAuth() }
             LaunchedEffect(entry) {
                 while (!isFinishing) {
@@ -159,13 +165,8 @@ class LoginActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        cleanupSession()
+        if (::entry.isInitialized) entry.onDestroy()
         super.onDestroy()
-    }
-
-    private fun cleanupSession() {
-        closeOAuth()
-        if (::entry.isInitialized) entry.cancelQr()
     }
 }
 
