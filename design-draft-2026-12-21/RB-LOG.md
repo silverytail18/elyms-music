@@ -24,3 +24,4 @@
 - 2026-12-27 18:48 CST **放行记录（第二十任）**：apr_137ae2de268096d1——只读查看 /root/orca-scratch/qm-api-rs-audit-b2 独立工具链（rustc/cargo 1.100.1）目录、会话 PATH 指向之并打印版本，RB-1 简报范围内，无写入，本任 approve 放行（allow-once）。
 - 2026-12-27 18:51 CST **放行记录（第二十任）**：apr_f7a15dfe03cddcd7——将公开上游 YAQMC/qm-api-rs 克隆进 worker 自有 scratch 目录做上调评估比对（RB-1 件一），仅本地评估、无推送、无凭据，本任 approve 放行（allow-once）。
 - 2026-12-27 18:54 CST **放行记录（第二十任）**：apr_9f921de237559589——自 static.rust-lang.org 官方分发下载 clippy 1.100.1 进 worker scratch 并 sha256 校验（RB-1 件一准入门的 clippy 项），无凭据，本任 approve 放行（allow-once）。
+- 2026-12-27 18:57 CST ⚠️ **人工专属文件编辑提示（第 36 项同类，协调者无权放行）**：apr_24b9daf22ac4e2fd——worker 待接受的编辑正是 RB-1 件一钉版上调本身（elyms-bridge/Cargo.toml 的 qqmusic-api rev `9ee79d0`→`0245f09`，+1 −1）。Orca 明示此类「Accept this file edit?」提示协调者不可 approve（allowedActions 仅 deny），本任未绕过、未代答，worker 停驻于此（终端 term_38aea37a、worktree rb-agy-rb1）。**续接点：须人工在 Orca worker 终端点「1. Yes, accept this change」**（或曳尔沐按 U4 先例另行处置），点后 worker 原地续跑，本任继续盯梢。本任此前放行均为命令类提示，与此不同类。
