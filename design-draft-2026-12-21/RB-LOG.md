@@ -88,3 +88,4 @@
 - 2026-12-28 02:0x CST **放行记录（第二十五任）**：apr_376c96d5e51d9983——独立 kotlinc 合成自检续跑（测试修订后复验批次，101 行隐藏），产物仅入自有 scratch、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
 - 2026-12-28 02:1x CST **放行记录（第二十五任）**：apr_e3347446cb90f6c0——独立 kotlinc 合成自检续跑（同类批次，38 行隐藏），产物仅入自有 scratch、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
 - 2026-12-28 02:1x CST **放行记录（第二十五任）**：apr_7e1fe66ca1b425f4——简报必交报告落盘：cat heredoc 新建 worktree 内 docs/rb2-report.md（179 行隐藏），目标在简报面内、无凭据，本任 approve 放行（allow-once）；全文留待拣入时直接全文审读。
+- 2026-12-28 02:1x CST **放行记录（第二十五任）**：apr_ffd13c9f0eebb30b——提交前卫生检查与落提交批次（无 .so/密钥库入库断言 + git status + 19 行隐藏提交命令），简报收尾步、无凭据、无外推，本任 approve 放行（allow-once）。
