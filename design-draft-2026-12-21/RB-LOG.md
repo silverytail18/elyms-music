@@ -19,3 +19,4 @@
 - 2026-12-27 18:37 CST **放行记录（第二十任）**：apr_2920268c4de8792b——命令为只读工具链环境探测（export PATH 后 grep 工具链相关 env、ls cargo/bin 等目录、find cargo/kotlinc、find rust-bridge/src 文件清单），落在 RB-1 简报范围内（桥地基的工具链定位），无写入、无凭据读取，本任以 orchestration approve 放行（allow-once）。后续提示续按同口径处理：简报范围内放行并逐条记此日志，超范围停手回报。
 - 2026-12-27 18:39 CST **放行记录（第二十任）**：apr_b5b8eab55d040729——只读工具链定位（ls /root /home、find rustup/rustc/kotlinc/libjvm、which curl/git/javac/rustup），RB-1 简报范围内，无写入、不读文件内容，本任 approve 放行（allow-once）。
 - 2026-12-27 18:41 CST **放行记录（第二十任）**：apr_e0113195ad4ff777——只读工具链盘点（which curl/git/javac/python3、find libjvm、ls .rustup/.cargo/.sdkman 目录、dpkg -l 工具链过滤），RB-1 简报范围内，无写入，本任 approve 放行（allow-once）。worker 仍在环境探测阶段（三连只读探测，尚未动代码）。
+- 2026-12-27 18:44 CST **提示关闭记录**：apr_6c48357d9232fd7a（worktree 内只读读 source-api 源码）在本任 approve 抵达前已关闭，Orca 记 outcome.by=unknown（非本任放行、不归名）；worker 随即恢复 activity=working，本任继续盯梢。
