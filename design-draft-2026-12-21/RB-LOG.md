@@ -36,3 +36,4 @@
 - 2026-12-27 19:20 CST **放行记录（第二十一任）**：apr_ab7c02665c22cf14——件二合成自检续跑（独立 kotlinc 编译/运行 :rust-bridge JVM 测试，stdlib jar 定位口径微调），与 apr_d8ff1eb8 同范围、无凭据，本任 approve 放行。
 - 2026-12-27 19:25 CST **放行记录（第二十一任）**：apr_40bf19f0023321ad——件二合成自检组合命令（shell 落盘 :rust-bridge JVM 测试源码 + 独立 kotlinc 编译运行），限 worktree/scratch 内、无凭据，本任 approve 放行；落盘全文留待拣入 diff 审读。
 - 2026-12-27 19:30 CST **放行记录（第二十一任）**：apr_39ae1b6e4756be85——件二合成自检续跑组合命令（独立 kotlinc 编译/运行 :rust-bridge JVM 测试），与前三条自检命令同范围、限 worktree/scratch、无凭据，本任 approve 放行。
+- 2026-12-27 19:36 CST **放行记录（第二十一任）**：apr_f045ab164d0e38a2——件二合成自检迭代（独立 kotlinc 编译/运行 :rust-bridge JVM 测试），与前四条自检命令同范围、限 worktree/scratch、无凭据，本任 approve 放行。
