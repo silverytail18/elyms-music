@@ -35,7 +35,7 @@ internal interface QrSocketListener {
     fun onOpen()
     fun onBinary(bytes: ByteArray)
     fun onClosed()
-    fun onFailure(httpStatus: Int?)
+    fun onFailure(httpStatus: Int?, cause: Throwable? = null)
 }
 
 internal fun interface QrSocketFactory {
@@ -77,7 +77,7 @@ internal class OkHttpQrSocketFactory(client: OkHttpClient) : QrSocketFactory {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
-                listener.onFailure(response?.code)
+                listener.onFailure(response?.code, t)
             }
         })
         return object : QrSocket {
@@ -90,17 +90,17 @@ internal class OkHttpQrSocketFactory(client: OkHttpClient) : QrSocketFactory {
     }
 }
 
-/**
- * 生产扫码网关：通过 musicu CGI 发起 CreateQRCode / Login，
- * 并经 wss://mu.y.qq.com:443/ws/handshake 建立 MQTT 5.0 订阅通道接收扫码状态推送。
- * 每次尝试仅建立一条订阅，不自动重连；[close] 清理对应尝试的 WebSocket 与缓冲事件。
- */
 private fun defaultElapsedMs(): Long = try {
     android.os.SystemClock.elapsedRealtime()
 } catch (_: RuntimeException) {
     System.nanoTime() / 1_000_000L
 }
 
+/**
+ * 生产扫码网关：通过 musicu CGI 发起 CreateQRCode / Login，
+ * 并经 wss://mu.y.qq.com:443/ws/handshake 建立 MQTT 5.0 订阅通道接收扫码状态推送。
+ * 每次尝试只保留一条活跃订阅，断流时释放旧连接，是否再次轮询由扫码机器决定。
+ */
 internal class HttpQrGateway(
     private val sender: AccountHttpSender,
     private val socketFactory: QrSocketFactory,
@@ -156,7 +156,14 @@ internal class HttpQrGateway(
         }
         session.ensureStarted()
         session.maybeKeepAlive()
-        return session.drainNext()
+        return try {
+            session.drainNext()
+        } catch (loss: IOException) {
+            // 只释放这一条连接，不把 attemptId 记为已结束。下一轮使用全新的监听器和帧缓冲。
+            synchronized(sessionsLock) { sessions.remove(attemptId, session) }
+            session.close()
+            throw loss
+        }
     }
 
     override suspend fun exchange(request: Request<QrExchange>): Candidate = withContext(ioDispatcher) {
@@ -221,6 +228,7 @@ private class AttemptSession(
     private var lastActivityMs = 0L
     private var socket: QrSocket? = null
     private var terminalFailure: QrEvent? = null
+    private var transportLost = false
     private var buffer = ByteArray(0)
 
     private val listener = object : QrSocketListener {
@@ -275,7 +283,7 @@ private class AttemptSession(
             }
         }
 
-        override fun onFailure(httpStatus: Int?) {
+        override fun onFailure(httpStatus: Int?, cause: Throwable?) {
             val signal = when (httpStatus) {
                 451 -> Signal.REGION
                 429 -> Signal.RATE_LIMIT
@@ -283,7 +291,11 @@ private class AttemptSession(
             }
             synchronized(lock) {
                 if (!closed) {
-                    markFailedLocked(signal)
+                    if (httpStatus == null && (cause == null || cause.isQrTransportLoss())) {
+                        transportLost = true
+                    } else {
+                        markFailedLocked(signal)
+                    }
                 }
             }
         }
@@ -300,8 +312,8 @@ private class AttemptSession(
         if (!shouldStart) return
         val opened = try {
             socketFactory.open(QrRequests.socket, listener)
-        } catch (_: Exception) {
-            synchronized(lock) { markFailedLocked(Signal.NETWORK) }
+        } catch (failure: Exception) {
+            listener.onFailure(null, failure)
             return
         }
         var shouldClose = false
@@ -329,7 +341,7 @@ private class AttemptSession(
     fun maybeKeepAlive() {
         var target: QrSocket? = null
         synchronized(lock) {
-            if (closed || !subscribeSent || terminalFailure != null) return
+            if (closed || !subscribeSent || terminalFailure != null || transportLost) return
             val current = socket ?: return
             val currentTime = now()
             if (currentTime - lastActivityMs < keepAliveIntervalMs) return
@@ -343,7 +355,11 @@ private class AttemptSession(
     fun drainNext(): QrEvent? {
         return synchronized(lock) {
             if (closed) return@synchronized null
-            events.removeFirstOrNull() ?: terminalFailure?.also { terminalFailure = null }
+            // 优先交付已到达的业务帧和明确终结信号，断流不能覆盖它们。
+            events.removeFirstOrNull()?.let { return@synchronized it }
+            terminalFailure?.let { return@synchronized it }
+            if (transportLost) throw IOException("QR transport lost")
+            null
         }
     }
 
@@ -364,8 +380,9 @@ private class AttemptSession(
     private fun sendPacket(target: QrSocket, packet: ByteArray): Boolean {
         val ok = try {
             target.send(packet)
-        } catch (_: Exception) {
-            false
+        } catch (failure: Exception) {
+            listener.onFailure(null, failure)
+            return false
         }
         if (!ok) {
             synchronized(lock) {

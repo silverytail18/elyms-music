@@ -3,6 +3,12 @@
 package my.elyms.music.data.account
 
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.util.concurrent.CompletableFuture
+import javax.net.ssl.SSLHandshakeException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -233,18 +239,162 @@ class HttpQrGatewayTest {
 
     private fun TestScope.qrRuntime(
         vault: AccountVault = AccountVault(MemoryStore(), TestKeys()),
-        status: Int = 200
+        status: Int = 200,
+        sockets: QrSocketFactory = FakeQrSocketFactory(),
+        limitMs: Long = 45
     ) = AccountRuntime.assemble(
         vault = vault,
         sender = AccountHttpSender { _, _, _ ->
             HttpResponse(status, """{"code":0,"req_0":{"code":0,"data":{"qrcode":"ZGVtbw==","qrcodeID":"demo"}}}""")
         },
-        socketFactory = FakeQrSocketFactory(),
+        socketFactory = sockets,
         workerScope = this,
         now = { testScheduler.currentTime },
-        spec = PollSpec(intervalMs = 10, limitMs = 45),
+        spec = PollSpec(intervalMs = 10, limitMs = limitMs),
         ioDispatcher = StandardTestDispatcher(testScheduler)
     )
+
+    @Test fun socketLossAfterScanResubscribesOnNextPollAndIgnoresLateFrames() = runTest {
+        val sockets = FakeQrSocketFactory()
+        val runtime = qrRuntime(sockets = sockets, limitMs = 80)
+        val qr = runtime.newQrLogin()
+        qr.submit(QrLoginCommand.Start)
+        val start = qr.snapshot
+        advanceTimeBy(11)
+        val first = sockets.opened.single()
+        val topic = QrRequests.Subscription("demo").topic
+        first.listener.onBinary(buildConnAck(0))
+        first.listener.onBinary(buildSubAck(1, 0))
+        first.listener.onBinary(buildPublish(topic, 0, null, mapOf("type" to "scanned"), ""))
+        first.listener.onFailure(null)
+        advanceTimeBy(20)
+        assertEquals(QrLoginState.Scanned, qr.snapshot.state)
+        assertTrue(first.closed)
+        assertEquals(1, sockets.opened.size)
+        assertSame(qr, runtime.newQrLogin())
+        advanceTimeBy(10)
+        assertEquals(2, sockets.opened.size)
+        val second = sockets.opened.last()
+        second.listener.onBinary(buildConnAck(0))
+        second.listener.onBinary(buildSubAck(1, 0))
+        assertArrayEquals(first.sent[1], second.sent[1])
+        first.listener.onBinary(buildPublish(topic, 0, null, mapOf("type" to "timeout"), ""))
+        second.listener.onBinary(buildPublish(topic, 0, null, mapOf("type" to "canceled"), ""))
+        advanceUntilIdle()
+        assertEquals(QrLoginState.Cancelled, qr.snapshot.state)
+        assertEquals(start.attemptId, qr.snapshot.attemptId)
+        assertEquals(start.expiresAtMs, qr.snapshot.expiresAtMs)
+        assertTrue(second.closed)
+        assertEquals(2, sockets.opened.size)
+    }
+
+    @Test fun socketRetryDoesNotSurviveGenerationChangeOrCancellation() = runTest {
+        for (cancel in listOf(false, true)) {
+            val vault = AccountVault(MemoryStore(), TestKeys())
+            val sockets = FakeQrSocketFactory()
+            val runtime = qrRuntime(vault, sockets = sockets)
+            val qr = runtime.newQrLogin()
+            qr.submit(QrLoginCommand.Start)
+            advanceTimeBy(11)
+            sockets.opened.single().listener.onFailure(null)
+            advanceTimeBy(10)
+            assertSame(qr, runtime.newQrLogin())
+            if (cancel) qr.submit(QrLoginCommand.Cancel(requireNotNull(qr.snapshot.attemptId)))
+            else vault.login(0, "other", Channel.QQ_OAUTH, byteArrayOf(1))
+            advanceUntilIdle()
+            assertEquals(if (cancel) QrLoginState.Cancelled else QrLoginState.Interrupted, qr.snapshot.state)
+            assertTrue(sockets.opened.single().closed)
+            assertEquals(QrLoginState.Idle, runtime.newQrLogin().snapshot.state)
+        }
+    }
+
+    @Test fun explicitSocketStopsNeverResubscribe() = runTest {
+        fun checkStop(expected: QrLoginState, stop: (QrSocketListener) -> Unit) {
+            val sockets = FakeQrSocketFactory()
+            val qr = qrRuntime(sockets = sockets).newQrLogin()
+            qr.submit(QrLoginCommand.Start)
+            advanceTimeBy(11)
+            val listener = sockets.opened.single().listener
+            stop(listener)
+            listener.onFailure(null)
+            advanceUntilIdle()
+            assertEquals(expected, qr.snapshot.state)
+            assertTrue(sockets.opened.single().closed)
+        }
+        checkStop(QrLoginState.ChallengeStopped) { it.onFailure(429) }
+        checkStop(QrLoginState.ChallengeStopped) { it.onFailure(451) }
+        checkStop(QrLoginState.Interrupted) { it.onFailure(403) }
+        checkStop(QrLoginState.Interrupted) { it.onFailure(null, SSLHandshakeException("test")) }
+        checkStop(QrLoginState.Interrupted) { it.onFailure(null, IllegalStateException()) }
+        checkStop(QrLoginState.Interrupted) { it.onBinary(buildConnAck(0x87)) }
+        checkStop(QrLoginState.Interrupted) { it.onBinary(buildSubAck(1, 0x87)) }
+        checkStop(QrLoginState.Interrupted) { it.onBinary(byteArrayOf(0xE0.toByte(), 0)) }
+        checkStop(QrLoginState.Interrupted) { it.onClosed() }
+    }
+
+    @Test fun socketOpenAndCallbackFailuresShareOneRetryBudget() = runTest {
+        val sockets = FakeQrSocketFactory()
+        var opens = 0
+        val factory = QrSocketFactory { url, listener ->
+            if (++opens == 1) throw IOException()
+            sockets.open(url, listener)
+        }
+        val qr = qrRuntime(sockets = factory, limitMs = 100).newQrLogin()
+        qr.submit(QrLoginCommand.Start)
+        advanceTimeBy(21)
+        sockets.opened.single().listener.onFailure(null, SocketTimeoutException())
+        advanceTimeBy(20)
+        assertEquals(2, sockets.opened.size)
+        sockets.opened.last().listener.onFailure(null, IOException())
+        advanceUntilIdle()
+        assertEquals(3, opens)
+        assertEquals(QrLoginState.Interrupted, qr.snapshot.state)
+        assertTrue(sockets.opened.all { it.closed })
+    }
+
+    @Test fun closingGatewayAloneDoesNotCancelJobOrReopenSocket() = runTest {
+        val sockets = FakeQrSocketFactory()
+        val gateway = HttpQrGateway(
+            AccountHttpSender { _, _, _ ->
+                HttpResponse(200, """{"code":0,"req_0":{"code":0,"data":{"qrcode":"ZGVtbw==","qrcodeID":"demo"}}}""")
+            }, sockets, ioDispatcher = StandardTestDispatcher(testScheduler), now = { testScheduler.currentTime }
+        )
+        val qr = QrLoginMachine(this, AccountVault(MemoryStore(), TestKeys()), gateway,
+            CandidateVerifier { error("no candidate") }, PollSpec(10, 45), now = { testScheduler.currentTime })
+        qr.submit(QrLoginCommand.Start)
+        advanceTimeBy(11)
+        gateway.close()
+        assertTrue(qr.canReattach())
+        advanceUntilIdle()
+        assertEquals(QrLoginState.Expired, qr.snapshot.state)
+        assertTrue(sockets.opened.single().closed)
+    }
+
+    @Test fun runtimeReattachmentRejectsUnreadableVaultAndReturnsFreshIdle() = runTest {
+        val backing = MemoryStore()
+        var unavailable = false
+        val vault = AccountVault(object : VaultStore by backing {
+            override fun read(): VaultImage {
+                if (unavailable) throw IOException()
+                return backing.read()
+            }
+        }, TestKeys())
+        val runtime = qrRuntime(vault)
+        val qr = runtime.newQrLogin()
+        qr.submit(QrLoginCommand.Start)
+        advanceTimeBy(11)
+        unavailable = true
+        val next = runtime.newQrLogin()
+        assertEquals(QrLoginState.Interrupted, qr.snapshot.state)
+        assertNotSame(qr, next)
+        assertEquals(QrLoginState.Idle, next.snapshot.state)
+        next.submit(QrLoginCommand.Start)
+        assertEquals(QrLoginState.Interrupted, next.snapshot.state)
+        assertNull(next.snapshot.attemptId)
+        unavailable = false
+        assertEquals(QrLoginState.Idle, runtime.newQrLogin().snapshot.state)
+        assertEquals(0L, vault.pointer().generation)
+    }
 
     @Test fun runtimeReattachesToSameAttemptWithoutRestartingItsDeadline() = runTest {
         val runtime = qrRuntime()
@@ -254,7 +404,11 @@ class HttpQrGatewayTest {
         val id = requireNotNull(qr.snapshot.attemptId)
         val deadline = qr.snapshot.expiresAtMs
         assertSame(qr, runtime.newQrLogin())
+        val lookups = List(8) {
+            CompletableFuture.runAsync { repeat(50) { assertSame(qr, runtime.newQrLogin()) } }
+        }
         advanceTimeBy(11)
+        lookups.forEach { it.join() }
         val restored = runtime.newQrLogin()
         assertSame(qr, restored)
         assertEquals(QrLoginState.ChallengeReady, restored.snapshot.state)
@@ -458,6 +612,29 @@ class HttpQrGatewayTest {
         val prepared = runtime.sources(current.scope).prepare(1234L, Quality.STANDARD)
         assertTrue(prepared is PreparedPlayback.Rejected)
         assertEquals(1, locateCalls)
+
+        // 歌词内部会切换真实线程。扫码使用单独的虚拟时钟，避免等待歌词时自动跳到过期。
+        val worker = TestScope()
+        val concurrent = AccountRuntime.assemble(
+            vault, sender, sockets, worker, now = { worker.testScheduler.currentTime },
+            ioDispatcher = Dispatchers.Unconfined
+        )
+        val live = concurrent.newQrLogin()
+        live.submit(QrLoginCommand.Start)
+        worker.advanceTimeBy(1501)
+        assertEquals(QrLoginState.ChallengeReady, live.snapshot.state)
+        val beforeReads = vault.pointer()
+        val account = async(Dispatchers.Default) { concurrent.accounts.current() }
+        val playlists = async(Dispatchers.Default) { concurrent.catalog.playlists(current.scope) }
+        val lyrics = async(Dispatchers.Default) { concurrent.lyrics.lyrics(current.scope, 1234L) }
+        assertEquals(current.scope, account.await()?.scope)
+        assertEquals(1, playlists.await().items.size)
+        assertEquals(LyricsResult.NoLyrics, lyrics.await())
+        assertEquals(beforeReads, vault.pointer())
+        assertSame(live, concurrent.newQrLogin())
+        live.submit(QrLoginCommand.Cancel(requireNotNull(live.snapshot.attemptId)))
+        worker.advanceUntilIdle()
+        assertTrue(sockets.opened.last().closed)
 
         // 注销后同代能力失效且密钥清除
         runtime.accounts.logout(current.scope)

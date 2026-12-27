@@ -46,3 +46,36 @@
 
 - 记录 QQ/TIM 与系统版本、授权后落点（原登录页、浏览器、停在客户端）、是否出现账号确认、交换与最终登录是否完成。若失败区分回程链接不支持、接收器冲突或不可见、系统拒绝拉起、恢复失败、回调校验失败、超时或风控。另验取消、超时后回跳、切扫码和再试。
 - QQ/TIM 可忽略前缀、限制 scheme 或改变字段。自定义 scheme 可被抢注，包可见性和预检时序限制检测，无法保证独占。HyperOS 杀后台、任务前移限制、重定向早于页面确认均待实测。若仍出应用，仅按 [E3 第 182–184 行](../design-draft-2026-12-21/E3-RESEARCH-webview-lyrics.md#L182) 记已知域名、路径类别、匹配结果等脱敏特征，不收集完整地址、查询串、票据、Cookie 或带账号截图。
+
+## 件 2 · 第 48 项，扫码登录显示「流程中断」
+
+**合成定位到两条断流路径。** [0.2.2 真机记录](../design-draft-2026-12-21/OPEN-ISSUES.md#L98)只提供了界面终态，缺少发生阶段和异常类别。以下能解释该现象，不能据此认定 K80 当次断线，也无法确认是 FIX2 引入的回归。行号均以 `ef6f729` 为准。
+
+### 逐项排查与证据
+
+- **A · 正常流程自行换代误杀未复现，外部换代拒绝旧单可复现。** 新增 `repeatedReattachAcrossLaunchPollAndConfirmationObservesOneCommit` 在启动、出码、轮询挂起、交换后进入归属核验、等待确认和确认命令入队后均读到 counter 与 generation 为 0。确认后两者均为 1，昵称只发布一次，最终为 Committed。扩展 `endToEndAccountRuntimeQrLoginCatalogLyricsAndControlledSources` 用文件库、实际交换与候选探针、合成网络验证重挂提交。再在同库有新码时并发调用 accounts.current、目录及歌词，授权读取成功且指针不变，仍能重挂。交换和两次核验没有写库入口。第 231–242 行持有机器锁，复核后只有 vault.login 发布新代，实际昵称回调只写内存映射，随即 finish 清除 active，中间没有再次 valid。
+- 新增 `generationChangeBetweenFinalPointerAndLoginRejectsCommit` 让最后一次 valid 读回旧快照，在下一次读前分别插入外部 login 和 logout。旧单在 `AccountVault.kt:105` 的 counter 检查抛 IllegalStateException，经 redeem 清零候选，进入 `QrLoginMachine.kt:199–200`，在 Committed 之前转 Interrupted。未发布昵称，保留外部二代账号或已退出态。更早换代由既有 `runtimeUsesGenerationAtStartAndRejectsOldAttemptBeforeNextPoll` 覆盖，两路均在 valid 拒绝重挂。
+- **B · 正常重挂误杀未复现，读库异常可复现。** `submit` 持锁直至调用 start，LAZY Job 启动前并非活跃，其他线程此时拿不到机器锁。上述重复重挂测试在启动返回后、arm 重挂及 deferred.await 挂起时每阶段连续检查 20 次。扩展 `runtimeReattachesToSameAttemptWithoutRestartingItsDeadline` 并发取端口 8 × 50 次，实例、尝试号和期限不变。下表短期限用例在第 14 ms 可重挂，第 15 ms 由 valid 判 Expired。新增 `runtimeReattachmentRejectsUnreadableVaultAndReturnsFreshIdle` 在代次未变时注入读异常，重挂经第 142–145 行终结旧单并返回新 Idle。新单 Start 仍读不到指针也会 Interrupted，此时无尝试号。
+- **C · 两条路径均可复现。** 直接在第 174 行 poll 抛 SocketTimeoutException，进入第 199–200 行兜底，期限内立即 Interrupted。生产网关另有一条路径，`HttpQrGateway.kt:79–80、278–286、378–380` 丢弃底层异常，无 HTTP 响应的 onFailure 被封成 NETWORK 事件。第 343–346 行先交付队列中的 scanned，下一轮交付错误，机器第 177–181 行 classify 得 Network，经 else 立即 Interrupted。两条路径均经 finally 关闭网关，原单无机会继续。
+- **D · 取到已终结旧机未复现。** `AccountRuntime.newQrLogin` 串行检查及替换。既有 `runtimeReplacesCancelledAttemptAndIgnoresItsLateCancel`、`runtimeReplacesExpiredInterruptedAndStoppedAttempts` 及装配测试覆盖 Cancelled、Expired、Interrupted、ChallengeStopped、Committed 后新建，Idle 复用。已持有旧机的页面仍可观察其后续终态，与终态后重新取端口是两个时点。
+- **完成回调。** 新增 `externalScopeCancellationInterruptsOnlyActiveRun` 在等待确认时取消父作用域，第 109 行完成回调将仍在飞的单置 Interrupted，清零候选且关闭一次。已取消作用域再 Start 也立即中断。常规 finish 先清 active 再取消 job，完成回调无法改写已经发布的终态。新增 `closingGatewayAloneDoesNotCancelJobOrReopenSocket` 验证仅关闭已连接网关不会取消 Job，该单不再开连接，按原期限 Expired。
+
+### 修改与回归对照
+
+`QrLoginMachine.kt` 仅在 poll 边界捕获传输 IO 异常，每单累计最多重试两次，空轮询不重置次数。沿用原轮询间隔和 valid 检查，不续期、不重新出码、不重放交换。`HttpQrGateway.kt` 保留失败类别，优先交付已收业务帧和明确终结信号，断流时移除并关闭旧连接，下一次获准轮询才用原主题重新订阅。未改 AccountRuntime、校验口径、状态转换规则、LoginMachine、冻结 Port、schema 或版本，无校验裁决项。
+
+| 新增回归用例 | 基线实测 | 修改后断言 |
+| --- | --- | --- |
+| `transientPollFailureAfterScanResumesSameAttempt` | 第二轮超时，Scanned 变 Interrupted | 同一尝试号和期限，下一轮恢复，显式确认后 Committed，创建和交换各一次 |
+| `socketLossAfterScanResubscribesOnNextPollAndIgnoresLateFrames` | 收到 scanned 后断流，实际 Interrupted | 仍为 Scanned，下一轮同主题重订，旧连接迟到 timeout 无效，新连接 canceled 生效 |
+| `socketRetryDoesNotSurviveGenerationChangeOrCancellation` | 首次断流后取端口已换机 | 等待重试时仍是同一单，换代或取消后无第二条连接 |
+| `pollFailuresAreBoundedByAttemptAndShorterDeadline` | 只在第 10 ms 轮询一次 | 连续失败在 10、20、30 ms 各轮询一次后 Interrupted，收紧至 15 ms 时只轮询一次后 Expired |
+
+- 新增 `socketOpenAndCallbackFailuresShareOneRetryBudget` 验证建连抛 IO 和无 HTTP 响应的 WS 超时、IO 断流共用次数，三次失败后连接全部关闭。OkHttp 传入实际异常，合成监听器单参数 onFailure(null) 模拟无响应断流。
+- 新增 `terminalSignalsAndProtocolErrorsNeverRetry` 和 `explicitSocketStopsNeverResubscribe` 验证原终结待遇。地区、限流和挑战仍 ChallengeStopped，过期码或 timeout 仍 Expired，canceled 仍 Cancelled。协议或 TLS 错误、其他 HTTP 拒绝、MQTT 拒绝或 DISCONNECT、WebSocket 正常关闭、畸形帧仍 Interrupted。没有按 NETWORK 整类重试。创建、交换、核验和写库异常继续沿用原处理。
+
+### 自查及 K80 复验口径
+
+- 修改 `QrLoginMachineTest.kt`、`HttpQrGatewayTest.kt`，各新增 6 项，扩展 2 项既有装配测试。独立 Kotlin 2.0.21 编译本工作区 domain、source-api、data 主源码和 data/account 全部 10 个测试类，使用仓库外缓存依赖、Android 14 类库和 JVM SystemClock 桩，JUnit 4.13.2 执行。原 71 项 0 失败，基线生产代码加首批 10 项后 81 项中上表 4 项失败。修后首轮 82 项中装配扩展 1 项失败，等待歌词真实线程时虚拟时钟可自动推进到期限。将该段扫码时钟独立手动推进并补网关关闭测试，最终 **83 项，0 失败**，扫码两类 29 项另重复 10 轮，均 0 失败。未跑 Gradle、Actions、真实网络或真机。
+- K80 记录前台及切后台后是否再现「流程中断」，标明最后可见阶段（出码、已扫、确认、交换或候选核验）、切出时长、网络切换、页面是否重建、是否出现候选昵称和提交结果。另验取消、退出或换号后旧码无效。只记阶段和脱敏结果，不记录二维码、票据、账号、原始异常或网络报文。
+- 进程被杀会丢失内存尝试。后台冻结可能耗尽原期限或重试次数，服务端也可能拒绝重订或不补发断线期间的确认推送。出码、交换、核验和凭据库异常仍可能显示相同文案。待曳尔沐复核与银拾实机复验。
