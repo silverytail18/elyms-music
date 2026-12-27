@@ -4,9 +4,11 @@ import java.security.SecureRandom
 import java.util.Timer
 import java.util.UUID
 import kotlin.concurrent.schedule
+import my.elyms.music.rustbridge.LoginBridgeError
+import my.elyms.music.rustbridge.LoginBridgeFailure
 
 internal enum class LoginState {
-    Idle, AwaitingCallback, Exchanging, CandidateVerify, Committed, Failed, Cancelled, ChallengeStopped
+    Idle, AwaitingCallback, Exchanging, CandidateVerify, Committed, Failed, Cancelled, ChallengeStopped, Unavailable
 }
 
 internal class Attempt(
@@ -18,11 +20,14 @@ internal enum class StopReason { REGION, CHALLENGE, DEVICE_LIMIT, RATE_LIMIT }
 internal class AuthStopped(val reason: StopReason) : Exception()
 
 internal interface AuthGateway : CandidateProbe {
-    fun exchange(code: String): Candidate
+    fun open(state: String) {}
+    fun exchange(code: String, cookieHeader: String): Candidate
+    fun close() {}
 }
 
 internal class LoginMachine(
     private val vault: AccountVault, private val gateway: AuthGateway,
+    val contract: OAuthCallbackContract,
     private val now: () -> Long = { android.os.SystemClock.elapsedRealtime() }
 ) {
     private val random = SecureRandom()
@@ -40,6 +45,7 @@ internal class LoginMachine(
         check(attempt == null)
         val nonce = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
         val start = Attempt(UUID.randomUUID(), nonce, now() + 120_000, vault.pointer().generation)
+        gateway.open(start.state)
         attempt = start
         phase = LoginState.AwaitingCallback
         timeout = Timer(true).apply {
@@ -57,6 +63,7 @@ internal class LoginMachine(
         attempt = null
         timeout?.cancel()
         timeout = null
+        gateway.close()
     }
 
     private fun expire() {
@@ -77,7 +84,7 @@ internal class LoginMachine(
     }
 
     // Consume under the monitor, then exchange outside it so cancellation remains possible.
-    fun callback(id: UUID, source: String?, target: String, mainFrame: Boolean): Boolean {
+    fun callback(id: UUID, source: String?, target: String, mainFrame: Boolean, cookieHeader: String = ""): Boolean {
         val current: Attempt
         val code: String
         synchronized(this) {
@@ -85,7 +92,7 @@ internal class LoginMachine(
             current = attempt ?: return false
             if (phase != LoginState.AwaitingCallback || current.attemptId != id ||
                 !mainFrame || !allowedPage(source)) return false
-            code = callbackCode(target, current.state) ?: return false
+            code = contract.callbackCode(target, current.state) ?: return false
             if (vault.pointer().generation != current.generation) {
                 finish(LoginState.Failed)
                 return false
@@ -93,7 +100,7 @@ internal class LoginMachine(
             phase = LoginState.Exchanging
         }
         try {
-            val candidate = gateway.exchange(code)
+            val candidate = gateway.exchange(code, cookieHeader)
             try {
                 synchronized(this) {
                     expire()
@@ -116,9 +123,12 @@ internal class LoginMachine(
             }
         } catch (stopped: AuthStopped) {
             stop(id, stopped.reason)
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             synchronized(this) {
-                if (attempt === current) finish(LoginState.Failed)
+                if (attempt === current) {
+                    val unavailable = error is LoginBridgeFailure && error.reason == LoginBridgeError.UNAVAILABLE
+                    finish(if (unavailable) LoginState.Unavailable else LoginState.Failed)
+                }
             }
         }
         return false

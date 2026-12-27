@@ -11,7 +11,7 @@ class QqLoginReturnTest {
     private val outer = "wtloginmqq://ptlogin/qlogin?p="
     private val browser = "&schemacallback=googlechrome%3A%2F%2F"
     private val ticket = "&clientuin=7&clientkey=synthetic&keyindex=19"
-    private val controller = LoginNavigationController()
+    private val controller = LoginNavigationController(testOAuthContract)
     private val waiting = LoginState.AwaitingCallback
 
     private fun encode(value: String) = URLEncoder.encode(value, "UTF-8")
@@ -22,6 +22,16 @@ class QqLoginReturnTest {
 
     private fun prefix(route: QqLoginReturn) =
         strictPercentDecode(route.launchUrl.substringAfter("&schemacallback="))!!
+
+    @Test fun defaultLaunchPreservesBrowserHintAndDoesNotArmCustomReturn() {
+        val origin = finishPage(page)
+        for (raw in listOf(outer + encode(jump) + browser, outer + encode(jump))) {
+            val decision = ExternalJumpCommitDecision.ReadyToLaunch(raw, EXTERNAL_JUMP_PACKAGES)
+            val route = checkNotNull(prepareQqLaunch(decision, origin))
+            assertEquals(raw, route.launchUrl)
+            assertNull(route.pendingReturn)
+        }
+    }
 
     @Test fun browserHintIsReplacedOnceAndBoundToEachLaunch() {
         val origin = finishPage(page)
@@ -88,14 +98,14 @@ class QqLoginReturnTest {
     @Test fun confirmedIframeJumpReturnsViaWebViewAndOnlyMatchingStateExchanges() {
         val gateway = object : AuthGateway {
             var exchanges = 0
-            override fun exchange(code: String): Candidate {
+            override fun exchange(code: String, cookieHeader: String): Candidate {
                 assertEquals("demo+value", code)
                 exchanges++
                 return Candidate("7", byteArrayOf(1))
             }
             override fun read(candidate: Candidate) = fakeIdentity()
         }
-        val machine = LoginMachine(AccountVault(MemoryStore(), TestKeys()), gateway) { 0L }
+        val machine = LoginMachine(AccountVault(MemoryStore(), TestKeys()), gateway, testOAuthContract) { 0L }
         val attempt = machine.begin()
         finishPage(page)
         val request = controller.decideOverrideUrlLoading(

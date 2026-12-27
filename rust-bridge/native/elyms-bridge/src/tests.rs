@@ -252,27 +252,6 @@ fn login_error_slot_clear_on_read_and_stubs_report_not_wired() {
     let init_err = read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt));
     assert!(init_err.is_empty());
 
-    // 1. Attempt 级立桩（String 返回空串 + Long 返回 -16），每次均写 not_wired 错误槽且取后即清
-    let stub_str_calls: Vec<(&str, jstring)> = vec![
-        ("loginDesktopQrCreate", login_desktop_qr_create(current(), JObject::null(), attempt)),
-        ("loginDesktopQrPoll", login_desktop_qr_poll(current(), JObject::null(), attempt)),
-        (
-            "loginOAuthExchange",
-            login_oauth_exchange(
-                current(),
-                JObject::null(),
-                attempt,
-                new_jstring(&mut env, "SYNTHETIC_CODE"),
-                new_jstring(&mut env, "k=v"),
-                1_700_000_000_000,
-            ),
-        ),
-    ];
-    for (name, raw) in stub_str_calls {
-        assert!(read_returned_jstring(&mut env, raw).is_empty(), "{name} must return empty string");
-        // 重新触发单次检查（上面已按序覆盖，单独再核对最后一次或逐个立即核对）
-        let _ = name;
-    }
     // 逐个验证 attempt 级立桩取后即清
     let raw = login_desktop_qr_create(current(), JObject::null(), attempt);
     assert!(read_returned_jstring(&mut env, raw).is_empty());
@@ -284,6 +263,10 @@ fn login_error_slot_clear_on_read_and_stubs_report_not_wired() {
     assert!(p1.message.contains("loginDesktopQrCreate"));
     // 二次读取即清
     assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt)).is_empty());
+
+    let raw = login_desktop_qr_poll(current(), JObject::null(), attempt);
+    assert!(read_returned_jstring(&mut env, raw).is_empty());
+    assert_eq!(super::login::take_error(attempt).unwrap().reason.as_deref(), Some("not_wired"));
 
     assert_eq!(login_mobile_qr_run(current(), JObject::null(), attempt, 180_000), STATUS_PROTOCOL);
     let err2 = read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt));
@@ -1022,4 +1005,143 @@ fn mobile_never_replays_a_dropped_exchange() {
     assert!(!super::login::take_error(id).unwrap().retryable);
     assert_eq!(login_mobile_qr_run(current(), JObject::null(), id, 1000), STATUS_PROTOCOL);
     login_attempt_destroy(current(), JObject::null(), id);
+}
+
+fn oauth_fixture(transport: std::sync::Arc<MockApiTransport>) -> i64 {
+    let id = login_attempt_create(TEST_VM.get_env().unwrap(), JObject::null());
+    lookup_attempt(id).unwrap().lock().unwrap().as_mut().unwrap().client =
+        qqmusic_api::Client::new_with_transport(None, Some(qqmusic_api::Platform::Android), transport);
+    id
+}
+
+fn exchange_via_jni(id: i64, code: &str, cookies: &str, now: i64) -> String {
+    let mut env = TEST_VM.get_env().unwrap();
+    let raw = login_oauth_exchange(
+        TEST_VM.get_env().unwrap(),
+        JObject::null(),
+        id,
+        new_jstring(&mut env, code),
+        new_jstring(&mut env, cookies),
+        now,
+    );
+    read_returned_jstring(&mut env, raw)
+}
+
+#[test]
+fn oauth_invalid_inputs_are_local_and_redacted() {
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    let _env = TEST_VM.attach_current_thread().unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    let id = oauth_fixture(MockApiTransport::new(move |_| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Err(QmError::Other("不应发网".into()))
+    }));
+    for (code, cookies, now) in [
+        ("", "fixture=v", 0), ("fixture", "", 0), (" ", "fixture=v", 0),
+        ("fixture", "  ", 0), ("fixture", "k=v", -1), ("fixture", "k=v;k=z", 0),
+        ("fixture", "; ;", 0), ("fixture", "k=; z= ", 0),
+    ] {
+        assert!(exchange_via_jni(id, code, cookies, now).is_empty());
+        let error = super::login::take_error(id).unwrap();
+        assert_eq!(error.code, Some(STATUS_PROTOCOL));
+        assert!(!error.message.contains("fixture"));
+        assert!(super::login::take_error(id).is_none());
+    }
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    login_attempt_destroy(TEST_VM.get_env().unwrap(), JObject::null(), id);
+}
+
+#[test]
+fn oauth_exchange_preserves_wire_and_epoch_units() {
+    let _env = TEST_VM.attach_current_thread().unwrap();
+    let now = 1_700_000_000_123;
+    for (created, expiry) in [
+        (0_i64, now + 86_400_000),
+        (1_700_000_000, 1_700_003_600_000),
+        (now, now + 3_600_000),
+    ] {
+        let id = oauth_fixture(MockApiTransport::new(move |req| {
+            let qqmusic_api::HttpBody::Json(body) = req.body else { panic!() };
+            assert_eq!(body["req"]["method"], "QQLogin");
+            assert_eq!(body["req"]["param"]["code"], "fixture+code");
+            assert_eq!(body["comm"]["tmeLoginType"], 2);
+            assert!(body["comm"].get("g_tk").is_none());
+            assert!(req.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("cookie") && v == "fixture=v"));
+            Ok(mock_json_response(&req.url, serde_json::json!({
+                "code":0,"req":{"code":0,"data":{
+                    "musicid":7,"musickey":"synthetic","musickeyCreateTime":created,"keyExpiresIn":3600
+                }}
+            })))
+        }));
+        let raw = exchange_via_jni(id, "fixture+code", "fixture=v", now);
+        let reply: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(reply["expiresAtMs"], expiry);
+        assert_eq!(reply["credential"]["expired_at"], expiry / 1000);
+        assert_eq!(reply["credential"]["login_type"], 2);
+        assert_eq!(reply["credential"]["str_musicid"], "7");
+        assert!(reply["cookieHeader"].as_str().unwrap().contains("qqmusic_uin=7"));
+        assert!(super::login::take_error(id).is_none());
+        login_attempt_destroy(TEST_VM.get_env().unwrap(), JObject::null(), id);
+    }
+}
+
+#[test]
+fn oauth_identity_conflict_business_and_typed_errors_stay_scoped() {
+    let _env = TEST_VM.attach_current_thread().unwrap();
+    for (case, expected) in [(0, STATUS_PROTOCOL), (1, STATUS_PROTOCOL), (2, STATUS_CREDENTIAL_EXPIRED), (3, STATUS_NETWORK)] {
+        let id = oauth_fixture(MockApiTransport::new(move |req| match case {
+            0 => Ok(mock_json_response(&req.url, serde_json::json!({
+                "code":0,"req":{"code":0,"data":{"musicid":7,"str_musicid":"8","musickey":"synthetic"}}
+            }))),
+            1 => Ok(mock_json_response(&req.url, serde_json::json!({"code":0,"req":{"code":104401}}))),
+            2 => Err(QmError::CredentialExpired("synthetic".into())),
+            _ => Err(QmError::Io("synthetic".into())),
+        }));
+        assert!(exchange_via_jni(id, "fixture", "k=v", 0).is_empty());
+        let error = super::login::take_error(id).unwrap();
+        assert_eq!(error.code, Some(expected));
+        assert_eq!(error.message, "授权换票失败");
+        assert!(!error.retryable);
+        login_attempt_destroy(TEST_VM.get_env().unwrap(), JObject::null(), id);
+    }
+}
+
+#[test]
+fn oauth_inflight_cancel_and_destroy_discard_late_credential() {
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+    let _env = TEST_VM.attach_current_thread().unwrap();
+    let current = || TEST_VM.get_env().unwrap();
+    for destroy in [false, true] {
+        let (entered, ready) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let wait = Mutex::new(wait);
+        let id = oauth_fixture(MockApiTransport::new(move |req| {
+            entered.send(req.cancellation.clone()).unwrap();
+            wait.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(mock_json_response(&req.url, serde_json::json!({
+                "code":0,"req":{"code":0,"data":{"musicid":7,"musickey":"synthetic"}}
+            })))
+        }));
+        let worker = std::thread::spawn(move || {
+            let _env = TEST_VM.attach_current_thread().unwrap();
+            exchange_via_jni(id, "fixture", "k=v", 0)
+        });
+        let token = ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!token.is_cancelled());
+        if destroy {
+            login_attempt_destroy(current(), JObject::null(), id);
+            assert!(lookup_attempt(id).is_none());
+        } else {
+            assert_eq!(login_attempt_cancel(current(), JObject::null(), id), LOGIN_OK);
+        }
+        assert!(token.is_cancelled());
+        release.send(()).unwrap();
+        assert!(worker.join().unwrap().is_empty());
+        if !destroy {
+            assert_eq!(super::login::take_error(id).unwrap().code, Some(STATUS_CANCELLED));
+            login_attempt_destroy(current(), JObject::null(), id);
+        }
+    }
 }

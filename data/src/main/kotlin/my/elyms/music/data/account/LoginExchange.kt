@@ -17,7 +17,7 @@ import my.elyms.music.data.protocol.Session
 import my.elyms.music.data.protocol.classify
 import my.elyms.music.data.protocol.wire
 
-/** OAuth 与扫码仅请求体不同，复用相同的无会话兑换、停机分类和候选封装。 */
+/** 旧版 Kotlin 换票仅供旧网关回归，生产 OAuth 与移动扫码均经桥。 */
 internal fun exchangeLogin(sender: AccountHttpSender, requestBody: String): Candidate {
     val http = sender.post(Gateway.STANDARD.url, requestBody, null)
     checkLoginHttpStatus(http.code)
@@ -59,5 +59,15 @@ internal fun checkLoginCode(layer: Layer, code: Int?) {
         ResultKind.RegionDenied -> throw AuthStopped(StopReason.REGION)
         ResultKind.ChallengeStopped -> throw AuthStopped(StopReason.CHALLENGE)
         else -> throw IOException("Login protocol error")
+    }
+}
+
+internal fun checkLoginStop(code: Long?) {
+    when (code) {
+        429L, 2001L -> throw AuthStopped(StopReason.RATE_LIMIT)
+        451L -> throw AuthStopped(StopReason.REGION)
+    }
+    if (classify(Operation.LOGIN, Layer.DATA, code?.toInt()) == ResultKind.ChallengeStopped) {
+        throw AuthStopped(StopReason.CHALLENGE)
     }
 }

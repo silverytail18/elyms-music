@@ -49,7 +49,7 @@ internal class BridgeQrGateway(
             runCatching { bridge.createMobileQrJson(attempt.handle) }
         }.await()
         val raw = result.getOrElse { failure ->
-            if (failure is LoginBridgeFailure) checkStop(failure.details()?.code)
+            if (failure is LoginBridgeFailure) checkLoginStop(failure.details()?.code)
             throw failure
         }
         val image = wire.decodeFromString<Image>(raw)
@@ -113,7 +113,7 @@ internal class BridgeQrGateway(
         val failure = error as? LoginBridgeFailure
         val details = failure?.details()
         val businessCode = code ?: details?.code
-        checkStop(businessCode)
+        checkLoginStop(businessCode)
         when (failure?.reason) {
             LoginBridgeError.UNAVAILABLE -> throw failure
             LoginBridgeError.CREDENTIAL_EXPIRED -> return QrEvent(id, "timeout")
@@ -131,16 +131,6 @@ internal class BridgeQrGateway(
     }
 
     private fun LoginBridgeFailure.details() = errorJson?.let { wire.decodeFromString<Failure>(it) }
-
-    private fun checkStop(code: Long?) {
-        when (code) {
-            429L, 2001L -> throw AuthStopped(StopReason.RATE_LIMIT)
-            451L -> throw AuthStopped(StopReason.REGION)
-        }
-        if (classify(Operation.LOGIN, Layer.DATA, code?.toInt()) == ResultKind.ChallengeStopped) {
-            throw AuthStopped(StopReason.CHALLENGE)
-        }
-    }
 
     override suspend fun exchange(attemptId: String, request: Request<QrExchange>?): Candidate {
         check(request == null)

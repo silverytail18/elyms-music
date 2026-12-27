@@ -7,7 +7,7 @@ class ExternalJumpPolicyTest {
     private val page = "https://xui.ptlogin2.qq.com/cgi-bin/xlogin"
     private val jump = "wtloginmqq://ptlogin/qlogin"
 
-    private fun confirmed() = LoginNavigationController().apply {
+    private fun confirmed() = LoginNavigationController(testOAuthContract).apply {
         onPageStarted(page)
         assertTrue(onPageFinished(page, page) is PageFinishedDecision.Confirmed)
     }
@@ -73,7 +73,7 @@ class ExternalJumpPolicyTest {
 
     @Test
     fun earlyIframeJumpIsRejectedAndOnlyAFreshRequestCanPromptAfterPageFinish() {
-        val controller = LoginNavigationController()
+        val controller = LoginNavigationController(testOAuthContract)
         controller.onPageStarted(page)
         assertEquals(
             NavigationDecision.ExternalJump(

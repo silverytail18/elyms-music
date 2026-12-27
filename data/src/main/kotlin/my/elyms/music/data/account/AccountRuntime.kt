@@ -341,7 +341,10 @@ class AccountRuntime internal constructor(
                 accounts = accountPort,
                 qrLoginFactory = qrFactory,
                 oauthLoginFactory = {
-                    OAuthLogin(vaultProvider(), sender, verifier, now, ioDispatcher, accountPort::rememberVerifiedNickname)
+                    OAuthLogin(
+                        vaultProvider(), loginBridge, nowEpochMs, verifier, now, ioDispatcher,
+                        accountPort::rememberVerifiedNickname
+                    )
                 },
                 catalog = catalog,
                 lyrics = lyrics,

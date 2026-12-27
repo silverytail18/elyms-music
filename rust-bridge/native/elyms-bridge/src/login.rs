@@ -11,7 +11,8 @@ use jni::JNIEnv;
 use jni::objects::{JObject, JString};
 use jni::sys::{jlong, jstring};
 use qqmusic_api::auth::{
-    mobile_qr_launch_url, oauth_callback_contract, oauth_callback_url_prefix,
+    OAuthExchange, exchange_oauth_code, mobile_qr_launch_url, oauth_callback_contract,
+    oauth_callback_url_prefix,
 };
 use qqmusic_api::models::login::{QR, QRCodeLoginEvents, QRLoginResult};
 use qqmusic_api::modules::login::{LoginApi, MobileLoginEvent};
@@ -135,6 +136,14 @@ struct OAuthCallbackContractJson {
     login_type: &'static str,
     surl: &'static str,
     url_prefix: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExchangeJson {
+    credential: Credential,
+    cookie_header: String,
+    expires_at_ms: u64,
 }
 
 /// 单个登录 attempt 的隔离状态。
@@ -485,7 +494,7 @@ fn attempt_cancel_impl(id: jlong) -> Result<jlong, jlong> {
     state.events.clear();
     state.mobile_qr = None;
     state.last_error = Some(LoginErrorPayload::new(
-        "cancelled", Some(STATUS_CANCELLED), None, false, "扫码已取消",
+        "cancelled", Some(STATUS_CANCELLED), None, false, "登录已取消",
     ));
     if let Some(abort) = state.task_abort.take() {
         abort.abort();
@@ -843,10 +852,10 @@ pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginM
     })
 }
 
-// 出码与 MQTT 共用一个在飞槽。持锁登记中止句柄，释放锁后才能等待任务。
-type MobileResult<T> = Result<T, (jlong, LoginErrorPayload)>;
+// 出码、MQTT 与 OAuth 换票共用一个在飞槽。持锁登记中止句柄，释放锁后才能等待任务。
+type AttemptResult<T> = Result<T, (jlong, LoginErrorPayload)>;
 
-fn mobile_protocol(message: &str) -> (jlong, LoginErrorPayload) {
+fn attempt_protocol(message: &str) -> (jlong, LoginErrorPayload) {
     (STATUS_PROTOCOL, LoginErrorPayload::protocol(message))
 }
 
@@ -865,17 +874,22 @@ fn mobile_error(error: &QmError) -> (jlong, LoginErrorPayload) {
     (status, payload)
 }
 
-fn mobile_task<T, F, U>(
+fn attempt_task<T, F, U>(
     id: jlong,
-    prepare: impl FnOnce(&AttemptState) -> MobileResult<F>,
-    commit: impl FnOnce(&mut AttemptState, T) -> MobileResult<U>,
+    prepare: impl FnOnce(&AttemptState) -> AttemptResult<F>,
+    commit: impl FnOnce(&mut AttemptState, T) -> AttemptResult<U>,
 ) -> Result<U, jlong>
 where
     F: Future<Output = T> + Send + 'static,
     T: Send + 'static,
 {
     let slot = lookup_attempt(id).ok_or(STATUS_CANCELLED)?;
-    let rt = ensure_runtime().map_err(|_| STATUS_UNAVAILABLE)?;
+    let rt = ensure_runtime().map_err(|payload| {
+        if let Some(state) = lock(&slot).as_mut() {
+            state.last_error = Some(payload);
+        }
+        STATUS_UNAVAILABLE
+    })?;
     let (generation, task) = {
         let mut guard = lock(&slot);
         let state = guard.as_mut().ok_or(STATUS_CANCELLED)?;
@@ -883,7 +897,7 @@ where
             return Err(STATUS_CANCELLED);
         }
         if state.task_abort.is_some() {
-            state.last_error = Some(LoginErrorPayload::protocol("扫码任务正在执行"));
+            state.last_error = Some(LoginErrorPayload::protocol("登录任务正在执行"));
             return Err(STATUS_PROTOCOL);
         }
         state.last_error = None;
@@ -906,7 +920,7 @@ where
     }
     state.task_abort = None;
     result
-        .map_err(|_| mobile_protocol("扫码任务异常结束"))
+        .map_err(|_| attempt_protocol("登录任务异常结束"))
         .and_then(|value| commit(state, value))
         .map_err(|(status, payload)| {
             state.last_error = Some(payload);
@@ -915,11 +929,11 @@ where
 }
 
 fn mobile_create(id: jlong) -> Result<String, jlong> {
-    mobile_task(
+    attempt_task(
         id,
         |state| {
             if state.mobile_qr.is_some() {
-                return Err(mobile_protocol("本次尝试已有二维码"));
+                return Err(attempt_protocol("本次尝试已有二维码"));
             }
             let client = state.client.clone();
             Ok(async move { client.login.get_mobile_qr().await })
@@ -987,13 +1001,13 @@ pub(crate) fn mobile_run<F>(
 where
     F: Future<Output = qqmusic_api::Result<Vec<QRLoginResult>>> + Send + 'static,
 {
-    mobile_task(
+    attempt_task(
         id,
         |state| {
             if timeout_ms <= 0 {
-                return Err(mobile_protocol("扫码时限无效"));
+                return Err(attempt_protocol("扫码时限无效"));
             }
-            let qr = state.mobile_qr.clone().ok_or_else(|| mobile_protocol("尚未出码"))?;
+            let qr = state.mobile_qr.clone().ok_or_else(|| attempt_protocol("尚未出码"))?;
             let generation = state.generation;
             let observer = Arc::new(move |event| mobile_progress(id, generation, event));
             Ok(source(state.client.clone(), qr, Duration::from_millis(timeout_ms as u64), observer))
@@ -1089,14 +1103,54 @@ pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginO
     attempt: jlong,
     code: JString,
     cookie_header: JString,
-    _now_ms: jlong,
+    now_ms: jlong,
 ) -> jstring {
     boundary_string(&mut env, |env| {
-        // 入参即使用于立桩亦按惯例以 Zeroizing 包裹后立即销毁，不残留明文。
-        let _code = read_secret_jstring(env, &code).ok();
-        let _cookies = read_secret_jstring(env, &cookie_header).ok();
-        set_attempt_or_global_error(attempt, LoginErrorPayload::not_wired("loginOAuthExchange"));
-        String::new()
+        attempt_task(
+            attempt,
+            |state| {
+                let read_error = |payload| (STATUS_PROTOCOL, payload);
+                let code = read_secret_jstring(env, &code).map_err(read_error)?;
+                let cookies = read_secret_jstring(env, &cookie_header).map_err(read_error)?;
+                // 库将空值视为删除。只有分隔符或空值时也不能发出空 Cookie。
+                let has_cookie = cookies.split(';').any(|part| {
+                    part.split_once('=').is_some_and(|(_, value)| !value.trim().is_empty())
+                });
+                if code.trim().is_empty() || !has_cookie {
+                    return Err(attempt_protocol("缺少授权码或本次登录 Cookie"));
+                }
+                let now_ms = u64::try_from(now_ms).map_err(|_| attempt_protocol("换票时间无效"))?;
+                let client = state.client.clone();
+                let cancellation = state.cancellation.clone();
+                Ok(async move {
+                    let request = OAuthExchange {
+                        provider: OAuthLoginProvider::Qq,
+                        code: &code,
+                        cookie_header: &cookies,
+                        // 移动授权没有预先解析的防伪令牌，按库契约省略该可选字段。
+                        gtk: None,
+                        now_ms,
+                    };
+                    exchange_oauth_code(&client, request, cancellation).await
+                })
+            },
+            |_, result| {
+                let session = result.map_err(|err| {
+                    let (status, mut payload) = map_qm_error(&err);
+                    payload.message = "授权换票失败".to_owned();
+                    // 授权码可能已被消费，同一尝试不重放。
+                    payload.retryable = false;
+                    (status, payload)
+                })?;
+                serde_json::to_string(&ExchangeJson {
+                    credential: session.credential,
+                    cookie_header: session.cookie_header,
+                    expires_at_ms: session.expires_at_ms,
+                })
+                .map_err(|_| attempt_protocol("换票结果序列化失败"))
+            },
+        )
+        .unwrap_or_default()
     })
 }
 

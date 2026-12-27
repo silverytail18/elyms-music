@@ -31,6 +31,8 @@ import my.elyms.music.data.account.prepareLoginWebViewStart
 import my.elyms.music.domain.QrLoginCommand
 import my.elyms.music.domain.QrLoginPort
 import my.elyms.music.domain.QrLoginState
+import my.elyms.music.rustbridge.LoginBridgeError
+import my.elyms.music.rustbridge.LoginBridgeFailure
 import my.elyms.music.ui.login.QrLoginScreen
 import my.elyms.music.ui.theme.ElymsTheme
 
@@ -124,7 +126,8 @@ class LoginActivity : ComponentActivity() {
                     if (active != null) status = active.status
                     if (entry.finishIfCommitted(status)) break
                     if (active != null) when (status) {
-                        OAuthStatus.Cancelled, OAuthStatus.Failed, OAuthStatus.ChallengeStopped -> closeOAuth()
+                        OAuthStatus.Cancelled, OAuthStatus.Failed, OAuthStatus.Unavailable,
+                        OAuthStatus.ChallengeStopped -> closeOAuth()
                         else -> Unit
                     }
                     delay(250)
@@ -166,29 +169,39 @@ class LoginActivity : ComponentActivity() {
     }
 
     private suspend fun startOAuth() {
+        // CookieManager 是进程共享的。清理之前就占用唯一入口，防止并行页面混用 Cookie。
+        if (activeLogin.get() != null) {
+            status = OAuthStatus.Unavailable
+            return
+        }
+        activeLogin = WeakReference(this)
+        var opening: OAuthLogin? = null
         try {
             suspendCancellableCoroutine<Unit> { ready ->
                 prepareLoginWebViewStart(
                     isStillActive = { ready.isActive && !isFinishing && !isDestroyed }
                 ) { ready.resume(Unit) }
             }
-            val login = withContext(Dispatchers.IO) { checkNotNull(app.newOAuthLogin()) }
-            if (isFinishing || isDestroyed) {
-                login.cancel()
-                return
+            val login = withContext(Dispatchers.IO) {
+                checkNotNull(app.newOAuthLogin()).also { opening = it }
             }
+            if (isFinishing || isDestroyed) return
             oauth = login
+            opening = null
             val page = OAuthBrowser(this, login) { oauth.takeIf { entry.method == LoginMethod.WebOAuth } }
             browser = page
             container.addView(page.view)
             page.start()
-            activeLogin = WeakReference(this)
             status = login.status
         } catch (cancel: CancellationException) {
             throw cancel
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             closeOAuth()
-            status = OAuthStatus.Failed
+            status = if (error is LoginBridgeFailure && error.reason == LoginBridgeError.UNAVAILABLE)
+                OAuthStatus.Unavailable else OAuthStatus.Failed
+        } finally {
+            // IO 创建成功但切回主线程前页面已销毁时，仍须释放原生句柄。
+            opening?.cancel()
         }
     }
 
@@ -225,6 +238,10 @@ private fun OAuthContent(status: OAuthStatus?, onCancel: () -> Unit, onRetry: ()
                 Text("确认登录「${status.nickname}」？")
                 Button(onClick = status.accept) { Text("确认登录") }
                 TextButton(onClick = onCancel) { Text("取消登录") }
+            }
+            OAuthStatus.Unavailable -> {
+                Text("QQ 授权登录不可用")
+                Button(onClick = onRetry) { Text("重新授权") }
             }
             OAuthStatus.ChallengeStopped -> Text("授权受限，登录已停止")
             OAuthStatus.Cancelled, OAuthStatus.Failed -> {
