@@ -140,13 +140,19 @@ internal class VaultHolder(
  */
 class AccountRuntime internal constructor(
     val accounts: AccountPort,
-    private val qrLoginFactory: () -> QrLoginPort,
+    private val qrLoginFactory: () -> QrLoginMachine,
     private val oauthLoginFactory: () -> OAuthLogin,
     val catalog: MusicCatalog,
     val lyrics: LyricsPort,
     private val playbackSourcesFactory: (AccountScope) -> PlaybackSourcePort
 ) {
-    fun newQrLogin(): QrLoginPort = qrLoginFactory()
+    private var currentQr: QrLoginMachine? = null
+
+    /** 登录页可重建。串行检查和替换，避免并发入口各自启动一单。 */
+    @Synchronized fun newQrLogin(): QrLoginPort {
+        currentQr?.let { if (it.canReattach()) return it }
+        return qrLoginFactory().also { currentQr = it }
+    }
 
     /** 每个授权页独占一次尝试，复用扫码登录的凭据库、传输和身份探针。 */
     fun newOAuthLogin(): OAuthLogin = oauthLoginFactory()
@@ -282,7 +288,7 @@ class AccountRuntime internal constructor(
                     provider.create(PlaybackApi(authorized(scope), scope.accountKey), allowDisk = false)
                 }
             }
-            val qrFactory: () -> QrLoginPort = {
+            val qrFactory = {
                 QrLoginMachine(
                     scope = workerScope,
                     vaultProvider = vaultProvider,
