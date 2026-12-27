@@ -75,3 +75,4 @@
 - 2026-12-28 01:3x CST **放行记录（第二十五任）**：apr_124b8ac5d0f6f9f0——合成测试落码：cat heredoc 新建 worktree 内 `data/src/test/kotlin/my/elyms/music/data/account/SessionRefreshAndMigrationTest.kt`（四类必交测试，865 行界面隐藏），目标在简报面内、无凭据，本任 approve 放行（allow-once）；全文留待拣入 diff 审读兜底。
 - 2026-12-28 01:4x CST **放行记录（第二十五任）**：apr_9e5a1f2c4bbbfb9b——只读插件定位（find serialization 编译器插件，供独立 kotlinc 编译测试），无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
 - 2026-12-28 01:4x CST **放行记录（第二十五任）**：apr_a12874729d96d230——独立 kotlinc 合成自检本体（编译并运行 :data 四类测试，59 行隐藏为 classpath/编译/运行命令），产物仅入 worker 自有 scratch、无凭据，简报许可口径，本任 approve 放行（allow-once）。
+- 2026-12-28 01:5x CST **放行记录（第二十五任）**：apr_c04a82bc2be4c206——合成自检续跑（只读 ls /tmp 旧 FIX 轮 scratch 目录 + 独立 kotlinc 编译运行，23 行隐藏），产物仅入自有 scratch、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
