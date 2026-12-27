@@ -270,8 +270,9 @@ internal class LoginNavigationController(
             return NavigationDecision.ConsumeCallback(source = confirmedUrl!!, target = targetUrl)
         }
 
-        // 2. Controlled external jump (`wtloginmqq://ptlogin/qlogin`; subframe allowed).
-        if (isAllowedExternalJump(targetUrl)) {
+        // Route even malformed QQ jumps for failure feedback. Only the exact rule in
+        // evaluateExternalJump can create a pending confirmation, including from a subframe.
+        if (targetUrl.startsWith("$EXTERNAL_JUMP_SCHEME:", ignoreCase = true)) {
             val decision = evaluateExternalJump(targetUrl, currentViewUrl, loginState)
             return NavigationDecision.ExternalJump(decision)
         }
