@@ -32,3 +32,4 @@
 - 2026-12-27 19:0x CST **放行记录（第二十一任）**：apr_42de7b24e5c57090——worker 按曳尔沐指示改用 shell 落盘：`cat` heredoc 重写 worktree 内 rust-bridge/native/elyms-bridge/Cargo.toml（件一上调锁定 + 件二门面骨架依赖面），目标文件与机制在 RB-1 简报范围内、无凭据，本任 approve 放行；全文内容留待拣入时 diff 审读兜底。
 - 2026-12-27 19:05 CST **放行记录（第二十一任）**：apr_8588571c5fe9e4f3——只读三连（git diff --stat 核 Cargo.lock 变更面、find 定位独立 kotlinc 编译 Kotlin JVM 测试所需 jar、find 列 domain 源码清单），无写入、无凭据，本任 approve 放行。worker 已推进至件二（Kotlin 门面与 JVM 测试准备）。
 - 2026-12-27 19:10 CST **放行记录（第二十一任）**：apr_9944192183d0b4f0——件二 Kotlin 门面本体以 shell 落盘 rust-bridge/src/main/kotlin/my/elyms/music/rustbridge/NativeLoginBindings.kt（简报明列文件面），worktree 内写入、无凭据，本任 approve 放行；全文留待拣入 diff 审读。
+- 2026-12-27 19:15 CST **放行记录（第二十一任）**：apr_d8ff1eb8f354b9ce——件二合成自检命令：以独立 kotlinc（gradle 缓存 compiler-embeddable/stdlib jar）在 worker scratch 编译并运行 :rust-bridge Kotlin 门面 JVM 测试，简报许可的非 Gradle 自查、无凭据，本任 approve 放行。
