@@ -67,3 +67,4 @@
 - 2026-12-28 00:4x CST **放行记录（第二十五任）**：apr_c93054fb2ef64f56——件一 host 自检环境与命令续批（独立工具链 cargo 路径 + 自有 scratch target，8 行隐藏为同批自检命令），写入仅限 scratch、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
 - 2026-12-28 00:5x CST **放行记录（第二十五任）**：apr_1656f7cbf2b08114——只读定位（RB-1 scratch sysroot/clippy-dist 中 clippy/rustc 查找与目录清单），无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
 - 2026-12-28 00:5x CST **放行记录（第二十五任）**：apr_1d1896753b726cc2——件一 host 自检批次（独立工具链路径环境 + 9 行隐藏同批 test/clippy 命令），写入仅限 scratch/target、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
+- 2026-12-28 01:0x CST **放行记录（第二十五任）**：apr_358dc57def7d34a2——件二落码起步：python3 heredoc 脚本（28 行隐藏）改 worktree 内 domain/Ports.kt（为 AccountPort 增默认方法 sessionExpiredNotice，降级呈现挂点），默认方法源码兼容、无凭据，属简报分层裁量内，本任 approve 放行（allow-once）；**此 domain Port 增项列入拣入复核裁决项（曳尔沐）**，全文留待拣入 diff 审读。
