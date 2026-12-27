@@ -13,6 +13,7 @@
     <application
         android:name=".ElymsApplication"
         android:allowBackup="false"
+        android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="false"
