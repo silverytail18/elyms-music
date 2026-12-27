@@ -44,7 +44,8 @@ private class FakeQrGateway(val clock: () -> Long) : QrGateway {
         return reply(attemptId)
     }
 
-    override suspend fun exchange(request: Request<QrExchange>): Candidate {
+    override suspend fun exchange(attemptId: String, request: Request<QrExchange>?): Candidate {
+        requireNotNull(request)
         assertEquals(6, request.comm.tmeLoginType)
         assertEquals("demo", request.req_0.param.qrCodeID)
         exchanges++

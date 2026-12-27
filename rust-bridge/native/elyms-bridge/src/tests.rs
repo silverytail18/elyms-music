@@ -254,7 +254,6 @@ fn login_error_slot_clear_on_read_and_stubs_report_not_wired() {
 
     // 1. Attempt 级立桩（String 返回空串 + Long 返回 -16），每次均写 not_wired 错误槽且取后即清
     let stub_str_calls: Vec<(&str, jstring)> = vec![
-        ("loginMobileQrCreate", login_mobile_qr_create(current(), JObject::null(), attempt)),
         ("loginDesktopQrCreate", login_desktop_qr_create(current(), JObject::null(), attempt)),
         ("loginDesktopQrPoll", login_desktop_qr_poll(current(), JObject::null(), attempt)),
         (
@@ -275,14 +274,14 @@ fn login_error_slot_clear_on_read_and_stubs_report_not_wired() {
         let _ = name;
     }
     // 逐个验证 attempt 级立桩取后即清
-    let raw = login_mobile_qr_create(current(), JObject::null(), attempt);
+    let raw = login_desktop_qr_create(current(), JObject::null(), attempt);
     assert!(read_returned_jstring(&mut env, raw).is_empty());
     let err1 = read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt));
     let p1: LoginErrorPayload = serde_json::from_str(&err1).unwrap();
     assert_eq!(p1.category, "protocol");
     assert_eq!(p1.code, Some(STATUS_PROTOCOL));
     assert_eq!(p1.reason.as_deref(), Some("not_wired"));
-    assert!(p1.message.contains("loginMobileQrCreate"));
+    assert!(p1.message.contains("loginDesktopQrCreate"));
     // 二次读取即清
     assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt)).is_empty());
 
@@ -290,8 +289,8 @@ fn login_error_slot_clear_on_read_and_stubs_report_not_wired() {
     let err2 = read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt));
     let p2: LoginErrorPayload = serde_json::from_str(&err2).unwrap();
     assert_eq!(p2.code, Some(STATUS_PROTOCOL));
-    assert_eq!(p2.reason.as_deref(), Some("not_wired"));
-    assert!(p2.message.contains("loginMobileQrRun"));
+    assert!(p2.reason.is_none());
+    assert!(p2.message.contains("尚未出码"));
     assert!(read_returned_jstring(&mut env, login_last_error(current(), JObject::null(), attempt)).is_empty());
 
     // 2. 非 attempt 级仍立桩项（loginLogout 仍在 RB-2 保持立桩，走全局错误槽 attempt=0，取后即清）
@@ -834,4 +833,193 @@ fn login_check_expired_with_mock_transport_returns_alive_expired_and_maps_errors
     let (status, payload) = check_expired_with_client(&rt, &net_client, &input).unwrap_err();
     assert_eq!(status, STATUS_NETWORK);
     assert_eq!(payload.category, "network");
+}
+
+fn mobile_fixture(env: &mut JNIEnv<'_>) -> i64 {
+    let current = || TEST_VM.get_env().unwrap();
+    let id = login_attempt_create(current(), JObject::null());
+    let transport = MockApiTransport::new(|req| {
+        let qqmusic_api::HttpBody::Json(body) = &req.body else { panic!() };
+        if body.get("qimeiParams").is_some() {
+            return Ok(mock_json_response(&req.url, serde_json::json!({})));
+        }
+        assert_eq!(body["req_0"]["method"], "CreateQRCode");
+        Ok(mock_json_response(&req.url, serde_json::json!({
+            "code": 0, "req_0": {"code": 0, "data": {
+                "qrcodeID": "synthetic", "qrcode": "data:image/png;base64,iVBORw0KGgo="
+            }}
+        })))
+    });
+    lookup_attempt(id).unwrap().lock().unwrap().as_mut().unwrap().client =
+        qqmusic_api::Client::new_with_transport(None, Some(qqmusic_api::Platform::Android), transport);
+    let raw = login_mobile_qr_create(current(), JObject::null(), id);
+    let json: serde_json::Value = serde_json::from_str(&read_returned_jstring(env, raw)).unwrap();
+    assert_eq!(json, serde_json::json!({
+        "qrcodeId": "synthetic", "imagePngBase64": "iVBORw0KGgo=", "mime": "image/png"
+    }));
+    id
+}
+
+fn mobile_success() -> Vec<qqmusic_api::models::login::QRLoginResult> {
+    use qqmusic_api::models::login::{QRCodeLoginEvents, QRLoginResult};
+    vec![QRLoginResult {
+        event: QRCodeLoginEvents::Done,
+        credential: Some(serde_json::from_str(&synthetic_valid_qq_cred_json()).unwrap()),
+    }]
+}
+
+#[test]
+fn mobile_create_and_run_publish_one_complete_credential() {
+    use MobileLoginEvent::*;
+    let mut env = TEST_VM.attach_current_thread().unwrap();
+    let id = mobile_fixture(&mut env);
+    let result = super::login::mobile_run(id, 180_000, |_, qr, timeout, observe| async move {
+        assert_eq!(qr.identifier, "synthetic");
+        assert_eq!(timeout.as_secs(), 180);
+        for progress in [Connected, Subscribed, Scanned, CredentialsParsed, Exchanging, Exchanged] {
+            observe(progress);
+        }
+        Ok(mobile_success())
+    });
+    assert_eq!(result, Ok(LOGIN_OK));
+    let current = || TEST_VM.get_env().unwrap();
+    let raw = login_poll_events(current(), JObject::null(), id);
+    let events: Vec<serde_json::Value> =
+        serde_json::from_str(&read_returned_jstring(&mut env, raw)).unwrap();
+    assert_eq!(
+        events.iter().map(|event| event["type"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["connected", "subscribed", "scanned", "exchanging", "exchanged"]
+    );
+    assert_eq!(events[4]["credential"], serde_json::to_value(mobile_success()[0].credential.as_ref().unwrap()).unwrap());
+    assert_eq!(login_attempt_destroy(current(), JObject::null(), id), LOGIN_OK);
+}
+
+#[test]
+fn mobile_run_maps_terminal_events_and_errors() {
+    use qqmusic_api::models::login::{QRCodeLoginEvents, QRLoginResult};
+    let mut env = TEST_VM.attach_current_thread().unwrap();
+    let current = || TEST_VM.get_env().unwrap();
+    let terminal = |event| Ok(vec![QRLoginResult { event, credential: None }]);
+    for (response, kind, status, code) in [
+        (terminal(QRCodeLoginEvents::Refuse), "refused", STATUS_QR_FLOW, None),
+        (terminal(QRCodeLoginEvents::Timeout), "expired", STATUS_QR_FLOW, None),
+        (terminal(QRCodeLoginEvents::Done), "failed", STATUS_QR_FLOW, Some(STATUS_QR_FLOW)),
+        (Err(QmError::Login { code: 20279, message: "synthetic".into() }), "failed", STATUS_LOGIN_BUSINESS, Some(20279)),
+        (Err(QmError::Http { status: 503, body: "synthetic".into() }), "failed", STATUS_NETWORK, Some(503)),
+    ] {
+        let id = mobile_fixture(&mut env);
+        assert_eq!(
+            super::login::mobile_run(id, 500, |_, _, _, _| async move { response }),
+            Err(status)
+        );
+        let raw = login_poll_events(current(), JObject::null(), id);
+        let events: Vec<LoginEvent> = serde_json::from_str(&read_returned_jstring(&mut env, raw)).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, kind);
+        assert_eq!(events[0].code, code);
+        assert!(events[0].credential.is_none());
+        let payload = super::login::take_error(id).unwrap();
+        assert!(!payload.message.contains("synthetic"));
+        assert!(super::login::take_error(id).is_none());
+        login_attempt_destroy(current(), JObject::null(), id);
+    }
+}
+
+#[test]
+fn mobile_inflight_cancel_and_destroy_reject_late_success() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let mut env = TEST_VM.attach_current_thread().unwrap();
+    let current = || TEST_VM.get_env().unwrap();
+    for destroy in [false, true] {
+        let id = mobile_fixture(&mut env);
+        let (entered, ready) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            super::login::mobile_run(id, 500, |_, _, _, observe| async move {
+                observe(MobileLoginEvent::Exchanging);
+                entered.send(()).unwrap();
+                // 故意不让出当前 poll，模拟 abort 与最后一次就绪同时发生。
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                observe(MobileLoginEvent::Scanned);
+                observe(MobileLoginEvent::Exchanged);
+                Ok(mobile_success())
+            })
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        if destroy {
+            assert_eq!(login_attempt_destroy(current(), JObject::null(), id), LOGIN_OK);
+            assert!(lookup_attempt(id).is_none());
+        } else {
+            assert_eq!(login_attempt_cancel(current(), JObject::null(), id), LOGIN_OK);
+        }
+        release.send(()).unwrap();
+        assert_eq!(worker.join().unwrap(), Err(STATUS_CANCELLED));
+        let raw = login_poll_events(current(), JObject::null(), id);
+        assert_eq!(read_returned_jstring(&mut env, raw), "[]");
+        login_attempt_destroy(current(), JObject::null(), id);
+    }
+}
+
+#[test]
+fn mobile_cancel_drops_pending_future() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let mut env = TEST_VM.attach_current_thread().unwrap();
+    let current = || TEST_VM.get_env().unwrap();
+    let id = mobile_fixture(&mut env);
+    let (entered, ready) = mpsc::channel();
+    let (done, result) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let status = super::login::mobile_run(id, 500, |_, _, _, _| async move {
+            entered.send(()).unwrap();
+            std::future::pending().await
+        });
+        done.send(status).unwrap();
+    });
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    login_attempt_cancel(current(), JObject::null(), id);
+    assert_eq!(result.recv_timeout(Duration::from_secs(5)).unwrap(), Err(STATUS_CANCELLED));
+    worker.join().unwrap();
+    login_attempt_destroy(current(), JObject::null(), id);
+}
+
+#[test]
+fn mobile_create_network_failure_is_scoped_and_redacted() {
+    let mut env = TEST_VM.attach_current_thread().unwrap();
+    let current = || TEST_VM.get_env().unwrap();
+    let id = login_attempt_create(current(), JObject::null());
+    let transport = MockApiTransport::new(|_| {
+        Err(QmError::Network(qqmusic_api::NetworkError {
+            kind: qqmusic_api::NetworkErrorKind::Connect,
+            message: "fixture-private".into(),
+        }))
+    });
+    lookup_attempt(id).unwrap().lock().unwrap().as_mut().unwrap().client =
+        qqmusic_api::Client::new_with_transport(None, Some(qqmusic_api::Platform::Android), transport);
+    let raw = login_mobile_qr_create(current(), JObject::null(), id);
+    assert!(read_returned_jstring(&mut env, raw).is_empty());
+    let error = super::login::take_error(id).unwrap();
+    assert_eq!(error.code, Some(STATUS_NETWORK));
+    assert!(!error.message.contains("fixture-private"));
+    assert!(super::login::take_error(id).is_none());
+    login_attempt_destroy(current(), JObject::null(), id);
+}
+
+#[test]
+fn mobile_never_replays_a_dropped_exchange() {
+    let mut env = TEST_VM.attach_current_thread().unwrap();
+    let current = || TEST_VM.get_env().unwrap();
+    let id = mobile_fixture(&mut env);
+    let result = super::login::mobile_run(id, 1000, |_, _, _, observe| async move {
+        observe(MobileLoginEvent::Exchanging);
+        Err(QmError::Network(qqmusic_api::NetworkError {
+            kind: qqmusic_api::NetworkErrorKind::Timeout,
+            message: "timeout".into(),
+        }))
+    });
+    assert_eq!(result, Err(STATUS_NETWORK));
+    assert!(!super::login::take_error(id).unwrap().retryable);
+    assert_eq!(login_mobile_qr_run(current(), JObject::null(), id, 1000), STATUS_PROTOCOL);
+    login_attempt_destroy(current(), JObject::null(), id);
 }

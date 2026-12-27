@@ -6,17 +6,19 @@ import java.util.UUID
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.*
 import my.elyms.music.data.protocol.*
+import my.elyms.music.rustbridge.LoginBridgeFailure
+import my.elyms.music.rustbridge.LoginBridgeError
 import my.elyms.music.domain.QrLoginCommand
 import my.elyms.music.domain.QrLoginPort
 import my.elyms.music.domain.QrLoginSnapshot
 import my.elyms.music.domain.QrLoginState
 import my.elyms.music.domain.QrLoginState.*
 
-internal data class PollSpec(val intervalMs: Long = 1500, val limitMs: Long = 120_000) {
-    init { require(intervalMs > 0 && limitMs in 1L..120_000L) }
+internal data class PollSpec(val intervalMs: Long = 1500, val limitMs: Long = 180_000) {
+    init { require(intervalMs > 0 && limitMs in 1L..180_000L) }
 }
 
-internal class Challenge(val image: QrImage, val deadlineMs: Long? = null)
+internal class Challenge(val image: QrImage, val deadlineMs: Long? = null, val launchUrl: String? = null)
 
 internal class QrEvent(
     val attemptId: String, val type: String, val payload: QrPayload = QrPayload(),
@@ -33,7 +35,8 @@ internal fun Throwable.isQrTransportLoss() =
 internal interface QrGateway {
     suspend fun create(attemptId: String): Challenge
     suspend fun poll(attemptId: String, subscription: QrRequests.Subscription): QrEvent?
-    suspend fun exchange(request: Request<QrExchange>): Candidate
+    // 旧网关需要原始请求，桥网关按本次尝试消费库内换票结果。
+    suspend fun exchange(attemptId: String, request: Request<QrExchange>?): Candidate
     fun close(attemptId: String)
 }
 
@@ -157,9 +160,9 @@ internal class QrLoginMachine(
         return active === run
     }
 
-    @Synchronized private fun step(run: Run, state: QrLoginState, image: String? = null): Boolean {
+    @Synchronized private fun step(run: Run, state: QrLoginState, image: String? = null, launchUrl: String? = null): Boolean {
         if (!valid(run)) return false
-        view = QrLoginSnapshot(state, run.id, run.deadline, image)
+        view = QrLoginSnapshot(state, run.id, run.deadline, image, launchUrl = launchUrl)
         return true
     }
 
@@ -173,7 +176,7 @@ internal class QrLoginMachine(
             synchronized(this) {
                 if (!valid(run)) return
                 challenge.deadlineMs?.let { run.deadline = minOf(it, run.deadline) }
-                if (!step(run, ChallengeReady, png)) return
+                if (!step(run, ChallengeReady, png, challenge.launchUrl)) return
                 arm(run)
             }
             var retries = 0
@@ -200,6 +203,10 @@ internal class QrLoginMachine(
                     "scanned" -> if (!step(run, Scanned, png)) return
                     "timeout" -> return finish(run, Expired)
                     "canceled" -> return finish(run, Cancelled)
+                    "exchanging" -> {
+                        if (!step(run, Confirmed) || !step(run, Exchanging)) return
+                    }
+                    "exchanged" -> return redeem(run, null)
                     "cookies" -> {
                         val receipt = checkNotNull(event.payload.cookies)
                         if (!step(run, Confirmed)) return
@@ -210,6 +217,8 @@ internal class QrLoginMachine(
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (failure: LoginBridgeFailure) {
+            finish(run, if (failure.reason == LoginBridgeError.UNAVAILABLE) Unavailable else Interrupted)
         } catch (_: AuthStopped) {
             finish(run, ChallengeStopped)
         } catch (_: Exception) {
@@ -219,12 +228,12 @@ internal class QrLoginMachine(
         }
     }
 
-    private suspend fun redeem(run: Run, request: Request<QrExchange>) {
+    private suspend fun redeem(run: Run, request: Request<QrExchange>?) {
         if (!step(run, Exchanging)) return
-        val candidate = gateway.exchange(request)
+        val candidate = gateway.exchange(run.id, request)
         try {
             if (!step(run, CandidateVerify)) return
-            check(candidate.account == request.req_0.param.musicid.toString())
+            if (request != null) check(candidate.account == request.req_0.param.musicid.toString())
             val verified = verifier.verifyOwnership(candidate)
                 ?: throw IllegalStateException("Candidate ownership verification failed")
             val token = UUID.randomUUID().toString()

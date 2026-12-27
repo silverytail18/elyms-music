@@ -24,7 +24,6 @@ class OAuthLoginTest {
         vault = vault,
         workerScope = this,
         now = { now },
-        socketFactory = QrSocketFactory { _, _ -> error("Unexpected QR socket") },
         sender = AccountHttpSender { url, body, cookie ->
             assertEquals(Gateway.STANDARD.url, url)
             val request = wire.parseToJsonElement(body).jsonObject

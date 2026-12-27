@@ -121,7 +121,8 @@ private object JniNativeLoginOps : NativeLoginOps {
 }
 
 /** 不透明登录 attempt 句柄，禁止向日志或上层泄露底层编号。 */
-class LoginAttemptHandle internal constructor() {
+// 替身可构造自己的句柄，生产桥只接受自身注册表中按引用登记的实例。
+class LoginAttemptHandle {
     override fun toString(): String = "LoginAttemptHandle"
 }
 

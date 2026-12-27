@@ -4,12 +4,16 @@ use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
+use std::time::Duration;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
 use jni::JNIEnv;
 use jni::objects::{JObject, JString};
 use jni::sys::{jlong, jstring};
 use qqmusic_api::auth::{
     mobile_qr_launch_url, oauth_callback_contract, oauth_callback_url_prefix,
 };
+use qqmusic_api::models::login::{QR, QRCodeLoginEvents, QRLoginResult};
 use qqmusic_api::modules::login::{LoginApi, MobileLoginEvent};
 use qqmusic_api::{
     CancellationToken, Client, Credential, NetworkErrorKind, OAuthLoginProvider, Platform, QmError,
@@ -100,57 +104,25 @@ pub(crate) struct LoginEvent {
 }
 
 impl LoginEvent {
-    #[allow(dead_code)]
     pub(crate) fn from_mobile_event(
         event: MobileLoginEvent,
         credential: Option<Credential>,
     ) -> Self {
-        match event {
-            MobileLoginEvent::Connected => Self {
-                kind: "connected".to_owned(),
-                code: None,
-                credential: None,
-            },
-            MobileLoginEvent::Subscribed => Self {
-                kind: "subscribed".to_owned(),
-                code: None,
-                credential: None,
-            },
-            MobileLoginEvent::Scanned => Self {
-                kind: "scanned".to_owned(),
-                code: None,
-                credential: None,
-            },
-            MobileLoginEvent::CredentialsParsed => Self {
-                kind: "credentials_parsed".to_owned(),
-                code: None,
-                credential: None,
-            },
-            MobileLoginEvent::Exchanging => Self {
-                kind: "exchanging".to_owned(),
-                code: None,
-                credential: None,
-            },
-            MobileLoginEvent::Exchanged => Self {
-                kind: "exchanged".to_owned(),
-                code: None,
-                credential,
-            },
-            MobileLoginEvent::Refused => Self {
-                kind: "refused".to_owned(),
-                code: None,
-                credential: None,
-            },
-            MobileLoginEvent::Expired => Self {
-                kind: "expired".to_owned(),
-                code: None,
-                credential: None,
-            },
-            MobileLoginEvent::Failure { code } => Self {
-                kind: "failed".to_owned(),
-                code,
-                credential: None,
-            },
+        use MobileLoginEvent::*;
+        let kind = match event {
+            Connected => "connected",
+            Subscribed => "subscribed",
+            Scanned => "scanned",
+            CredentialsParsed | Exchanging => "exchanging",
+            Exchanged => "exchanged",
+            Refused => "refused",
+            Expired => "expired",
+            Failure { .. } => "failed",
+        };
+        Self {
+            kind: kind.to_owned(),
+            code: if let Failure { code } = event { code } else { None },
+            credential: credential.filter(|_| event == Exchanged),
         }
     }
 }
@@ -170,10 +142,10 @@ struct OAuthCallbackContractJson {
 /// - `qrsig` 仅存 Rust 槽内，随槽销毁时由 `Zeroizing` 清零，永不暴露给 Kotlin；
 /// - 桥内不持久化任何会话。
 pub(crate) struct AttemptState {
-    #[allow(dead_code)]
     pub(crate) generation: u64,
-    #[allow(dead_code)]
     pub(crate) client: Client,
+    mobile_qr: Option<QR>,
+    mobile_failure_code: Option<i64>,
     pub(crate) cancellation: CancellationToken,
     pub(crate) task_abort: Option<tokio::task::AbortHandle>,
     pub(crate) qrsig: Option<Zeroizing<String>>,
@@ -262,7 +234,7 @@ pub(crate) fn take_error(attempt_id: jlong) -> Option<LoginErrorPayload> {
     guard.as_mut().and_then(|state| state.last_error.take())
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn push_attempt_event(attempt_id: jlong, event: LoginEvent) -> bool {
     let Some(slot) = lookup_attempt(attempt_id) else {
         return false;
@@ -489,6 +461,8 @@ fn attempt_create_impl() -> Result<jlong, jlong> {
         client,
         cancellation: CancellationToken::new(),
         task_abort: None,
+        mobile_qr: None,
+        mobile_failure_code: None,
         qrsig: None,
         events: VecDeque::new(),
         last_error: None,
@@ -508,6 +482,11 @@ fn attempt_cancel_impl(id: jlong) -> Result<jlong, jlong> {
         return Err(STATUS_PROTOCOL);
     };
     state.cancellation.cancel();
+    state.events.clear();
+    state.mobile_qr = None;
+    state.last_error = Some(LoginErrorPayload::new(
+        "cancelled", Some(STATUS_CANCELLED), None, false, "扫码已取消",
+    ));
     if let Some(abort) = state.task_abort.take() {
         abort.abort();
     }
@@ -864,9 +843,194 @@ pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginM
     })
 }
 
-// ---------------------------------------------------------------------------
-// JNI 导出：RB-1 立桩（全部返回 -16 / 空串并在错误 JSON 标明 not_wired）
-// ---------------------------------------------------------------------------
+// 出码与 MQTT 共用一个在飞槽。持锁登记中止句柄，释放锁后才能等待任务。
+type MobileResult<T> = Result<T, (jlong, LoginErrorPayload)>;
+
+fn mobile_protocol(message: &str) -> (jlong, LoginErrorPayload) {
+    (STATUS_PROTOCOL, LoginErrorPayload::protocol(message))
+}
+
+fn mobile_error(error: &QmError) -> (jlong, LoginErrorPayload) {
+    let (status, mut payload) = map_qm_error(error);
+    // 上游 MQTT 将拒绝、协议错误和断流均包装为 Network(Other)。
+    // 仅对明确的 I/O 断流放行重订，未知错误、TLS 与服务端拒绝均停止。
+    if let QmError::Network(net) = error
+        && net.kind == NetworkErrorKind::Other
+    {
+        payload.retryable = net.message.contains("IO error:")
+            && !net.message.contains("certificate")
+            && !net.message.contains("TLS");
+    }
+    payload.message = "移动扫码失败".to_owned();
+    (status, payload)
+}
+
+fn mobile_task<T, F, U>(
+    id: jlong,
+    prepare: impl FnOnce(&AttemptState) -> MobileResult<F>,
+    commit: impl FnOnce(&mut AttemptState, T) -> MobileResult<U>,
+) -> Result<U, jlong>
+where
+    F: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let slot = lookup_attempt(id).ok_or(STATUS_CANCELLED)?;
+    let rt = ensure_runtime().map_err(|_| STATUS_UNAVAILABLE)?;
+    let (generation, task) = {
+        let mut guard = lock(&slot);
+        let state = guard.as_mut().ok_or(STATUS_CANCELLED)?;
+        if state.cancellation.is_cancelled() {
+            return Err(STATUS_CANCELLED);
+        }
+        if state.task_abort.is_some() {
+            state.last_error = Some(LoginErrorPayload::protocol("扫码任务正在执行"));
+            return Err(STATUS_PROTOCOL);
+        }
+        state.last_error = None;
+        state.mobile_failure_code = None;
+        let future = prepare(state).map_err(|(status, payload)| {
+            state.last_error = Some(payload);
+            status
+        })?;
+        let task = rt.spawn(future);
+        state.task_abort = Some(task.abort_handle());
+        (state.generation, task)
+    };
+    let result = rt.block_on(task);
+    // abort 不保证能抢在已就绪的 future 前完成。重新按编号查槽，同锁验代次并发布。
+    let slot = lookup_attempt(id).ok_or(STATUS_CANCELLED)?;
+    let mut guard = lock(&slot);
+    let state = guard.as_mut().ok_or(STATUS_CANCELLED)?;
+    if state.generation != generation || state.cancellation.is_cancelled() {
+        return Err(STATUS_CANCELLED);
+    }
+    state.task_abort = None;
+    result
+        .map_err(|_| mobile_protocol("扫码任务异常结束"))
+        .and_then(|value| commit(state, value))
+        .map_err(|(status, payload)| {
+            state.last_error = Some(payload);
+            status
+        })
+}
+
+fn mobile_create(id: jlong) -> Result<String, jlong> {
+    mobile_task(
+        id,
+        |state| {
+            if state.mobile_qr.is_some() {
+                return Err(mobile_protocol("本次尝试已有二维码"));
+            }
+            let client = state.client.clone();
+            Ok(async move { client.login.get_mobile_qr().await })
+        },
+        |state, result| {
+            let qr = result.map_err(|err| mobile_error(&err))?;
+            let json = serde_json::json!({
+                "qrcodeId": qr.identifier,
+                "imagePngBase64": STANDARD.encode(&qr.data),
+                "mime": qr.mimetype,
+            });
+            state.mobile_qr = Some(qr);
+            Ok(json.to_string())
+        },
+    )
+}
+
+type Observer = Arc<dyn Fn(MobileLoginEvent) + Send + Sync>;
+
+fn mobile_progress(id: jlong, generation: u64, event: MobileLoginEvent) {
+    use MobileLoginEvent::*;
+    // CredentialsParsed 后紧接 Exchanging；终态统一用返回值补齐凭据或错误码。
+    if let Some(slot) = lookup_attempt(id)
+        && let Some(state) = lock(&slot).as_mut()
+        && state.generation == generation
+        && !state.cancellation.is_cancelled()
+        && state.task_abort.is_some()
+    {
+        match event {
+            Connected | Subscribed | Scanned | Exchanging => {
+                if event == Exchanging {
+                    // 已开始库内换票，即使写请求断流也不允许重订同一码。
+                    state.mobile_qr = None;
+                }
+                state.push_event(LoginEvent::from_mobile_event(event, None));
+            }
+            Failure { code } => state.mobile_failure_code = code,
+            CredentialsParsed | Exchanged | Refused | Expired => {}
+        }
+    }
+}
+
+fn mobile_outcome(results: qqmusic_api::Result<Vec<QRLoginResult>>) -> qqmusic_api::Result<Credential> {
+    let reason = match results?.pop() {
+        Some(QRLoginResult { event: QRCodeLoginEvents::Done, credential }) => {
+            if let Some(cred) = credential
+                && validate_credential_for_check(&cred).is_ok()
+            {
+                return Ok(cred);
+            }
+            QrLoginReason::MissingCredential
+        }
+        Some(item) if item.event == QRCodeLoginEvents::Refuse => QrLoginReason::Refused,
+        Some(item) if item.event == QRCodeLoginEvents::Timeout => QrLoginReason::Timeout,
+        _ => QrLoginReason::FlowEnded,
+    };
+    Err(QmError::QrLogin { reason })
+}
+
+pub(crate) fn mobile_run<F>(
+    id: jlong,
+    timeout_ms: jlong,
+    source: impl FnOnce(Client, QR, Duration, Observer) -> F,
+) -> Result<jlong, jlong>
+where
+    F: Future<Output = qqmusic_api::Result<Vec<QRLoginResult>>> + Send + 'static,
+{
+    mobile_task(
+        id,
+        |state| {
+            if timeout_ms <= 0 {
+                return Err(mobile_protocol("扫码时限无效"));
+            }
+            let qr = state.mobile_qr.clone().ok_or_else(|| mobile_protocol("尚未出码"))?;
+            let generation = state.generation;
+            let observer = Arc::new(move |event| mobile_progress(id, generation, event));
+            Ok(source(state.client.clone(), qr, Duration::from_millis(timeout_ms as u64), observer))
+        },
+        |state, result| {
+            use MobileLoginEvent::*;
+            match mobile_outcome(result) {
+                Ok(cred) => {
+                    state.mobile_qr = None;
+                    state.push_event(LoginEvent::from_mobile_event(Exchanged, Some(cred)));
+                    Ok(LOGIN_OK)
+                }
+                Err(err) => {
+                    let (status, mut payload) = mobile_error(&err);
+                    if state.mobile_qr.is_none() || matches!(payload.code, Some(429 | 451)) {
+                        payload.retryable = false;
+                    }
+                    if let Some(code) = state.mobile_failure_code.take() {
+                        payload.code = Some(code);
+                    }
+                    let event = match err {
+                        QmError::QrLogin { reason: QrLoginReason::Refused } => Refused,
+                        QmError::QrLogin { reason: QrLoginReason::Timeout } => Expired,
+                        _ => Failure { code: payload.code },
+                    };
+                    if status != STATUS_NETWORK || !payload.retryable {
+                        state.mobile_qr = None;
+                    }
+                    if status != STATUS_CANCELLED {
+                        state.push_event(LoginEvent::from_mobile_event(event, None));
+                    }
+                    Err((status, payload))
+                }
+            }
+        },
+    )
+}
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginMobileQrCreate(
@@ -874,10 +1038,7 @@ pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginM
     _receiver: JObject,
     attempt: jlong,
 ) -> jstring {
-    boundary_string(&mut env, |_| {
-        set_attempt_or_global_error(attempt, LoginErrorPayload::not_wired("loginMobileQrCreate"));
-        String::new()
-    })
+    boundary_string(&mut env, |_| mobile_create(attempt).unwrap_or_default())
 }
 
 #[unsafe(no_mangle)]
@@ -885,11 +1046,12 @@ pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginM
     env: JNIEnv,
     _receiver: JObject,
     attempt: jlong,
-    _timeout_ms: jlong,
+    timeout_ms: jlong,
 ) -> jlong {
     boundary_status(&env, || {
-        set_attempt_or_global_error(attempt, LoginErrorPayload::not_wired("loginMobileQrRun"));
-        Err(STATUS_PROTOCOL)
+        mobile_run(attempt, timeout_ms, |client, qr, timeout, observer| async move {
+            client.login.checking_mobile_qrcode_observed(&qr, timeout, observer).await
+        })
     })
 }
 

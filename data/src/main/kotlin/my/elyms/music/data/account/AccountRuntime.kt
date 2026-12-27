@@ -25,6 +25,8 @@ import my.elyms.music.rustbridge.RustLoginBridge
 import my.elyms.music.sourceapi.PlaybackSourcePort
 import my.elyms.music.sourceapi.PreparedPlayback
 
+internal typealias QrGatewayFactory = (AccountHttpSender, CoroutineDispatcher, () -> Long) -> QrGateway
+
 /**
  * 凭据库冷启动持有器：区分「暂时不可读」与「确认损坏」。
  * - 暂时不可读（IO 故障、KeyStore 暂不可用等）：禁止清库与扫键，抛出脱敏 [AccountUnavailableException] 并允许后续重试。
@@ -225,11 +227,10 @@ class AccountRuntime internal constructor(
             }
             val client = defaultAccountHttpClient()
             val sender = OkHttpAccountSender(client)
-            val socketFactory = OkHttpQrSocketFactory(client)
             return assemble(
                 vaultHolder = holder,
                 sender = sender,
-                socketFactory = socketFactory,
+                spec = PollSpec(intervalMs = 250),
                 workerScope = workerScope,
                 loginBridge = loginBridge,
                 migrationMarker = migrationMarker,
@@ -240,7 +241,7 @@ class AccountRuntime internal constructor(
         internal fun assemble(
             vault: AccountVault,
             sender: AccountHttpSender,
-            socketFactory: QrSocketFactory,
+            qrGatewayFactory: QrGatewayFactory? = null,
             workerScope: CoroutineScope,
             now: () -> Long = { android.os.SystemClock.elapsedRealtime() },
             spec: PollSpec = PollSpec(),
@@ -252,7 +253,7 @@ class AccountRuntime internal constructor(
         ): AccountRuntime = assemble(
             vaultProvider = { vault },
             sender = sender,
-            socketFactory = socketFactory,
+            qrGatewayFactory = qrGatewayFactory,
             workerScope = workerScope,
             now = now,
             spec = spec,
@@ -266,7 +267,7 @@ class AccountRuntime internal constructor(
         internal fun assemble(
             vaultHolder: VaultHolder,
             sender: AccountHttpSender,
-            socketFactory: QrSocketFactory,
+            qrGatewayFactory: QrGatewayFactory? = null,
             workerScope: CoroutineScope,
             now: () -> Long = { android.os.SystemClock.elapsedRealtime() },
             spec: PollSpec = PollSpec(),
@@ -278,7 +279,7 @@ class AccountRuntime internal constructor(
         ): AccountRuntime = assemble(
             vaultProvider = vaultHolder::getOrInit,
             sender = sender,
-            socketFactory = socketFactory,
+            qrGatewayFactory = qrGatewayFactory,
             workerScope = workerScope,
             now = now,
             spec = spec,
@@ -292,7 +293,7 @@ class AccountRuntime internal constructor(
         private fun assemble(
             vaultProvider: () -> AccountVault,
             sender: AccountHttpSender,
-            socketFactory: QrSocketFactory,
+            qrGatewayFactory: QrGatewayFactory? = null,
             workerScope: CoroutineScope,
             now: () -> Long,
             spec: PollSpec,
@@ -328,7 +329,8 @@ class AccountRuntime internal constructor(
                 QrLoginMachine(
                     scope = workerScope,
                     vaultProvider = vaultProvider,
-                    gateway = HttpQrGateway(sender, socketFactory, ioDispatcher = ioDispatcher, now = now),
+                    gateway = qrGatewayFactory?.invoke(sender, ioDispatcher, now)
+                        ?: BridgeQrGateway(loginBridge, ioDispatcher, now, spec.limitMs),
                     verifier = verifier,
                     spec = spec,
                     now = now,
