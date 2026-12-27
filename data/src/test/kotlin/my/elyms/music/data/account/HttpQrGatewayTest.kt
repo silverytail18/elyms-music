@@ -116,7 +116,7 @@ class HttpQrGatewayTest {
             "qr-synthetic-1",
             QrCookies(QrValue("77"), QrValue("synthetic_qr_token"))
         )
-        val candidate = gateway.exchange(exchangeReq)
+        val candidate = gateway.exchange("attempt-1", exchangeReq)
         assertEquals("77", candidate.account)
         val stored = decodeStoredSession(candidate.bytes)
         assertEquals(77L, stored.session.musicid)
@@ -237,6 +237,11 @@ class HttpQrGatewayTest {
         assertTrue(sockets.opened.all { it.closed })
     }
 
+    private fun legacyGateway(sockets: QrSocketFactory): QrGatewayFactory =
+        { sender, io, now ->
+            HttpQrGateway(sender, sockets, ioDispatcher = io, now = now)
+        }
+
     private fun TestScope.qrRuntime(
         vault: AccountVault = AccountVault(MemoryStore(), TestKeys()),
         status: Int = 200,
@@ -247,7 +252,7 @@ class HttpQrGatewayTest {
         sender = AccountHttpSender { _, _, _ ->
             HttpResponse(status, """{"code":0,"req_0":{"code":0,"data":{"qrcode":"ZGVtbw==","qrcodeID":"demo"}}}""")
         },
-        socketFactory = sockets,
+        qrGatewayFactory = legacyGateway(sockets),
         workerScope = this,
         now = { testScheduler.currentTime },
         spec = PollSpec(intervalMs = 10, limitMs = limitMs),
@@ -544,7 +549,7 @@ class HttpQrGatewayTest {
         val runtime = AccountRuntime.assemble(
             vault = vault,
             sender = sender,
-            socketFactory = sockets,
+            qrGatewayFactory = legacyGateway(sockets),
             workerScope = this,
             now = { testScheduler.currentTime },
             spec = PollSpec(intervalMs = 10, limitMs = 200),
@@ -616,7 +621,7 @@ class HttpQrGatewayTest {
         // 歌词内部会切换真实线程。扫码使用单独的虚拟时钟，避免等待歌词时自动跳到过期。
         val worker = TestScope()
         val concurrent = AccountRuntime.assemble(
-            vault, sender, sockets, worker, now = { worker.testScheduler.currentTime },
+            vault, sender, legacyGateway(sockets), worker, now = { worker.testScheduler.currentTime },
             ioDispatcher = Dispatchers.Unconfined
         )
         val live = concurrent.newQrLogin()

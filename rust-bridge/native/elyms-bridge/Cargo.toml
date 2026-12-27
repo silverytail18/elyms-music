@@ -14,6 +14,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+base64 = "0.22"
 jni = { version = "0.21.1", default-features = false }
 qqmusic-api = { git = "https://github.com/YAQMC/qm-api-rs.git", rev = "0245f09606b559005835724e3af0a83b0afe5cb1", default-features = false }
 serde = { version = "1", features = ["derive"] }

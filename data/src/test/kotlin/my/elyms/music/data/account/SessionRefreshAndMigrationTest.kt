@@ -85,7 +85,6 @@ class SessionRefreshAndMigrationTest {
         override fun logout(credentialJson: String) = error("unused in RB-2")
     }
 
-    private val unusedSocketFactory = QrSocketFactory { _, _ -> error("unused socket in RB-2") }
 
     private fun qqSession(
         musicid: Long = 77_001L,
@@ -335,7 +334,6 @@ class SessionRefreshAndMigrationTest {
             val runtime = AccountRuntime.assemble(
                 vault = vault,
                 sender = AccountHttpSender { _, _, _ -> error("should not hit network") },
-                socketFactory = unusedSocketFactory,
                 workerScope = workerScope,
                 now = { 1_000L },
                 ioDispatcher = Dispatchers.Unconfined,
@@ -393,7 +391,6 @@ class SessionRefreshAndMigrationTest {
             val runtime = AccountRuntime.assemble(
                 vault = vault,
                 sender = AccountHttpSender { _, _, _ -> error("unused") },
-                socketFactory = unusedSocketFactory,
                 workerScope = workerScope,
                 now = { 1_000L },
                 ioDispatcher = Dispatchers.Unconfined,
@@ -518,7 +515,6 @@ class SessionRefreshAndMigrationTest {
             val runtime = AccountRuntime.assemble(
                 vault = vault,
                 sender = AccountHttpSender { _, _, _ -> error("unused") },
-                socketFactory = unusedSocketFactory,
                 workerScope = workerScope,
                 now = { 1_000L },
                 ioDispatcher = Dispatchers.Unconfined,
@@ -562,7 +558,6 @@ class SessionRefreshAndMigrationTest {
             val runtime = AccountRuntime.assemble(
                 vault = vault,
                 sender = AccountHttpSender { _, _, _ -> error("unused") },
-                socketFactory = unusedSocketFactory,
                 workerScope = workerScope,
                 now = { 1_000L },
                 ioDispatcher = Dispatchers.Unconfined,
@@ -608,7 +603,6 @@ class SessionRefreshAndMigrationTest {
                 val runtime = AccountRuntime.assemble(
                     vault = vault,
                     sender = AccountHttpSender { _, _, _ -> error("unused") },
-                    socketFactory = unusedSocketFactory,
                     workerScope = workerScope,
                     now = { 1_000L },
                     ioDispatcher = Dispatchers.Unconfined,
@@ -657,7 +651,6 @@ class SessionRefreshAndMigrationTest {
             val runtime = AccountRuntime.assemble(
                 vault = vault,
                 sender = AccountHttpSender { _, _, _ -> error("unused") },
-                socketFactory = unusedSocketFactory,
                 workerScope = workerScope,
                 now = { 1_000L },
                 ioDispatcher = Dispatchers.Unconfined,
@@ -703,7 +696,6 @@ class SessionRefreshAndMigrationTest {
             val runtime = AccountRuntime.assemble(
                 vault = vault,
                 sender = AccountHttpSender { _, _, _ -> error("unused") },
-                socketFactory = unusedSocketFactory,
                 workerScope = workerScope,
                 now = { 1_000L },
                 ioDispatcher = Dispatchers.Unconfined,

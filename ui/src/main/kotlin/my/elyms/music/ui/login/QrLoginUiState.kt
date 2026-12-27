@@ -87,7 +87,7 @@ fun mapQrLoginUiState(
                 state = snapshot.state,
                 attemptId = snapshot.attemptId,
                 headline = "请用 QQ 音乐 App 扫码",
-                detail = "打开手机端 QQ 音乐扫一扫，扫描下方二维码并确认登录。",
+                detail = "可在本机打开 QQ 音乐确认，或用另一台设备扫码。",
                 showQr = true,
                 isLoading = false,
                 isSuccess = false,
@@ -233,6 +233,22 @@ fun mapQrLoginUiState(
             countdownLabel = null,
             primaryAction = QrLoginPrimaryAction.Start,
             primaryActionLabel = "重新开始",
+            canCancel = false,
+        )
+
+        QrLoginState.Unavailable -> QrLoginUiState(
+            state = snapshot.state,
+            attemptId = snapshot.attemptId,
+            headline = "扫码登录不可用",
+            detail = "当前版本无法加载登录组件，请安装包含完整组件的版本。",
+            showQr = false,
+            isLoading = false,
+            isSuccess = false,
+            autoRetryStopped = false,
+            countdownSeconds = null,
+            countdownLabel = null,
+            primaryAction = QrLoginPrimaryAction.None,
+            primaryActionLabel = null,
             canCancel = false,
         )
 

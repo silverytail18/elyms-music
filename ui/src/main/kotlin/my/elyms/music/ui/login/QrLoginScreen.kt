@@ -1,6 +1,10 @@
 package my.elyms.music.ui.login
 
+import android.content.Intent
+import android.net.Uri
 import android.os.SystemClock
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -122,7 +127,17 @@ fun QrLoginScreen(
         if (renderFrame.uiState.showQr) imageDecoder(renderedSnapshot.payload) else null
     }
 
+    val context = LocalContext.current
+    var openFailed by remember(port, renderedSnapshot.attemptId) { mutableStateOf(false) }
     QrLoginContent(
+        onOpen = renderedSnapshot.launchUrl?.let {
+            {
+                openFailed = !dispatcher.openOnDevice(renderedSnapshot, clockElapsedMs()) { url ->
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.tencent.qqmusic"))
+                }
+            }
+        },
+        openFailed = openFailed,
         uiState = renderFrame.uiState,
         qrBitmap = qrBitmap,
         onPrimaryAction = { renderFrame.onPrimaryAction() },
@@ -138,6 +153,8 @@ fun QrLoginContent(
     onPrimaryAction: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpen: (() -> Unit)? = null,
+    openFailed: Boolean = false,
 ) {
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -146,6 +163,7 @@ fun QrLoginContent(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
@@ -176,6 +194,19 @@ fun QrLoginContent(
                         color = MaterialTheme.colorScheme.primary,
                         textAlign = TextAlign.Center,
                     )
+                }
+                if (onOpen != null) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Button(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
+                        Text("用 QQ 音乐 App 打开确认")
+                    }
+                    if (openFailed) {
+                        Text(
+                            text = "无法打开 QQ 音乐，请检查是否已安装，或用另一台设备扫码。",
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
 

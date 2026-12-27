@@ -748,7 +748,7 @@ private fun checkLoginBridgeErrorJsonCategoryMappingAndStubs() {
         """{"category":"login_business","code":20277,"retryable":false,"message":"restricted"}""" to (LoginBridgeError.LOGIN_BUSINESS to 20277L),
         """{"category":"qr_flow","code":-14,"reason":"refused","retryable":false,"message":"refused"}""" to (LoginBridgeError.QR_FLOW to -14L),
         """{"category":"cancelled","code":-15,"retryable":false,"message":"cancelled"}""" to (LoginBridgeError.CANCELLED to -15L),
-        """{"category":"protocol","code":-16,"reason":"not_wired","retryable":false,"message":"not_wired: loginMobileQrCreate"}""" to (LoginBridgeError.PROTOCOL to -16L),
+        """{"category":"protocol","code":-16,"reason":"not_wired","retryable":false,"message":"not_wired: loginDesktopQrCreate"}""" to (LoginBridgeError.PROTOCOL to -16L),
         """{"category":"unavailable","code":-17,"retryable":false,"message":"runtime unavailable"}""" to (LoginBridgeError.UNAVAILABLE to -17L),
         """{"category":"unknown_future","retryable":false,"message":"x"}""" to (LoginBridgeError.PROTOCOL to -16L),
         "" to (LoginBridgeError.PROTOCOL to -16L),
@@ -766,13 +766,9 @@ private fun checkLoginBridgeErrorJsonCategoryMappingAndStubs() {
     val notWiredJson = """{"category":"protocol","code":-16,"reason":"not_wired","retryable":false,"message":"not_wired"}"""
     ops.onLastError = { notWiredJson }
     for (call in listOf<() -> Unit>(
-        { bridge.createMobileQrJson(attempt) },
-        { bridge.runMobileQr(attempt, 180_000L) },
         { bridge.createDesktopQrJson(attempt) },
         { bridge.pollDesktopQrJson(attempt) },
         { bridge.exchangeOAuthCodeJson(attempt, "code", "k=v", 1L) },
-        { bridge.refreshCredentialJson("{}") },
-        { bridge.checkExpired("{}") },
         { bridge.logout("{}") },
     )) {
         val failure = expectLogin(LoginBridgeError.PROTOCOL, NativeLoginBindings.STATUS_PROTOCOL) {
@@ -850,6 +846,64 @@ private fun checkLoginAndDecryptFaultDomainIsolation() {
     }
 }
 
+private fun checkMobileQrCreate() {
+    val ops = StubNativeLoginOps(onMobileQrCreate = { id ->
+        check(id == 1L)
+        """{"qrcodeId":"test","imagePngBase64":"iVBORw0KGgo=","mime":"image/png"}"""
+    })
+    val bridge = RustLoginBridge(ops)
+    val attempt = bridge.createAttempt()
+    val json = bridge.createMobileQrJson(attempt)
+    val fields = Regex(""""(\w+)":"([^"]+)"""").findAll(json).associate { it.groupValues[1] to it.groupValues[2] }
+    check(fields["mime"] == "image/png" && fields["qrcodeId"] == "test")
+    check(java.util.Base64.getDecoder().decode(fields.getValue("imagePngBase64")).size == 8)
+    bridge.destroyAttempt(attempt)
+}
+
+private fun checkMobileQrRunStatus() {
+    val ops = StubNativeLoginOps()
+    val bridge = RustLoginBridge(ops)
+    val attempt = bridge.createAttempt()
+    for (status in listOf(0L, -10L, -13L, -14L, -15L, -16L, -17L)) {
+        ops.onMobileQrRun = { id, timeout ->
+            check(id == 1L && timeout == 180_000L)
+            status
+        }
+        if (status == 0L) bridge.runMobileQr(attempt, 180_000L)
+        else expectLogin(RustLoginBridge.mapStatusCode(status), status) {
+            bridge.runMobileQr(attempt, 180_000L)
+        }
+    }
+    bridge.destroyAttempt(attempt)
+}
+
+private fun checkMobileQrConcurrentDrainAndCancel() {
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val batch = """[{"type":"scanned"},{"type":"exchanging"},{"type":"exchanged","credential":{"musicid":7,"login_type":2}}]"""
+    val queue = AtomicReference(batch)
+    val bridge = RustLoginBridge(StubNativeLoginOps(
+        onMobileQrRun = { _, _ ->
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            -15L
+        },
+        onPollEvents = { queue.getAndSet("[]") },
+        onCancelAttempt = { release.countDown(); 0L },
+    ))
+    val attempt = bridge.createAttempt()
+    val task = java.util.concurrent.FutureTask {
+        expectLogin(LoginBridgeError.CANCELLED, -15L) { bridge.runMobileQr(attempt, 1000L) }
+    }
+    Thread(task).start()
+    check(entered.await(5, TimeUnit.SECONDS))
+    check(bridge.pollEventsJson(attempt) == batch)
+    check(bridge.pollEventsJson(attempt) == "[]")
+    bridge.cancelAttempt(attempt)
+    task.get(5, TimeUnit.SECONDS)
+    bridge.destroyAttempt(attempt)
+}
+
 fun main() {
     checkFakeContract()
     checkRustBridgeMissingLibrary()
@@ -862,5 +916,8 @@ fun main() {
     checkLoginBridgeErrorJsonCategoryMappingAndStubs()
     checkLoginBridgeAttemptLifecycleAndPureConstructors()
     checkLoginAndDecryptFaultDomainIsolation()
-    println("BridgeChecks OK: 11 checks passed (6 decrypt + 5 login)")
+    checkMobileQrCreate()
+    checkMobileQrRunStatus()
+    checkMobileQrConcurrentDrainAndCancel()
+    println("BridgeChecks OK: 14 checks passed (6 decrypt + 8 login)")
 }

@@ -11,6 +11,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QrLoginCommandDispatcherTest {
+    @Test fun openOnDeviceKeepsSessionOnFailureAndRejectsExpiredOrStaleLinks() {
+        val ready = QrLoginSnapshot(QrLoginState.ChallengeReady, "a", 100, launchUrl = "synthetic")
+        val port = FakeQrLoginPort(ready)
+        val dispatcher = QrLoginCommandDispatcher(port)
+        assertFalse(dispatcher.openOnDevice(ready, 1) { throw SecurityException() })
+        assertTrue(port.snapshot === ready)
+        assertTrue(dispatcher.openOnDevice(ready, 99) { assertEquals("synthetic", it) })
+        assertFalse(dispatcher.openOnDevice(ready, 100) { throw AssertionError() })
+        port.setSnapshot(QrLoginSnapshot(QrLoginState.ChallengeReady, "b", 200, launchUrl = "new"))
+        assertFalse(dispatcher.openOnDevice(ready, 2) { throw AssertionError() })
+        assertTrue(port.submittedCommands.isEmpty())
+    }
+
+    @Test fun unavailableHasExplicitCopyAndNoStartAction() {
+        val ui = mapQrLoginUiState(QrLoginSnapshot(QrLoginState.Unavailable), 0)
+        assertTrue(ui.headline.contains("不可用"))
+        assertEquals(QrLoginPrimaryAction.None, ui.primaryAction)
+        assertFalse(ui.showQr)
+    }
+
 
     @Test
     fun startSubmitsOnlyFromStartableCurrentSnapshot() {

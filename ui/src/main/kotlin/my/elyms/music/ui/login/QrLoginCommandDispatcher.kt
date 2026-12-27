@@ -45,6 +45,19 @@ class QrLoginCommandDispatcher(
         return true
     }
 
+    // 仅拉起当前有效二维码的授权页，不提交登录命令。没有处理应用时保留二维码。
+    internal fun openOnDevice(rendered: QrLoginSnapshot, now: Long, open: (String) -> Unit): Boolean {
+        if (!isCurrentSnapshot(rendered) || rendered.state != QrLoginState.ChallengeReady) return false
+        if (rendered.attemptId.isNullOrBlank() || now >= (rendered.expiresAtMs ?: return false)) return false
+        val url = rendered.launchUrl?.takeIf { it.isNotBlank() } ?: return false
+        return try {
+            open(url)
+            true
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
     private fun isCurrentSnapshot(rendered: QrLoginSnapshot): Boolean {
         val current = port.snapshot
         return rendered === current || (
@@ -52,6 +65,7 @@ class QrLoginCommandDispatcher(
                 rendered.attemptId == current.attemptId &&
                 rendered.expiresAtMs == current.expiresAtMs &&
                 rendered.payload == current.payload &&
+                rendered.launchUrl == current.launchUrl &&
                 rendered.candidateNickname == current.candidateNickname &&
                 rendered.candidateToken == current.candidateToken
             )

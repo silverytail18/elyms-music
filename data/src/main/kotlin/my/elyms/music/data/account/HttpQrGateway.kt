@@ -97,7 +97,7 @@ private fun defaultElapsedMs(): Long = try {
 }
 
 /**
- * 生产扫码网关：通过 musicu CGI 发起 CreateQRCode / Login，
+ * 旧扫码网关（仅保留回归覆盖）：通过 musicu CGI 发起 CreateQRCode / Login，
  * 并经 wss://mu.y.qq.com:443/ws/handshake 建立 MQTT 5.0 订阅通道接收扫码状态推送。
  * 每次尝试只保留一条活跃订阅，断流时释放旧连接，是否再次轮询由扫码机器决定。
  */
@@ -166,8 +166,8 @@ internal class HttpQrGateway(
         }
     }
 
-    override suspend fun exchange(request: Request<QrExchange>): Candidate = withContext(ioDispatcher) {
-        exchangeLogin(sender, wire.encodeToString(request))
+    override suspend fun exchange(attemptId: String, request: Request<QrExchange>?): Candidate = withContext(ioDispatcher) {
+        exchangeLogin(sender, wire.encodeToString(requireNotNull(request)))
     }
 
     override fun close(attemptId: String) {

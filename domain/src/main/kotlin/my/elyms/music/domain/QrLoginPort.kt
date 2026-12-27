@@ -2,7 +2,7 @@ package my.elyms.music.domain
 
 enum class QrLoginState {
     Idle, Starting, ChallengeReady, Scanned, Confirmed, Exchanging, CandidateVerify,
-    CandidateConfirm, Committed, Expired, Cancelled, Interrupted, ChallengeStopped
+    CandidateConfirm, Committed, Expired, Cancelled, Interrupted, ChallengeStopped, Unavailable
 }
 
 // Render the supplied PNG (plain Base64) directly. Never log or persist it.
@@ -14,7 +14,9 @@ class QrLoginSnapshot(
     val expiresAtMs: Long? = null,
     val payload: String? = null,
     val candidateNickname: String? = null,
-    val candidateToken: String? = null
+    val candidateToken: String? = null,
+    // 与二维码同寿命，仅用于当前页面拉起确认，不记录或持久化。
+    val launchUrl: String? = null
 )
 
 sealed interface QrLoginCommand {
