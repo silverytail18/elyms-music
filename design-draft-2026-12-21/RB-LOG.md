@@ -81,3 +81,4 @@
 - 2026-12-28 01:5x CST **放行记录（第二十五任）**：apr_7447998509324918——独立 kotlinc 合成自检续跑（同类批次，74 行隐藏），产物仅入自有 scratch、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
 - 2026-12-28 01:5x CST **放行记录（第二十五任）**：apr_f5b9922598a4b4b4——独立 kotlinc 合成自检续跑（同类批次，74 行隐藏），产物仅入自有 scratch、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
 - 2026-12-28 01:5x CST **放行记录（第二十五任）**：apr_4926c5f6eb3c9dd6——独立 kotlinc 合成自检续跑（同类批次，70 行隐藏），产物仅入自有 scratch、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
+- 2026-12-28 01:5x CST **放行记录（第二十五任）**：apr_8b3fa03ee71cd251——独立 kotlinc 合成自检续跑（同类批次，99 行隐藏），产物仅入自有 scratch、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
