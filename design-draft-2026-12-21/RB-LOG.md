@@ -71,3 +71,4 @@
 - 2026-12-28 01:0x CST **放行记录（第二十五任）**：apr_c6b1f7572d60d86b——件二核心落码：cat heredoc 新建 worktree 内 `data/src/main/kotlin/my/elyms/music/data/account/SessionCredentialCodec.kt`（Session↔Credential 互转层，835 行界面隐藏），落点与目标在简报面内、无凭据，本任 approve 放行（allow-once）；**全文留待拣入 diff 全文审读兜底（本单重点审读件）**。
 - 2026-12-28 01:1x CST **放行记录（第二十五任）**：apr_7921ec96adc49abc——件二/件三落码续批：python3 heredoc 脚本（853 行隐藏，首步更新 data/account/AuthorizedPost.kt）做刷新编排与接管迁移接线，目标在简报面内、无凭据、无外推，本任 approve 放行（allow-once）；全文留待拣入 diff 审读兜底。worktree 实况另见：data/build.gradle.kts、domain/Ports.kt、login.rs、tests.rs 已改，新增 SessionRefreshCoordinator.kt。
 - 2026-12-28 01:2x CST **放行记录（第二十五任）**：apr_7d2533e39cf405da——件一测试落码：python3 heredoc 脚本（42 行隐藏）改 worktree 内 rust-bridge tests.rs 补两函数合成覆盖，目标在简报面内、无凭据，本任 approve 放行（allow-once）；全文留待拣入 diff 审读。
+- 2026-12-28 01:2x CST **放行记录（第二十五任）**：apr_5bc54f93cd011aab——件一 host 自检批次（独立工具链环境 + 7 行隐藏 test/clippy 命令），写入仅限 scratch/target、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
