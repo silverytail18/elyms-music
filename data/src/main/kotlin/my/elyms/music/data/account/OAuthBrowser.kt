@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.webkit.WebView
 import android.widget.Toast
@@ -15,14 +16,19 @@ class OAuthBrowser(
     private val current: () -> OAuthLogin?
 ) {
     private var dialog: AlertDialog? = null
+    private var pendingReturn: QqLoginReturn? = null
     private val controller = LoginNavigationController { dismissPrompt() }
+    private lateinit var client: LoginClient
     val view = WebView(activity)
 
     fun start() {
         view.isSaveEnabled = false
         view.isSaveFromParentEnabled = false
         applyRestrictions(view, WebViewRestrictionSpec())
-        val client = boundClient(login.machine, login.attempt, login.worker, controller) { decision ->
+        client = boundClient(
+            login.machine, login.attempt, login.worker, controller,
+            onInvalidCallback = { notifyFailure("QQ 授权回调校验失败，请重试") }
+        ) { decision ->
             when (decision) {
                 is ExternalJumpDecision.PendingConfirmation -> showPrompt(decision)
                 is ExternalJumpDecision.InterceptedDuplicate -> Unit
@@ -89,16 +95,27 @@ class OAuthBrowser(
             notifyFailure("授权请求已失效，请重试")
             return
         }
+        pendingReturn = null
+        val route = QqLoginReturn.prepare(decision.targetUrl, request.origin)
+        if (route == null) {
+            notifyFailure("不支持此 QQ 授权回程，可继续网页登录")
+            return
+        }
+        if (!hasExclusiveReturnHandler()) {
+            notifyFailure("无法确认 QQ 授权回程由本应用接收，可继续网页登录")
+            return
+        }
         var resolved = false
         var denied = false
-        for (target in decision.packages) {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(decision.targetUrl))
+        for (target in EXTERNAL_JUMP_PACKAGES) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(route.launchUrl))
                 .setPackage(target).addCategory(Intent.CATEGORY_BROWSABLE)
             try {
                 // Package visibility can filter queries even when Android allows a direct
                 // launch. Use resolution for diagnostics, never drop the package restriction.
                 if (intent.resolveActivity(activity.packageManager) != null) resolved = true
                 activity.startActivity(intent)
+                pendingReturn = route
                 return
             } catch (_: ActivityNotFoundException) {
                 continue
@@ -114,7 +131,30 @@ class OAuthBrowser(
         notifyFailure(failure)
     }
 
+    // Query only, with no account data. A competing handler may receive the login URL.
+    @Suppress("DEPRECATION")
+    private fun hasExclusiveReturnHandler(): Boolean = try {
+        val probe = Intent().setData(Uri.parse(QQ_RETURN_ENDPOINT))
+        val handlers = activity.packageManager.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY)
+        handlers.singleOrNull()?.activityInfo?.packageName == activity.packageName
+    } catch (_: SecurityException) {
+        false
+    }
+
+    /** Only reload the verified intermediate page in the original, still attached WebView. */
+    fun resumeQqLogin(raw: String): Boolean {
+        val route = pendingReturn ?: return false
+        if (activity.isFinishing || activity.isDestroyed || !view.isAttachedToWindow ||
+            current() !== login || login.now() >= login.attempt.deadline ||
+            login.vault.pointer().generation != login.attempt.generation
+        ) return false
+        val target = route.consume(raw, controller, view.url, login.machine.state) ?: return false
+        pendingReturn = null
+        return client.loadInitialUrl(view, target) is InitialLoadDecision.Allow
+    }
+
     fun close() {
+        pendingReturn = null
         dismissPrompt()
         controller.invalidateOrigin()
         teardownLoginWebView(view)

@@ -43,6 +43,64 @@ jobs:
               print(f"::error file={path}::Missing <queries> packages: {', '.join(sorted(missing))}")
               raise SystemExit(1)
           PY
+      - name: Restrict outgoing VIEW intents to QQ and TIM
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          account = Path("data/src/main/kotlin/my/elyms/music/data/account")
+          browser = account / "OAuthBrowser.kt"
+          login = Path("app/src/main/kotlin/my/elyms/music/LoginActivity.kt")
+          policy = (account / "Navigation.kt").read_text()
+          controller = (account / "LoginWebView.kt").read_text()
+          if not re.search(r'val EXTERNAL_JUMP_PACKAGES: List<String> = listOf\(\s*'
+                           r'"com\.tencent\.mobileqq",\s*"com\.tencent\.tim"\s*\)\s*$', policy, re.M):
+              raise SystemExit("::error::Expected exactly the QQ/TIM package allowlist")
+
+          # Accept the original controller-supplied list only while both assignments are intact.
+          packages = "EXTERNAL_JUMP_PACKAGES"
+          if "packages = EXTERNAL_JUMP_PACKAGES" in controller and "packages = request.packages" in controller:
+              packages = r"(?:EXTERNAL_JUMP_PACKAGES|decision\.packages)"
+          launch = (r"for \(target in " + packages + r"\) \{\s*"
+                    r"val intent = Intent\(Intent\.ACTION_VIEW, Uri\.parse\((?:decision\.targetUrl|route\.launchUrl)\)\)"
+                    r"\s*\.setPackage\(target\)\.addCategory\(Intent\.CATEGORY_BROWSABLE\)")
+          if len(re.findall(launch, browser.read_text())) != 1:
+              raise SystemExit(f"::error file={browser}::Expected one package-scoped QQ/TIM launch")
+          login.read_text()  # Missing entry points must fail even when the scan finds no matches.
+          for path in Path(".").glob("**/src/**/*"):
+              if path.suffix not in {".kt", ".java"} or path.parts[path.parts.index("src")+1].startswith(("test", "androidTest")):
+                  continue
+              source = path.read_text()
+              if path == browser:
+                  source = re.sub(launch, "", source)
+              if path == login:
+                  # Reading the incoming action never constructs an Intent.
+                  source = source.replace("intent.action == Intent.ACTION_VIEW &&", "")
+              if re.search(r"\bACTION_VIEW\b|android\.intent\.action\.VIEW", source):
+                  raise SystemExit(f"::error file={path}::Unexpected VIEW intent outside the scoped launch")
+          PY
+      - name: Check exact QQ login return filter
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          path = "app/src/main/AndroidManifest.xml"
+          manifest = ET.parse(path)
+          android = "{http://schemas.android.com/apk/res/android}"
+          name = android + "name"
+          login, = manifest.findall(f"./application/activity[@{name}='.LoginActivity']")
+          relay, = manifest.findall(f"./application/activity[@{name}='.QqReturnActivity']")
+          route, = relay.findall("intent-filter")
+          data, = route.findall("data")
+          if (login.get(android+"exported") != "false" or relay.get(android+"exported") != "true"
+                  or [a.get(name) for a in route.findall("action")] != ["android.intent.action.VIEW"]
+                  or {c.get(name) for c in route.findall("category")} != {
+                      "android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"}
+                  or data.attrib != {android+"scheme": "my.elyms.music", android+"host": "ptlogin",
+                                     android+"path": "/jump"}):
+              raise SystemExit(f"::error file={path}::Expected only my.elyms.music://ptlogin/jump")
+          PY
       - uses: gradle/actions/wrapper-validation@v4
       - uses: actions/setup-java@v4
         with:

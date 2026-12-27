@@ -1,5 +1,8 @@
 package my.elyms.music
 
+import android.app.Activity
+import android.app.ActivityManager
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.FrameLayout
@@ -14,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +65,34 @@ internal class LoginEntry(
     }
 }
 
+// Main thread only. A cold start or a destroyed login must never recreate an attempt for a deep link.
+private var activeLogin = WeakReference<LoginActivity>(null)
+
+/** No UI, no forwarding of untrusted intents, no URL stored in the login task. */
+class QqReturnActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val accepted = try {
+            val login = activeLogin.get()
+            val raw = intent.dataString
+            if (intent.action == Intent.ACTION_VIEW && raw != null && login != null &&
+                login.resumeQqLogin(raw)
+            ) {
+                val task = getSystemService(ActivityManager::class.java)?.appTasks
+                    ?.firstOrNull { it.taskInfo.taskId == login.taskId }
+                task?.moveToFront()
+                task != null
+            } else false
+        } catch (_: Exception) {
+            false
+        }
+        if (!accepted) {
+            Toast.makeText(this, "无法恢复 QQ 授权，请返回应用重试，或改用扫码登录", Toast.LENGTH_LONG).show()
+        }
+        finish()
+    }
+}
+
 class LoginActivity : ComponentActivity() {
     private val app get() = application as ElymsApplication
     private lateinit var entry: LoginEntry
@@ -68,6 +100,8 @@ class LoginActivity : ComponentActivity() {
     private var oauth: OAuthLogin? = null
     private var browser: OAuthBrowser? = null
     private var status by mutableStateOf<OAuthStatus?>(null)
+
+    internal fun resumeQqLogin(raw: String) = browser?.resumeQqLogin(raw) == true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -148,6 +182,7 @@ class LoginActivity : ComponentActivity() {
             browser = page
             container.addView(page.view)
             page.start()
+            activeLogin = WeakReference(this)
             status = login.status
         } catch (cancel: CancellationException) {
             throw cancel
@@ -158,6 +193,7 @@ class LoginActivity : ComponentActivity() {
     }
 
     private fun closeOAuth() {
+        if (activeLogin.get() === this) activeLogin.clear()
         oauth?.cancel()
         oauth = null
         browser?.close()
