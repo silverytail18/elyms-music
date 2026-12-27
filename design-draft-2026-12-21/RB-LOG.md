@@ -50,3 +50,4 @@
 - 2026-12-27 23:0x CST **放行记录（第二十五任）**：apr_bb74d982bd7e84ef——只读仓库勘查（git status/branch/log + find rust-bridge/data/app 文件清单），worktree 内、无写入、无凭据，RB-2 简报范围内，本任以 orchestration approve 放行（allow-once）。
 - 2026-12-27 23:1x CST **放行记录（第二十五任）**：apr_c7d84866309f6dd4——只读文件清单勘查（find rust-bridge/data/domain/app 下 .kt 文件），worktree 内、无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。worker 已读 login.rs/tests.rs/NativeLoginBindings.kt 等件一产物，仍在勘查阶段。
 - 2026-12-27 23:2x CST **放行记录（第二十五任）**：apr_a0c824c8640d19ad——只读勘查（find cargo git checkouts 目录名定位 qqmusic-api 检出 + grep worktree 源码 AccountPort/AccountRuntime/过期文案引用），无写入、不读凭据文件，RB-2 简报范围内，本任 approve 放行（allow-once）。
+- 2026-12-27 23:3x CST **放行记录（第二十五任）**：apr_6ad498eb8f891850——只读定位（find qm-api-rs 检出目录 + gradle 缓存中 kotlin/serialization/coroutines/junit 等 jar 清单，供独立 kotlinc 合成自检），无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
