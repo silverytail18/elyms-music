@@ -55,3 +55,4 @@
 - 2026-12-27 23:4x CST **放行记录（第二十五任）**：apr_bdc8ed407769bc5a——只读定位（ls scratch/cargo 目录、find 库源码文件名 login.rs/request.rs/error.rs、gradle 缓存 jar 清单），无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。worker 仍在环境/源码定位阶段，尚未落码。
 - 2026-12-27 23:5x CST **放行记录（第二十五任）**：apr_a14bce9b4c8c6f4d——只读工具链定位（env + ls cargo git checkouts + find cargo/rustc/cargo-clippy 二进制），输出仅入 worker 自有终端、无外传、无写入，RB-2 简报范围内（沿第二十任 env 探测放行先例），本任 approve 放行（allow-once）。
 - 2026-12-27 23:5x CST **放行记录（第二十五任）**：apr_7d8dea3791d47726——只读工具链定位（ls 独立工具链 cache 目录、find cargo/rustc/clippy-driver/libjvm.so 路径），无写入、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。
+- 2026-12-28 00:0x CST **放行记录（第二十五任）**：apr_d5519c08c8f80a64——只读工具链定位（ls /root、/tmp、rustup toolchains、.local 目录清单 + find cargo-clippy），仅目录名、无文件内容、无凭据，RB-2 简报范围内，本任 approve 放行（allow-once）。注：worker 在工具链定位上已耗多轮（系统 cargo 不在 PATH、独立工具链在审计 scratch 的 cache 下），仍未落码；若再而三无进展，本任将经 orchestration send 提示其沿 RB-1 已证路径（SCRATCH/RUSTC_DIR 指向 /root/orca-scratch 独立工具链 1.100.1）收口。
