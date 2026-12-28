@@ -4,15 +4,15 @@ use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use jni::JNIEnv;
 use jni::objects::{JObject, JString};
 use jni::sys::{jlong, jstring};
 use qqmusic_api::auth::{
-    OAuthExchange, exchange_oauth_code, mobile_qr_launch_url, oauth_callback_contract,
-    oauth_callback_url_prefix,
+    DesktopQrPoll, OAuthExchange, create_desktop_qr, exchange_oauth_code, mobile_qr_launch_url,
+    oauth_callback_contract, oauth_callback_url_prefix, poll_desktop_qr,
 };
 use qqmusic_api::models::login::{QR, QRCodeLoginEvents, QRLoginResult};
 use qqmusic_api::modules::login::{LoginApi, MobileLoginEvent};
@@ -66,16 +66,6 @@ impl LoginErrorPayload {
             retryable,
             message: message.into(),
         }
-    }
-
-    fn not_wired(entry: &str) -> Self {
-        Self::new(
-            "protocol",
-            Some(STATUS_PROTOCOL),
-            Some("not_wired"),
-            false,
-            format!("not_wired: {entry} is stubbed in RB-1"),
-        )
     }
 
     fn protocol(message: impl Into<String>) -> Self {
@@ -223,17 +213,6 @@ fn take_global_error() -> Option<LoginErrorPayload> {
     lock(&GLOBAL_LAST_ERROR).take()
 }
 
-fn set_attempt_or_global_error(attempt_id: jlong, payload: LoginErrorPayload) {
-    if let Some(slot) = lookup_attempt(attempt_id) {
-        let mut guard = lock(&slot);
-        if let Some(state) = guard.as_mut() {
-            state.last_error = Some(payload);
-            return;
-        }
-    }
-    set_global_error(payload);
-}
-
 pub(crate) fn take_error(attempt_id: jlong) -> Option<LoginErrorPayload> {
     if attempt_id == 0 {
         return take_global_error();
@@ -256,7 +235,7 @@ pub(crate) fn push_attempt_event(attempt_id: jlong, event: LoginEvent) -> bool {
     true
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn store_attempt_qrsig(attempt_id: jlong, qrsig: Zeroizing<String>) -> bool {
     let Some(slot) = lookup_attempt(attempt_id) else {
         return false;
@@ -493,6 +472,7 @@ fn attempt_cancel_impl(id: jlong) -> Result<jlong, jlong> {
     state.cancellation.cancel();
     state.events.clear();
     state.mobile_qr = None;
+    state.qrsig = None;
     state.last_error = Some(LoginErrorPayload::new(
         "cancelled", Some(STATUS_CANCELLED), None, false, "登录已取消",
     ));
@@ -932,7 +912,7 @@ fn mobile_create(id: jlong) -> Result<String, jlong> {
     attempt_task(
         id,
         |state| {
-            if state.mobile_qr.is_some() {
+            if state.mobile_qr.is_some() || state.qrsig.is_some() {
                 return Err(attempt_protocol("本次尝试已有二维码"));
             }
             let client = state.client.clone();
@@ -1069,6 +1049,20 @@ pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginM
     })
 }
 
+fn epoch_ms() -> AttemptResult<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+        .ok_or_else(|| attempt_protocol("扫码时间无效"))
+}
+
+fn desktop_error(err: QmError) -> (jlong, LoginErrorPayload) {
+    let (status, mut payload) = map_qm_error(&err);
+    payload.message = "桌面扫码失败".into();
+    (status, payload)
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginDesktopQrCreate(
     mut env: JNIEnv,
@@ -1076,12 +1070,44 @@ pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginD
     attempt: jlong,
 ) -> jstring {
     boundary_string(&mut env, |_| {
-        set_attempt_or_global_error(
+        attempt_task(
             attempt,
-            LoginErrorPayload::not_wired("loginDesktopQrCreate"),
-        );
-        String::new()
+            |state| {
+                if state.mobile_qr.is_some() || state.qrsig.is_some() {
+                    return Err(attempt_protocol("本次尝试已有二维码"));
+                }
+                let now = epoch_ms()?;
+                let client = state.client.clone();
+                let cancellation = state.cancellation.clone();
+                Ok(async move {
+                    let qr = create_desktop_qr(&client, now, cancellation).await?;
+                    // 在任务返回前包裹秘密，取消导致整个返回值被丢弃时也会清零。
+                    Ok((Zeroizing::new(qr.qrsig), qr.image, qr.mime_type, qr.expires_at_ms))
+                })
+            },
+            |state, result| {
+                let (secret, image, mime, expires_at) = result.map_err(desktop_error)?;
+                let json = serde_json::json!({
+                    "imagePngBase64": STANDARD.encode(image),
+                    "mime": mime,
+                    "expiresAtMs": expires_at,
+                });
+                state.qrsig = Some(secret);
+                Ok(json.to_string())
+            },
+        )
+        .unwrap_or_default()
     })
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status")]
+enum DesktopResult<'a> {
+    WaitingScan,
+    WaitingConfirm,
+    Expired,
+    Rejected,
+    Confirmed { session: &'a Credential },
 }
 
 #[unsafe(no_mangle)]
@@ -1091,8 +1117,34 @@ pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginD
     attempt: jlong,
 ) -> jstring {
     boundary_string(&mut env, |_| {
-        set_attempt_or_global_error(attempt, LoginErrorPayload::not_wired("loginDesktopQrPoll"));
-        String::new()
+        attempt_task(
+            attempt,
+            |state| {
+                let secret = state.qrsig.clone().ok_or_else(|| attempt_protocol("尚未出码"))?;
+                let now = epoch_ms()?;
+                let client = state.client.clone();
+                let cancellation = state.cancellation.clone();
+                Ok(async move { poll_desktop_qr(&client, &secret, now, cancellation).await })
+            },
+            |state, result| {
+                let poll = result.map_err(desktop_error)?;
+                let reply = match &poll {
+                    DesktopQrPoll::WaitingForScan => DesktopResult::WaitingScan,
+                    DesktopQrPoll::WaitingForConfirmation => DesktopResult::WaitingConfirm,
+                    DesktopQrPoll::Expired => DesktopResult::Expired,
+                    DesktopQrPoll::Rejected => DesktopResult::Rejected,
+                    DesktopQrPoll::Confirmed(session) => DesktopResult::Confirmed {
+                        session: &session.credential,
+                    },
+                };
+                // 终态同锁消费，绝不缓存会话或把门面返回的 Cookie 写入事件队列。
+                if !matches!(reply, DesktopResult::WaitingScan | DesktopResult::WaitingConfirm) {
+                    state.qrsig = None;
+                }
+                serde_json::to_string(&reply).map_err(|_| attempt_protocol("扫码结果序列化失败"))
+            },
+        )
+        .unwrap_or_default()
     })
 }
 
@@ -1251,9 +1303,37 @@ pub extern "system" fn Java_my_elyms_music_rustbridge_NativeLoginBindings_loginL
     _receiver: JObject,
     credential_json: JString,
 ) -> jlong {
-    let _cred = read_secret_jstring(&mut env, &credential_json).ok();
-    boundary_status(&env, || {
-        set_global_error(LoginErrorPayload::not_wired("loginLogout"));
-        Err(STATUS_PROTOCOL)
+    boundary_status_mut(&mut env, |env| {
+        let invalid = |payload| {
+            set_global_error(payload);
+            STATUS_PROTOCOL
+        };
+        let raw = read_secret_jstring(env, &credential_json).map_err(invalid)?;
+        let cred = parse_credential_json(&raw).map_err(invalid)?;
+        validate_credential_for_check(&cred).map_err(invalid)?;
+        if cred.musicid <= 0 || cred.str_musicid() != cred.musicid.to_string() {
+            return Err(invalid(LoginErrorPayload::protocol("登出账号无效")));
+        }
+        let failure = |(status, payload)| {
+            set_global_error(payload);
+            status
+        };
+        let rt = ensure_runtime().map_err(|err| failure((STATUS_UNAVAILABLE, err)))?;
+        let client = new_stateless_login_client().map_err(failure)?;
+        logout_with_client(rt, &client, &cred).map_err(failure)
     })
+}
+
+pub(crate) fn logout_with_client(
+    rt: &tokio::runtime::Runtime,
+    client: &Client,
+    cred: &Credential,
+) -> AttemptResult<jlong> {
+    rt.block_on(client.login.logout(Some(cred))).map_err(|err| {
+        let (status, mut payload) = map_qm_error(&err);
+        payload.message = "服务端登出失败".into();
+        payload.retryable = false;
+        (status, payload)
+    })?;
+    Ok(LOGIN_OK)
 }

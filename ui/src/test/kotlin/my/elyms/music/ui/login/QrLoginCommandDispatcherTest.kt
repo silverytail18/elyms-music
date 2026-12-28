@@ -1,6 +1,7 @@
 package my.elyms.music.ui.login
 
 import my.elyms.music.domain.QrLoginCommand
+import my.elyms.music.domain.QrDriver
 import my.elyms.music.domain.QrLoginSnapshot
 import my.elyms.music.domain.QrLoginState
 import org.junit.Assert.assertEquals
@@ -11,6 +12,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QrLoginCommandDispatcherTest {
+    @Test fun unavailableOffersExplicitSwitchAndRejectsStaleClicks() {
+        val missing = QrLoginSnapshot(QrLoginState.Unavailable, "first")
+        val port = FakeQrLoginPort(missing)
+        val dispatcher = QrLoginCommandDispatcher(port)
+        assertTrue(mapQrLoginUiState(missing, 0).detail.contains("备用"))
+        assertTrue(dispatcher.switchDriver(missing))
+        assertFalse(dispatcher.switchDriver(missing))
+        assertEquals(listOf(QrLoginCommand.SwitchDriver("first", QrDriver.Desktop)), port.submittedCommands)
+        val ready = port.snapshot
+        assertEquals(QrDriver.Desktop, ready.driver)
+        assertTrue(mapQrLoginUiState(ready, 0).headline.contains("手机 QQ"))
+        assertTrue(dispatcher.switchDriver(ready))
+        assertEquals(QrDriver.Mobile, port.snapshot.driver)
+    }
+
+    @Test fun switchingIsDisabledDuringVerificationAndAfterStop() {
+        for (state in listOf(QrLoginState.CandidateConfirm, QrLoginState.ChallengeStopped, QrLoginState.Committed)) {
+            val port = FakeQrLoginPort(QrLoginSnapshot(state, "a"))
+            assertFalse(QrLoginCommandDispatcher(port).switchDriver(port.snapshot))
+            assertTrue(port.submittedCommands.isEmpty())
+        }
+    }
+
     @Test fun openOnDeviceKeepsSessionOnFailureAndRejectsExpiredOrStaleLinks() {
         val ready = QrLoginSnapshot(QrLoginState.ChallengeReady, "a", 100, launchUrl = "synthetic")
         val port = FakeQrLoginPort(ready)

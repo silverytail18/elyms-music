@@ -736,7 +736,7 @@ private fun checkLoginBridgeStatusCodeMapping() {
     }
 }
 
-private fun checkLoginBridgeErrorJsonCategoryMappingAndStubs() {
+private fun checkLoginBridgeErrorJsonCategoryMapping() {
     val ops = StubNativeLoginOps(onCreateAttempt = { 7L })
     val bridge = RustLoginBridge(ops)
     val attempt = bridge.createAttempt()
@@ -748,7 +748,7 @@ private fun checkLoginBridgeErrorJsonCategoryMappingAndStubs() {
         """{"category":"login_business","code":20277,"retryable":false,"message":"restricted"}""" to (LoginBridgeError.LOGIN_BUSINESS to 20277L),
         """{"category":"qr_flow","code":-14,"reason":"refused","retryable":false,"message":"refused"}""" to (LoginBridgeError.QR_FLOW to -14L),
         """{"category":"cancelled","code":-15,"retryable":false,"message":"cancelled"}""" to (LoginBridgeError.CANCELLED to -15L),
-        """{"category":"protocol","code":-16,"reason":"not_wired","retryable":false,"message":"not_wired: loginDesktopQrCreate"}""" to (LoginBridgeError.PROTOCOL to -16L),
+        """{"category":"protocol","code":-16,"retryable":false,"message":"协议错误"}""" to (LoginBridgeError.PROTOCOL to -16L),
         """{"category":"unavailable","code":-17,"retryable":false,"message":"runtime unavailable"}""" to (LoginBridgeError.UNAVAILABLE to -17L),
         """{"category":"unknown_future","retryable":false,"message":"x"}""" to (LoginBridgeError.PROTOCOL to -16L),
         "" to (LoginBridgeError.PROTOCOL to -16L),
@@ -760,20 +760,6 @@ private fun checkLoginBridgeErrorJsonCategoryMappingAndStubs() {
             bridge.createMobileQrJson(attempt)
         }
         check(failure.errorJson == json.ifEmpty { null })
-    }
-
-    // RB-1 立桩口径：not_wired 错误 JSON + -16
-    val notWiredJson = """{"category":"protocol","code":-16,"reason":"not_wired","retryable":false,"message":"not_wired"}"""
-    ops.onLastError = { notWiredJson }
-    for (call in listOf<() -> Unit>(
-        { bridge.createDesktopQrJson(attempt) },
-        { bridge.pollDesktopQrJson(attempt) },
-        { bridge.logout("{}") },
-    )) {
-        val failure = expectLogin(LoginBridgeError.PROTOCOL, NativeLoginBindings.STATUS_PROTOCOL) {
-            call()
-        }
-        check(failure.errorJson == notWiredJson)
     }
 
     bridge.destroyAttempt(attempt)
@@ -843,6 +829,36 @@ private fun checkLoginAndDecryptFaultDomainIsolation() {
         decryptBridge.destroySession(session)
         mat.clear()
     }
+}
+
+private fun checkDesktopQrCreateAndPoll() {
+    val create = """{"imagePngBase64":"iVBORw0KGgo=","mime":"image/png","expiresAtMs":120000}"""
+    val ops = StubNativeLoginOps(onDesktopQrCreate = { id -> check(id == 1L); create })
+    val bridge = RustLoginBridge(ops)
+    val attempt = bridge.createAttempt()
+    check(bridge.createDesktopQrJson(attempt) == create)
+    for (status in listOf("WaitingScan", "WaitingConfirm", "Expired", "Rejected", "Confirmed")) {
+        val extra = if (status == "Confirmed") ""","session":{"musicid":7,"login_type":2}""" else ""
+        val reply = """{"status":"$status"$extra}"""
+        ops.onDesktopQrPoll = { id -> check(id == 1L); reply }
+        check(bridge.pollDesktopQrJson(attempt) == reply)
+    }
+    ops.onDesktopQrPoll = { "" }
+    ops.onLastError = { id -> check(id == 1L); """{"category":"cancelled","code":-15}""" }
+    expectLogin(LoginBridgeError.CANCELLED, -15) { bridge.pollDesktopQrJson(attempt) }
+    bridge.destroyAttempt(attempt)
+    expectLogin(LoginBridgeError.PROTOCOL, -16) { bridge.createDesktopQrJson(attempt) }
+}
+
+private fun checkServerLogout() {
+    val input = """{"musicid":7}"""
+    val ops = StubNativeLoginOps(onLogout = { check(it == input); 0L })
+    val bridge = RustLoginBridge(ops)
+    bridge.logout(input)
+    val error = """{"category":"login_business","code":20279,"retryable":false}"""
+    ops.onLogout = { -13L }
+    ops.onLastError = { id -> check(id == 0L); error }
+    check(expectLogin(LoginBridgeError.LOGIN_BUSINESS, -13) { bridge.logout(input) }.errorJson == error)
 }
 
 private fun checkOAuthExchange() {
@@ -936,12 +952,14 @@ fun main() {
     checkRustBlockTransformerFactory()
     checkLoginBridgeMissingLibrary()
     checkLoginBridgeStatusCodeMapping()
-    checkLoginBridgeErrorJsonCategoryMappingAndStubs()
+    checkLoginBridgeErrorJsonCategoryMapping()
     checkLoginBridgeAttemptLifecycleAndPureConstructors()
     checkLoginAndDecryptFaultDomainIsolation()
     checkOAuthExchange()
+    checkDesktopQrCreateAndPoll()
+    checkServerLogout()
     checkMobileQrCreate()
     checkMobileQrRunStatus()
     checkMobileQrConcurrentDrainAndCancel()
-    println("BridgeChecks OK: 15 checks passed (6 decrypt + 9 login)")
+    println("BridgeChecks OK: 17 checks passed (6 decrypt + 11 login)")
 }

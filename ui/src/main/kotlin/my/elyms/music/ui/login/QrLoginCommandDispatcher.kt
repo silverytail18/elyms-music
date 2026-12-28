@@ -1,5 +1,6 @@
 package my.elyms.music.ui.login
 
+import my.elyms.music.domain.QrDriver
 import my.elyms.music.domain.QrLoginCommand
 import my.elyms.music.domain.QrLoginPort
 import my.elyms.music.domain.QrLoginSnapshot
@@ -16,6 +17,13 @@ class QrLoginCommandDispatcher(
         if (!isCurrentSnapshot(renderedSnapshot)) return false
         if (renderedSnapshot.state !in STARTABLE_STATES) return false
         port.submit(QrLoginCommand.Start)
+        return true
+    }
+
+    fun switchDriver(rendered: QrLoginSnapshot): Boolean {
+        if (!isCurrentSnapshot(rendered) || !rendered.canSwitchDriver) return false
+        val target = if (rendered.driver == QrDriver.Mobile) QrDriver.Desktop else QrDriver.Mobile
+        port.submit(QrLoginCommand.SwitchDriver(rendered.attemptId, target))
         return true
     }
 
@@ -62,6 +70,7 @@ class QrLoginCommandDispatcher(
         val current = port.snapshot
         return rendered === current || (
             rendered.state == current.state &&
+                rendered.driver == current.driver &&
                 rendered.attemptId == current.attemptId &&
                 rendered.expiresAtMs == current.expiresAtMs &&
                 rendered.payload == current.payload &&

@@ -1,5 +1,6 @@
 package my.elyms.music.ui.login
 
+import my.elyms.music.domain.QrDriver
 import my.elyms.music.domain.QrLoginCommand
 import my.elyms.music.domain.QrLoginPort
 import my.elyms.music.domain.QrLoginSnapshot
@@ -163,6 +164,13 @@ class FakeQrLoginPort(
                 startNewAttempt()
             }
 
+            is QrLoginCommand.SwitchDriver -> {
+                if (!currentSnapshot.canSwitchDriver || command.attemptId != currentSnapshot.attemptId ||
+                    command.target == currentSnapshot.driver
+                ) return
+                startNewAttempt(command.target)
+            }
+
             is QrLoginCommand.Refresh -> {
                 if (command.attemptId != currentSnapshot.attemptId ||
                     currentSnapshot.state == QrLoginState.Committed
@@ -183,6 +191,7 @@ class FakeQrLoginPort(
                     state = QrLoginState.Cancelled,
                     attemptId = command.attemptId,
                     expiresAtMs = currentSnapshot.expiresAtMs,
+                    driver = currentSnapshot.driver,
                 )
             }
 
@@ -198,12 +207,13 @@ class FakeQrLoginPort(
                     state = QrLoginState.Committed,
                     attemptId = command.attemptId,
                     expiresAtMs = currentSnapshot.expiresAtMs,
+                    driver = currentSnapshot.driver,
                 )
             }
         }
     }
 
-    private fun startNewAttempt() {
+    private fun startNewAttempt(driver: QrDriver = currentSnapshot.driver) {
         activeScript.clear()
         if (pendingScript.isNotEmpty()) {
             activeScript.addAll(pendingScript)
@@ -225,6 +235,7 @@ class FakeQrLoginPort(
                 attemptId = nextId,
                 expiresAtMs = clockElapsedMs() + ttlMs,
                 payload = payloadProvider(),
+                driver = driver,
             )
         }
     }

@@ -1,5 +1,7 @@
 package my.elyms.music.domain
 
+enum class QrDriver { Mobile, Desktop }
+
 enum class QrLoginState {
     Idle, Starting, ChallengeReady, Scanned, Confirmed, Exchanging, CandidateVerify,
     CandidateConfirm, Committed, Expired, Cancelled, Interrupted, ChallengeStopped, Unavailable
@@ -16,11 +18,20 @@ class QrLoginSnapshot(
     val candidateNickname: String? = null,
     val candidateToken: String? = null,
     // 与二维码同寿命，仅用于当前页面拉起确认，不记录或持久化。
-    val launchUrl: String? = null
-)
+    val launchUrl: String? = null,
+    val driver: QrDriver = QrDriver.Mobile,
+) {
+    // 已进入换票、候选确认或安全停机时不允许用切换命令另起一单。
+    val canSwitchDriver: Boolean get() = when (state) {
+        QrLoginState.Idle, QrLoginState.Starting, QrLoginState.ChallengeReady, QrLoginState.Scanned,
+        QrLoginState.Expired, QrLoginState.Cancelled, QrLoginState.Interrupted, QrLoginState.Unavailable -> true
+        else -> false
+    }
+}
 
 sealed interface QrLoginCommand {
     data object Start : QrLoginCommand
+    data class SwitchDriver(val attemptId: String?, val target: QrDriver) : QrLoginCommand
     data class Refresh(val attemptId: String) : QrLoginCommand
     data class Cancel(val attemptId: String) : QrLoginCommand
     data class ConfirmCandidate(val attemptId: String, val candidateToken: String) : QrLoginCommand

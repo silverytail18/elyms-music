@@ -27,7 +27,6 @@ internal class BridgeQrGateway(
 ) : QrGateway {
     @Serializable private class Image(val qrcodeId: String, val imagePngBase64: String, val mime: String)
     @Serializable private class Event(val type: String, val code: Long? = null, val credential: JsonObject? = null)
-    @Serializable private class Failure(val code: Long? = null, val retryable: Boolean = false)
 
     private class Attempt(val handle: LoginAttemptHandle, val deadline: Long) {
         var run: Deferred<Result<Unit>>? = null
@@ -44,24 +43,10 @@ internal class BridgeQrGateway(
         val attempt = withContext(io) {
             Attempt(bridge.createAttempt(), deadline).also { attempts[attemptId] = it }
         }
-        // 挂起等待期间可取消，execute 的 finally 能在阻塞 JNI 返回前中止任务。
-        val result = CoroutineScope(currentCoroutineContext()).async(io) {
-            runCatching { bridge.createMobileQrJson(attempt.handle) }
-        }.await()
-        val raw = result.getOrElse { failure ->
-            if (failure is LoginBridgeFailure) checkLoginStop(failure.details()?.code)
-            throw failure
-        }
+        val raw = qrCall(io) { bridge.createMobileQrJson(attempt.handle) }
         val image = wire.decodeFromString<Image>(raw)
-        require(image.mime == "image/png" && image.qrcodeId.isNotBlank())
-        val bytes = Base64.getDecoder().decode(image.imagePngBase64)
-        try {
-            require(bytes.size >= PNG_HEADER.size && PNG_HEADER.indices.all { bytes[it] == PNG_HEADER[it] })
-        } finally {
-            bytes.fill(0)
-        }
         return Challenge(
-            QrImage(image.imagePngBase64, image.qrcodeId),
+            checkedQrImage(image.imagePngBase64, image.mime, image.qrcodeId),
             launchUrl = bridge.buildMobileQrLaunchUrl(image.qrcodeId)
         )
     }
@@ -130,35 +115,65 @@ internal class BridgeQrGateway(
         return QrEvent(id, "error", code = businessCode?.toInt() ?: 0)
     }
 
-    private fun LoginBridgeFailure.details() = errorJson?.let { wire.decodeFromString<Failure>(it) }
-
     override suspend fun exchange(attemptId: String, request: Request<QrExchange>?): Candidate {
         check(request == null)
         val attempt = checkNotNull(attempts[attemptId])
         val credential = checkNotNull(attempt.credential)
         attempt.credential = null
-        val session = SessionCredentialCodec.fromCredentialJson(credential.toString())
-        return Candidate(session.musicid.toString(), encodeStoredSession(session))
+        return qrCandidate(credential)
     }
 
     override fun close(attemptId: String) {
         val attempt = attempts.remove(attemptId) ?: return
         attempt.pending.clear()
         attempt.credential = null
-        try {
-            bridge.cancelAttempt(attempt.handle)
-        } catch (_: LoginBridgeFailure) {
-            // 部分符号缺失时仍须尝试销毁，不能覆盖原本的不可用终态。
-        } finally {
-            try {
-                bridge.destroyAttempt(attempt.handle)
-            } catch (_: LoginBridgeFailure) {
-                // 句柄已由门面撤销，禁止再用于后续扫码。
-            }
-        }
+        bridge.releaseQr(attempt.handle)
     }
+}
 
-    private companion object {
-        val PNG_HEADER = byteArrayOf(0x89.toByte(), 80, 78, 71, 13, 10, 26, 10)
+@Serializable internal class QrFailure(val code: Long? = null, val retryable: Boolean = false)
+
+internal fun LoginBridgeFailure.details() = errorJson?.let { wire.decodeFromString<QrFailure>(it) }
+
+// 挂起等待期间可取消，execute 的 finally 能在阻塞 JNI 返回前中止任务。
+internal suspend fun qrCall(io: CoroutineDispatcher, call: () -> String): String {
+    val result = CoroutineScope(currentCoroutineContext()).async(io) { runCatching(call) }.await()
+    currentCoroutineContext().ensureActive()
+    return result.getOrElse { failure ->
+        if (failure is LoginBridgeFailure) checkLoginStop(failure.details()?.code ?: failure.statusCode)
+        throw failure
+    }
+}
+
+private val PNG_HEADER = byteArrayOf(0x89.toByte(), 80, 78, 71, 13, 10, 26, 10)
+
+internal fun checkedQrImage(base64: String, mime: String, id: String): QrImage {
+    require(mime == "image/png" && id.isNotBlank())
+    val bytes = Base64.getDecoder().decode(base64)
+    try {
+        require(bytes.size >= PNG_HEADER.size && PNG_HEADER.indices.all { bytes[it] == PNG_HEADER[it] })
+    } finally {
+        bytes.fill(0)
+    }
+    return QrImage(base64, id)
+}
+
+internal fun qrCandidate(credential: JsonObject): Candidate {
+    val session = SessionCredentialCodec.fromCredentialJson(credential.toString())
+    require(session.str_musicid?.toLongOrNull() == session.musicid)
+    return Candidate(session.musicid.toString(), encodeStoredSession(session))
+}
+
+internal fun LoginBridge.releaseQr(handle: LoginAttemptHandle) {
+    try {
+        cancelAttempt(handle)
+    } catch (_: LoginBridgeFailure) {
+        // 部分符号缺失时仍须尝试销毁，不能覆盖原本的不可用终态。
+    } finally {
+        try {
+            destroyAttempt(handle)
+        } catch (_: LoginBridgeFailure) {
+            // 句柄已由门面撤销，禁止再用于后续扫码。
+        }
     }
 }

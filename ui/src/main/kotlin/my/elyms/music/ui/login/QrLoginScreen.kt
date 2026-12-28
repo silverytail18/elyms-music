@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import my.elyms.music.domain.QrDriver
 import my.elyms.music.domain.QrLoginPort
 import my.elyms.music.domain.QrLoginSnapshot
 
@@ -138,6 +139,14 @@ fun QrLoginScreen(
             }
         },
         openFailed = openFailed,
+        onSwitch = if (renderedSnapshot.canSwitchDriver) {
+            {
+                dispatcher.switchDriver(renderedSnapshot)
+                snapshot = port.snapshot
+                nowElapsedMs = clockElapsedMs()
+            }
+        } else null,
+        driver = renderedSnapshot.driver,
         uiState = renderFrame.uiState,
         qrBitmap = qrBitmap,
         onPrimaryAction = { renderFrame.onPrimaryAction() },
@@ -155,6 +164,8 @@ fun QrLoginContent(
     modifier: Modifier = Modifier,
     onOpen: (() -> Unit)? = null,
     openFailed: Boolean = false,
+    onSwitch: (() -> Unit)? = null,
+    driver: QrDriver = QrDriver.Mobile,
 ) {
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -241,6 +252,13 @@ fun QrLoginContent(
                     ) {
                         Text(text = label)
                     }
+                }
+            }
+
+            if (onSwitch != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(onClick = onSwitch, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (driver == QrDriver.Mobile) "切换到 QQ 扫码（备用）" else "切换到 QQ 音乐扫码")
                 }
             }
 
