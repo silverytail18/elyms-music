@@ -52,6 +52,7 @@ jobs:
           account = Path("data/src/main/kotlin/my/elyms/music/data/account")
           browser = account / "OAuthBrowser.kt"
           login = Path("app/src/main/kotlin/my/elyms/music/LoginActivity.kt")
+          qr_screen = Path("ui/src/main/kotlin/my/elyms/music/ui/login/QrLoginScreen.kt")
           policy = (account / "Navigation.kt").read_text()
           controller = (account / "LoginWebView.kt").read_text()
           if not re.search(r'val EXTERNAL_JUMP_PACKAGES: List<String> = listOf\(\s*'
@@ -67,6 +68,10 @@ jobs:
                     r"\s*\.setPackage\(target\)\.addCategory\(Intent\.CATEGORY_BROWSABLE\)")
           if len(re.findall(launch, browser.read_text())) != 1:
               raise SystemExit(f"::error file={browser}::Expected one package-scoped QQ/TIM launch")
+          # 同机扫码确认只允许这一处逐字匹配的 QQ 音乐拉起。
+          qr_launch = 'Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.tencent.qqmusic")'
+          if qr_screen.read_text().count(qr_launch) != 1:
+              raise SystemExit(f"::error file={qr_screen}::Expected one package-scoped QQ Music launch")
           login.read_text()  # Missing entry points must fail even when the scan finds no matches.
           for path in Path(".").glob("**/src/**/*"):
               if path.suffix not in {".kt", ".java"} or path.parts[path.parts.index("src")+1].startswith(("test", "androidTest")):
@@ -74,6 +79,8 @@ jobs:
               source = path.read_text()
               if path == browser:
                   source = re.sub(launch, "", source)
+              if path == qr_screen:
+                  source = source.replace(qr_launch, "", 1)
               if path == login:
                   # Reading the incoming action never constructs an Intent.
                   source = source.replace("intent.action == Intent.ACTION_VIEW &&", "")

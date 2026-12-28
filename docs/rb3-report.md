@@ -124,3 +124,30 @@ BridgeQrGatewayTest 的 8 项覆盖整批事件和候选确认后封存、在飞
 - 桥的 Credential 不带昵称，运行时昵称取自已核验的归属探针，未另增昵称持久化。重启后若封存行缺少昵称，沿既有账号标识兜底。首次迁移遇缺少刷新字段的会话仍执行 RB-2 降级。
 - HttpQrGateway 留树供回归，生产无引用。建议移动扫码真机验收后再决定旧网关退役时间。OAuth、桌面扫码与服务端登出的余下立桩未改。
 - 本机未执行 Gradle。Gradle 全套单测、Android 依赖锁校验、NDK 交叉编译、APK 入包与签名链待拣入后由 GitHub Actions 复核。
+
+## RB-3-fix
+
+Android verify 运行 `52164601896` 的 VIEW 守卫误拦了同机扫码确认。保留 QQ/TIM 拉起和登录回调读入的原有检查，只在指定路径逐字匹配 QQ 音乐拉起。扫描时仅移除匹配的这一处，其余源码继续接受原有 VIEW 检查。
+
+```python
+qr_screen = Path("ui/src/main/kotlin/my/elyms/music/ui/login/QrLoginScreen.kt")
+qr_launch = 'Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.tencent.qqmusic")'
+if qr_screen.read_text().count(qr_launch) != 1:
+    raise SystemExit(f"::error file={qr_screen}::Expected one package-scoped QQ Music launch")
+
+# 以下片段位于原有源码扫描循环内
+if path == qr_screen:
+    source = source.replace(qr_launch, "", 1)
+```
+
+从修改后的 `.github/workflows/android.yml` 提取该步的 Python 到仓库外临时脚本。正例在当前工作树运行，负例在工作树的 Kotlin / Java 源码临时副本中逐项运行，每次还原副本。副本基线与最终还原后均退出 0。未运行 Gradle。
+
+| 用例 | 输入 | 退出码 | 结果 |
+|---|---|---:|---|
+| 正例 | 当前工作树，保留 RB-3 同机拉起 | 0 | 通过 |
+| 负例 A | `QrLoginScreen.kt` 的包名改为 `com.example.other` | 1 | 精确匹配为 0 处 |
+| 负例 B | `Navigation.kt` 增加裸 `Intent(Intent.ACTION_VIEW, Uri.parse(url))` | 1 | 扫描拦截 |
+| 负例 C | `QrLoginScreen.kt` 重复同一条 QQ 音乐拉起 | 1 | 精确匹配为 2 处 |
+| 负例 D | `QrLoginScreen.kt` 保留原拉起并增加裸 VIEW | 1 | 扫描拦截 |
+| 负例 E | `QrLoginScreen.kt` 去掉 `setPackage` | 1 | 精确匹配为 0 处 |
+| 负例 F | `Navigation.kt` 增加相同的 QQ 音乐拉起 | 1 | 扫描拦截 |
