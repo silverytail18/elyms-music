@@ -12,8 +12,12 @@ internal data class Active(
     val revision: Long = 0, val channel: Channel? = null
 )
 
+// 仅失效退出持有该标记。新登录与主动退出都创建无标记的新镜像。
+internal enum class ExpiryNotice { PENDING, SHOWN }
+
 internal data class VaultImage(
-    val active: Active = Active(), val counter: Long = 0, val rows: List<SealedRow> = emptyList()
+    val active: Active = Active(), val counter: Long = 0, val rows: List<SealedRow> = emptyList(),
+    val expiryNotice: ExpiryNotice? = null
 )
 
 // The store monitor serializes publication, key creation and garbage collection.
@@ -172,13 +176,25 @@ internal class AccountVault(private val store: VaultStore, private val keys: Key
         }
     }
 
-    fun logout(expectedGeneration: Long): Boolean = synchronized(store) {
+    fun expiryNotice(): ExpiryNotice? = synchronized(store) { store.read().expiryNotice }
+
+    fun consumeExpiryNotice(): Boolean = synchronized(store) {
+        val image = store.read()
+        if (image.active.state != State.INACTIVE || image.expiryNotice != ExpiryNotice.PENDING) return false
+        store.transaction { it.copy(expiryNotice = ExpiryNotice.SHOWN) }
+        true
+    }
+
+    fun logout(expectedGeneration: Long, expired: Boolean = false): Boolean = synchronized(store) {
         val image = store.read()
         if (image.counter != expectedGeneration || image.active.state != State.ACTIVE) return false
         blocked = true
         try {
             val generation = Math.incrementExact(image.counter)
-            store.transaction { VaultImage(Active(generation = generation), generation) }
+            store.transaction {
+                VaultImage(Active(generation = generation), generation,
+                    expiryNotice = if (expired) ExpiryNotice.PENDING else null)
+            }
         } finally {
             blocked = false
         }

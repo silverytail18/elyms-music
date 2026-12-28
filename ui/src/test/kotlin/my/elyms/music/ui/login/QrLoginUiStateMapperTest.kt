@@ -1,5 +1,6 @@
 package my.elyms.music.ui.login
 
+import my.elyms.music.domain.LoginIssue
 import my.elyms.music.domain.QrLoginSnapshot
 import my.elyms.music.domain.QrLoginState
 import org.junit.Assert.assertEquals
@@ -10,6 +11,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QrLoginUiStateMapperTest {
+    @Test fun specificCopyPreservesStoppedActionsAndDistinguishesRefusal() {
+        fun show(state: QrLoginState, issue: LoginIssue?) =
+            mapQrLoginUiState(QrLoginSnapshot(state, issue = issue), 0)
+        val stopped = show(QrLoginState.ChallengeStopped, LoginIssue.DeviceLimit)
+        assertTrue(stopped.detail.contains("管理设备"))
+        assertTrue(stopped.autoRetryStopped)
+        assertEquals(QrLoginPrimaryAction.None, stopped.primaryAction)
+        assertTrue(show(QrLoginState.Cancelled, LoginIssue.Refused).headline.contains("拒绝"))
+        assertTrue(show(QrLoginState.Cancelled, null).headline.contains("取消"))
+        assertEquals("登录已过期，请重新登录", show(QrLoginState.Expired, LoginIssue.Expired).detail)
+        assertTrue(show(QrLoginState.Interrupted, LoginIssue.Network).detail.contains("重试"))
+    }
+
 
     @Test
     fun allQrLoginStatesMapWithNonBlankCopy() {

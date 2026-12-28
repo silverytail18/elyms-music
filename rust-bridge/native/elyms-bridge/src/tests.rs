@@ -36,6 +36,10 @@ use qqmusic_api::modules::login::MobileLoginEvent;
 use qqmusic_api::{Credential, QmError, QrLoginReason};
 use zeroize::Zeroizing;
 
+// Serialize the whole JNI write/read/clear sequence for attempt 0 only.
+// Positive attempts have independent error slots and can still run in parallel.
+static GLOBAL_ERROR_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 static TEST_VM: LazyLock<JavaVM> = LazyLock::new(|| {
     let args = InitArgsBuilder::new()
         .version(JNIVersion::V8)
@@ -127,6 +131,7 @@ fn synthetic_jni_round_trip() {
 
 #[test]
 fn login_attempt_lifecycle_cancel_destroy_and_qrsig_cleanup() {
+    let _guard = GLOBAL_ERROR_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _guard = TEST_VM.attach_current_thread().unwrap();
     let current = || TEST_VM.get_env().unwrap();
 
@@ -242,6 +247,7 @@ fn login_event_queue_drain_and_credential_wire_names() {
 
 #[test]
 fn login_error_slot_clear_on_read_and_uninitialized_calls_rejected() {
+    let _guard = GLOBAL_ERROR_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _guard = TEST_VM.attach_current_thread().unwrap();
     let current = || TEST_VM.get_env().unwrap();
     let mut env = current();
@@ -292,6 +298,7 @@ fn login_error_slot_clear_on_read_and_uninitialized_calls_rejected() {
 
 #[test]
 fn login_pure_constructors_match_upstream_facade() {
+    let _guard = GLOBAL_ERROR_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _guard = TEST_VM.attach_current_thread().unwrap();
     let current = || TEST_VM.get_env().unwrap();
     let mut env = current();
@@ -545,6 +552,7 @@ fn synthetic_valid_qq_cred_json() -> String {
 
 #[test]
 fn login_refresh_rejects_malformed_and_incomplete_credentials_via_jni() {
+    let _guard = GLOBAL_ERROR_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _guard = TEST_VM.attach_current_thread().unwrap();
     let current = || TEST_VM.get_env().unwrap();
     let mut env = current();
@@ -589,6 +597,7 @@ fn login_refresh_rejects_malformed_and_incomplete_credentials_via_jni() {
 
 #[test]
 fn login_check_expired_rejects_malformed_and_incomplete_credentials_via_jni() {
+    let _guard = GLOBAL_ERROR_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _guard = TEST_VM.attach_current_thread().unwrap();
     let current = || TEST_VM.get_env().unwrap();
     let mut env = current();

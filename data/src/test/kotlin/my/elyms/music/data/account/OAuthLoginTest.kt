@@ -196,6 +196,21 @@ class OAuthLoginTest {
         assertEquals(qr, vault.pointer())
     }
 
+    @Test fun oauthBusinessDetailsSurviveStopAndCancelIsSilent() = runBlocking {
+        val runtime = runtime()
+        bridge.onExchange = { throw LoginBridgeFailure(LoginBridgeError.LOGIN_BUSINESS, -13,
+            """{"code":20279,"message":"private-marker"}""") }
+        val login = runtime.newOAuthLogin()
+        deliver(login)
+        awaitStatus(login) { it == OAuthStatus.ChallengeStopped }
+        assertEquals(my.elyms.music.domain.LoginIssue.DeviceLimit, login.issue)
+        bridge.onExchange = { throw LoginBridgeFailure(LoginBridgeError.CANCELLED, -15) }
+        val cancelled = runtime.newOAuthLogin()
+        deliver(cancelled)
+        awaitStatus(cancelled) { it == OAuthStatus.Cancelled }
+        assertNull(cancelled.issue)
+    }
+
     @Test fun exchangeFailureTimeoutAndRateLimitStayUncommitted() = runBlocking {
         val runtime = runtime()
         bridge.onExchange = { throw LoginBridgeFailure(LoginBridgeError.NETWORK, 503) }

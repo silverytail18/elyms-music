@@ -155,6 +155,9 @@ class AccountRuntime internal constructor(
     /** 可断言/可订阅的会话健康与降级状态（区分网络临时失败保留与凭据过期降级）。 */
     val sessionStatus: StateFlow<AccountSessionStatus>
         get() = sessionCoordinator.status
+    /** 主壳首屏就绪后在 IO 线程读取消费，设置页仍读取独立的常驻提示。 */
+    fun consumeStartupNotice(): String? = sessionCoordinator.consumeStartupNotice()
+
     private var currentQr: QrLoginMachine? = null
 
     /** 登录页可重建。串行检查和替换，避免并发入口各自启动一单。 */
@@ -309,7 +312,9 @@ class AccountRuntime internal constructor(
                 migrationMarker = migrationMarker,
                 nowEpochMs = nowEpochMs
             )
-            val accountPort = VaultAccountPort(vaultProvider, sessionCoordinator)
+            val accountPort = VaultAccountPort(
+                vaultProvider, sessionCoordinator, serverLogout(workerScope, ioDispatcher, loginBridge)
+            )
             val probe = MusicuCandidateProbe(sender)
             val verifier = CandidateVerifier(probe)
             val authorized: (AccountScope) -> Post = { scope ->

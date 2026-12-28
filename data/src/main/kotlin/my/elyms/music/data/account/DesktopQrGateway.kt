@@ -62,7 +62,6 @@ internal class DesktopQrGateway(
             qrCall(io) { bridge.pollDesktopQrJson(attempt.handle) }
         } catch (failure: LoginBridgeFailure) {
             when (failure.reason) {
-                LoginBridgeError.CREDENTIAL_EXPIRED -> return QrEvent(attemptId, "timeout")
                 LoginBridgeError.CANCELLED -> return QrEvent(attemptId, "canceled")
                 LoginBridgeError.NETWORK -> if (failure.details()?.retryable == true) {
                     attempt.errors++
@@ -82,7 +81,7 @@ internal class DesktopQrGateway(
                 QrEvent(attemptId, if (scanned) "scanned" else "waiting")
             }
             "Expired" -> QrEvent(attemptId, "timeout")
-            "Rejected" -> QrEvent(attemptId, "canceled")
+            "Rejected" -> QrEvent(attemptId, "refused")
             "Confirmed" -> {
                 attempt.credential = checkNotNull(poll.session)
                 QrEvent(attemptId, "exchanged")

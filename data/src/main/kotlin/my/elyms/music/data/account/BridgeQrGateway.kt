@@ -83,7 +83,7 @@ internal class BridgeQrGateway(
                     attempt.credential = checkNotNull(event.credential)
                     return QrEvent(attemptId, "exchanged")
                 }
-                "refused" -> return QrEvent(attemptId, "canceled")
+                "refused" -> return QrEvent(attemptId, "refused")
                 "expired" -> return QrEvent(attemptId, "timeout")
                 "failed" -> return failed(attemptId, attempt, event.code)
                 else -> error("未知扫码事件")
@@ -97,11 +97,10 @@ internal class BridgeQrGateway(
         if (error != null && error !is LoginBridgeFailure) throw error
         val failure = error as? LoginBridgeFailure
         val details = failure?.details()
-        val businessCode = code ?: details?.code
+        val businessCode = code?.takeIf { it > 0 } ?: details?.code ?: failure?.statusCode
         checkLoginStop(businessCode)
         when (failure?.reason) {
             LoginBridgeError.UNAVAILABLE -> throw failure
-            LoginBridgeError.CREDENTIAL_EXPIRED -> return QrEvent(id, "timeout")
             LoginBridgeError.CANCELLED -> return QrEvent(id, "canceled")
             LoginBridgeError.NETWORK -> {
                 // 仅由机器决定下次 poll 是否重订。换票属于写操作，绝不重放。
@@ -112,7 +111,12 @@ internal class BridgeQrGateway(
             }
             else -> Unit
         }
-        return QrEvent(id, "error", code = businessCode?.toInt() ?: 0)
+        if (businessCode != null && businessCode in 1L..Int.MAX_VALUE.toLong() &&
+            (failure == null || failure.reason == LoginBridgeError.LOGIN_BUSINESS || failure.reason == LoginBridgeError.QR_FLOW)
+        ) {
+            return QrEvent(id, "error", code = businessCode.toInt())
+        }
+        throw failure ?: LoginBridgeFailure(LoginBridgeError.LOGIN_BUSINESS, -13)
     }
 
     override suspend fun exchange(attemptId: String, request: Request<QrExchange>?): Candidate {
@@ -130,10 +134,6 @@ internal class BridgeQrGateway(
         bridge.releaseQr(attempt.handle)
     }
 }
-
-@Serializable internal class QrFailure(val code: Long? = null, val retryable: Boolean = false)
-
-internal fun LoginBridgeFailure.details() = errorJson?.let { wire.decodeFromString<QrFailure>(it) }
 
 // 挂起等待期间可取消，execute 的 finally 能在阻塞 JNI 返回前中止任务。
 internal suspend fun qrCall(io: CoroutineDispatcher, call: () -> String): String {

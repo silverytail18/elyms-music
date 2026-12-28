@@ -258,6 +258,11 @@ internal class FileVaultStore(
                 out.writeBytesWithLength(row.ciphertext)
                 out.writeBytesWithLength(row.tag)
             }
+            // 仅失效空态带扩展字节。旧版本的活动会话、普通退出及高水位保持 v1。
+            value.expiryNotice?.let {
+                require(active.state == State.INACTIVE && value.rows.isEmpty())
+                out.writeByte(if (it == ExpiryNotice.PENDING) 1 else 2)
+            }
         }
         val payload = payloadBuffer.toByteArray()
         require(payload.size + HEADER_BYTES <= MAX_FILE_BYTES)
@@ -265,7 +270,7 @@ internal class FileVaultStore(
         val result = ByteArrayOutputStream(payload.size + HEADER_BYTES)
         DataOutputStream(result).use { out ->
             out.writeInt(MAGIC)
-            out.writeInt(VERSION)
+            out.writeInt(if (value.expiryNotice == null) VERSION else NOTICE_VERSION)
             out.writeInt(checksum)
             out.write(payload)
         }
@@ -276,7 +281,9 @@ internal class FileVaultStore(
         return try {
             if (bytes.size < HEADER_BYTES) return null
             val input = DataInputStream(ByteArrayInputStream(bytes))
-            if (input.readInt() != MAGIC || input.readInt() != VERSION) return null
+            if (input.readInt() != MAGIC) return null
+            val version = input.readInt()
+            if (version != VERSION && version != NOTICE_VERSION) return null
             val expectedCrc = input.readInt()
             val actualCrc = CRC32().apply { update(bytes, HEADER_BYTES, bytes.size - HEADER_BYTES) }.value.toInt()
             if (expectedCrc != actualCrc) return null
@@ -311,6 +318,14 @@ internal class FileVaultStore(
                 val tag = input.readBytesWithLength(MAX_META_BYTES)
                 SealedRow(rowAccount, rowGen, rowRev, rowSchema, rowAlias, iv, ciphertext, tag)
             }
+            val notice = if (version == NOTICE_VERSION) {
+                if (state != State.INACTIVE || rows.isNotEmpty()) return null
+                when (input.readUnsignedByte()) {
+                    1 -> ExpiryNotice.PENDING
+                    2 -> ExpiryNotice.SHOWN
+                    else -> return null
+                }
+            } else null
             if (input.available() != 0) return null
 
             VaultImage(
@@ -322,7 +337,8 @@ internal class FileVaultStore(
                     channel = channel
                 ),
                 counter = counter,
-                rows = rows
+                rows = rows,
+                expiryNotice = notice
             )
         } catch (_: Exception) {
             null
@@ -355,6 +371,7 @@ internal class FileVaultStore(
         const val MAGIC = 0x45564C54 // "EVLT"
         const val FLOOR_MAGIC = 0x45464C52 // "EFLR"
         const val VERSION = 1
+        const val NOTICE_VERSION = 2
         const val HEADER_BYTES = 12
         const val NO_CHANNEL = -1
         const val MAX_ROWS = 16

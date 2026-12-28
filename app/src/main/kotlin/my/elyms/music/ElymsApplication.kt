@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ComponentName
 import android.content.ServiceConnection
 import android.os.IBinder
+import android.widget.Toast
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -36,6 +37,16 @@ class ElymsApplication : Application(), PlaybackOwner {
     internal val themes by lazy { ThemeUiController(ThemeConfigStore(filesDir.resolve("theme")), main) }
     internal val backgroundGateway by lazy { AppBackgroundGateway(this) }
     private val changes = Mutex()
+    private lateinit var runtime: AccountRuntime
+
+    // 由应用作用域完成展示，Activity 重建不会取消已消费的提示。
+    internal fun showStartupNotice() {
+        main.launch {
+            val message = withContext(Dispatchers.IO) { runtime.consumeStartupNotice() } ?: return@launch
+            Toast.makeText(this@ElymsApplication, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private var hosts = 0
     private var playbackHosts = 0
     private var bound = false
@@ -104,7 +115,7 @@ class ElymsApplication : Application(), PlaybackOwner {
         super.onCreate()
         ensurePlaybackNotificationChannel(this)
         active = guest
-        val runtime = AccountRuntime.create(
+        runtime = AccountRuntime.create(
             vaultDirectory = filesDir.resolve("account"),
             onCorruptedRecovery = { isolateResidualAccountPartitions(filesDir, cacheDir) }
         )
