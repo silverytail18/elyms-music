@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import my.elyms.music.domain.AccountPort
 import my.elyms.music.domain.AccountScope
 import my.elyms.music.domain.AccountSnapshot
 import my.elyms.music.domain.CacheClearResult
@@ -42,6 +43,23 @@ class SettingsUiControllerTest {
             check(queue.isNotEmpty()) { "预期存在待执行的 IO 任务，但队列为空" }
             queue.removeFirst().run()
         }
+    }
+
+    @Test fun expiredNoticeRemainsVisibleAcrossSettingsReloads() = runTest {
+        val port = object : AccountPort by FakeAccountPort(initialSnapshot = null) {
+            override fun sessionExpiredNotice() = "登录已过期，请重新登录"
+        }
+        val controller = SettingsUiController(
+            settingsPort = FakeSettingsPort(), accountPort = port, initialScope = guestScope,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        repeat(2) {
+            controller.load()
+            val ready = controller.state.value.content as SettingsContentState.Ready
+            assertEquals(AccountUiState.LoggedOut, ready.account)
+            assertEquals("登录已过期，请重新登录", ready.accountErrorMessage)
+        }
+        controller.close()
     }
 
     @Test

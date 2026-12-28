@@ -6,6 +6,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
+import my.elyms.music.domain.LoginIssue
 import my.elyms.music.domain.QrLoginCommand.*
 import my.elyms.music.domain.QrLoginState.*
 import my.elyms.music.rustbridge.*
@@ -169,6 +170,23 @@ class BridgeQrGatewayTest {
         assertEquals(1, fake.destroyed)
     }
 
+    @Test fun mobileTerminalMessagesDistinguishRefusalBusinessAndRateLimit() = runTest {
+        for ((event, issue) in listOf(
+            """{"type":"refused"}""" to LoginIssue.Refused,
+            """{"type":"failed","code":20274}""" to LoginIssue.Binding,
+            """{"type":"failed","code":104604}""" to LoginIssue.RateLimited,
+            """{"type":"failed","code":104401}""" to LoginIssue.Expired,
+        )) {
+            val fake = Fake()
+            fake.onRun = { fake.events = "[$event]" }
+            val machine = runtime(fake).newQrLogin()
+            machine.submit(Start)
+            advanceUntilIdle()
+            assertEquals(issue, machine.snapshot.issue)
+            assertEquals(1, fake.limits.size)
+        }
+    }
+
     @Test fun terminalEventsAndBusinessStopsAreNotRetried() = runTest {
         for ((event, expected) in listOf(
             """{"type":"refused"}""" to Cancelled,
@@ -203,6 +221,7 @@ class BridgeQrGatewayTest {
             machine.submit(Start)
             advanceUntilIdle()
             assertEquals(Interrupted, machine.snapshot.state)
+            assertEquals(LoginIssue.Network, machine.snapshot.issue)
             assertEquals(expectedRuns, fake.limits.size)
             assertTrue(fake.limits.zipWithNext().all { (a, b) -> a > b })
             assertEquals(1, fake.created)

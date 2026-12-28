@@ -1,6 +1,12 @@
 package my.elyms.music.data.account
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
+import my.elyms.music.rustbridge.LoginBridge
 import my.elyms.music.data.catalog.CatalogOwner
 import my.elyms.music.domain.AccountPort
 import my.elyms.music.domain.AccountScope
@@ -20,7 +26,8 @@ class AccountUnavailableException : IllegalStateException("Account state unavail
  */
 internal class VaultAccountPort(
     private val vaultProvider: () -> AccountVault,
-    private val sessionCoordinator: SessionRefreshCoordinator? = null
+    private val sessionCoordinator: SessionRefreshCoordinator? = null,
+    private val remoteLogout: ((String) -> Unit)? = null,
 ) : AccountPort {
     constructor(
         vault: AccountVault,
@@ -148,17 +155,48 @@ internal class VaultAccountPort(
             throw AccountUnavailableException()
         }
         val active = vault.pointer()
+        // 当前空代没有可撤销的会话。来自旧代的重复请求仍按原契约拒绝。
+        if (active.state == State.INACTIVE && active.generation == expected.generation) return
         check(
             active.state == State.ACTIVE &&
                 active.accountKey == expected.accountKey &&
                 active.generation == expected.generation
         ) { "Account scope mismatch" }
+        val snapshot = if (remoteLogout == null) null else try {
+            var json: String? = null
+            vault.withSession(active) { bytes ->
+                val session = decodeStoredSession(bytes).session
+                if (session.musicid.toString() == expected.accountKey) {
+                    json = SessionCredentialCodec.toCredentialJson(session)
+                }
+            }
+            json
+        } catch (_: Exception) {
+            null
+        }
         check(vault.logout(expected.generation)) { "Account logout rejected" }
         verifiedNicknames.remove(expected.accountKey)
         sessionCoordinator?.onExplicitLogout(expected.generation)
+        if (snapshot != null) remoteLogout?.invoke(snapshot)
     }
 
     private companion object {
         const val MAX_READ_ATTEMPTS = 8
     }
 }
+
+/** 独立于页面和本地登出调用方，失败不重放、不记录快照。 */
+internal fun serverLogout(scope: CoroutineScope, io: CoroutineDispatcher, bridge: LoginBridge): (String) -> Unit =
+    { credential ->
+        scope.launch(io) {
+            try {
+                withTimeoutOrNull(3_000L) {
+                    if (bridge.isAvailable) runInterruptible { bridge.logout(credential) }
+                }
+            } catch (_: Exception) {
+                // 本地已经完成撤销。
+            } catch (_: LinkageError) {
+                // 缺失原生库或符号。
+            }
+        }
+    }

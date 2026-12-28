@@ -57,6 +57,11 @@ class MainActivity : ComponentActivity() {
                     allowColdStartSplash = false
                 }
             }
+            val shellReady = started && visible != null &&
+                (theme.config.currentThemeId != ThemeId.ASTRAL || !allowColdStartSplash)
+            LaunchedEffect(shellReady) {
+                if (shellReady) app.showStartupNotice()
+            }
             val isDarkSystemBars = theme.config.currentThemeId == ThemeId.ASTRAL &&
                 theme.config.astral.variant == AstralVariant.NOCTURNE
             LaunchedEffect(isDarkSystemBars) {

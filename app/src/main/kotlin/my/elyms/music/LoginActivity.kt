@@ -31,7 +31,8 @@ import my.elyms.music.data.account.prepareLoginWebViewStart
 import my.elyms.music.domain.QrLoginCommand
 import my.elyms.music.domain.QrLoginPort
 import my.elyms.music.domain.QrLoginState
-import my.elyms.music.rustbridge.LoginBridgeError
+import my.elyms.music.domain.LoginIssue
+import my.elyms.music.data.account.loginIssue
 import my.elyms.music.rustbridge.LoginBridgeFailure
 import my.elyms.music.ui.login.QrLoginScreen
 import my.elyms.music.ui.theme.ElymsTheme
@@ -101,6 +102,7 @@ class LoginActivity : ComponentActivity() {
     private lateinit var container: FrameLayout
     private var oauth: OAuthLogin? = null
     private var browser: OAuthBrowser? = null
+    private var issue by mutableStateOf<LoginIssue?>(null)
     private var status by mutableStateOf<OAuthStatus?>(null)
 
     internal fun resumeQqLogin(raw: String) = browser?.resumeQqLogin(raw) == true
@@ -123,7 +125,10 @@ class LoginActivity : ComponentActivity() {
             LaunchedEffect(entry) {
                 while (!isFinishing) {
                     val active = oauth
-                    if (active != null) status = active.status
+                    if (active != null) {
+                        status = active.status
+                        issue = active.issue
+                    }
                     if (entry.finishIfCommitted(status)) break
                     if (active != null) when (status) {
                         OAuthStatus.Cancelled, OAuthStatus.Failed, OAuthStatus.Unavailable,
@@ -156,7 +161,7 @@ class LoginActivity : ComponentActivity() {
                             if (!web) {
                                 QrLoginScreen(entry.qr)
                             } else {
-                                OAuthContent(status, onCancel = { oauth?.cancel() }, onRetry = {
+                                OAuthContent(status, issue, onCancel = { oauth?.cancel() }, onRetry = {
                                     status = null
                                     retry++
                                 })
@@ -169,6 +174,7 @@ class LoginActivity : ComponentActivity() {
     }
 
     private suspend fun startOAuth() {
+        issue = null
         // CookieManager 是进程共享的。清理之前就占用唯一入口，防止并行页面混用 Cookie。
         if (activeLogin.get() != null) {
             status = OAuthStatus.Unavailable
@@ -197,8 +203,12 @@ class LoginActivity : ComponentActivity() {
             throw cancel
         } catch (error: Exception) {
             closeOAuth()
-            status = if (error is LoginBridgeFailure && error.reason == LoginBridgeError.UNAVAILABLE)
-                OAuthStatus.Unavailable else OAuthStatus.Failed
+            issue = if (error is LoginBridgeFailure) error.loginIssue() else LoginIssue.Unexpected
+            status = when (issue) {
+                null -> OAuthStatus.Cancelled
+                LoginIssue.Unavailable -> OAuthStatus.Unavailable
+                else -> OAuthStatus.Failed
+            }
         } finally {
             // IO 创建成功但切回主线程前页面已销毁时，仍须释放原生句柄。
             opening?.cancel()
@@ -220,7 +230,7 @@ class LoginActivity : ComponentActivity() {
 }
 
 @Composable
-private fun OAuthContent(status: OAuthStatus?, onCancel: () -> Unit, onRetry: () -> Unit) {
+private fun OAuthContent(status: OAuthStatus?, issue: LoginIssue?, onCancel: () -> Unit, onRetry: () -> Unit) {
     Column(
         Modifier.padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -240,12 +250,12 @@ private fun OAuthContent(status: OAuthStatus?, onCancel: () -> Unit, onRetry: ()
                 TextButton(onClick = onCancel) { Text("取消登录") }
             }
             OAuthStatus.Unavailable -> {
-                Text("QQ 授权登录不可用")
+                Text(issue?.message ?: "QQ 授权登录不可用")
                 Button(onClick = onRetry) { Text("重新授权") }
             }
-            OAuthStatus.ChallengeStopped -> Text("授权受限，登录已停止")
+            OAuthStatus.ChallengeStopped -> Text(issue?.message ?: "授权受限，登录已停止")
             OAuthStatus.Cancelled, OAuthStatus.Failed -> {
-                Text(if (status == OAuthStatus.Cancelled) "已取消授权" else "授权失败或已超时")
+                Text(if (status == OAuthStatus.Cancelled) "已取消授权" else issue?.message ?: "授权失败或已超时")
                 Button(onClick = onRetry) { Text("重新授权") }
             }
         }

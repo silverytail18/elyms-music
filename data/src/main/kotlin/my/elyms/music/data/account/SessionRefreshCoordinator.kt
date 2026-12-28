@@ -10,12 +10,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import my.elyms.music.domain.AccountScope
+import my.elyms.music.domain.LoginIssue
 import my.elyms.music.rustbridge.LoginBridge
 import my.elyms.music.rustbridge.LoginBridgeError
 import my.elyms.music.rustbridge.LoginBridgeFailure
 
 /** 凭据确认失效或老会话降级后对 UI/状态呈现的统一脱敏提示文案。 */
-const val SESSION_EXPIRED_USER_MESSAGE: String = "登录已过期，请重新登录"
+val SESSION_EXPIRED_USER_MESSAGE: String = LoginIssue.Expired.message
 
 /** 老会话接管降级或刷新失效的明确原因分类，便于状态断言与诊断。 */
 enum class SessionDowngradeReason {
@@ -182,7 +183,31 @@ internal class SessionRefreshCoordinator(
     private val _status = MutableStateFlow<AccountSessionStatus>(AccountSessionStatus.Inactive)
     val status: StateFlow<AccountSessionStatus> = _status.asStateFlow()
 
-    fun sessionExpiredNotice(): String? = (_status.value as? AccountSessionStatus.Expired)?.message
+    private val startupChecked = AtomicBoolean()
+    @Volatile private var restoredNotice = false
+
+    fun sessionExpiredNotice(): String? = when (val current = _status.value) {
+        is AccountSessionStatus.Expired -> current.message
+        AccountSessionStatus.Inactive -> SESSION_EXPIRED_USER_MESSAGE.takeIf { restoredNotice }
+        else -> null
+    }
+
+    /** 每个进程只在首个主壳就绪后检查。只有失效事件跨进程，临时刷新失败不销毁凭据。 */
+    fun consumeStartupNotice(): String? {
+        if (!startupChecked.compareAndSet(false, true)) return null
+        return try {
+            val status = _status.value
+            when {
+                vaultProvider().consumeExpiryNotice() -> SESSION_EXPIRED_USER_MESSAGE
+                status is AccountSessionStatus.TransientFailure &&
+                    status.error == LoginBridgeError.CREDENTIAL_REFRESH -> LoginIssue.RefreshFailed.message
+                else -> null
+            }
+        } catch (_: Exception) {
+            // 发布失败则旧镜像仍为待提示，下次冷启再读。
+            null
+        }
+    }
 
     fun isGenerationDegraded(generation: Long): Boolean = synchronized(stateLock) {
         generation in degradedGenerations
@@ -234,6 +259,7 @@ internal class SessionRefreshCoordinator(
     fun onExplicitLogout(generation: Long) {
         synchronized(stateLock) {
             if (probedGeneration == generation) probedGeneration = null
+            restoredNotice = false
             degradedGenerations.remove(generation)
             _status.value = AccountSessionStatus.Inactive
         }
@@ -261,6 +287,7 @@ internal class SessionRefreshCoordinator(
             return@synchronized StartupRecoveryResult.Inactive
         }
         if (active.state != State.ACTIVE) {
+            restoredNotice = runCatching { vault.expiryNotice() != null }.getOrDefault(false)
             if (!migrationMarker.isCompleted()) {
                 migrationMarker.markCompleted()
             }
@@ -340,7 +367,7 @@ internal class SessionRefreshCoordinator(
         val isExpired = try {
             loginBridge.checkExpired(credJson)
         } catch (failure: LoginBridgeFailure) {
-            if (failure.reason == LoginBridgeError.CREDENTIAL_EXPIRED) {
+            if (failure.loginIssue() == LoginIssue.Expired) {
                 true
             } else {
                 recordTransientFailure(scope, failure.reason, failure.statusCode)
@@ -555,7 +582,7 @@ internal class SessionRefreshCoordinator(
                 }
             }
             is LoginBridgeFailure -> {
-                if (cause.reason == LoginBridgeError.CREDENTIAL_EXPIRED) {
+                if (cause.loginIssue() == LoginIssue.Expired) {
                     val expired = downgradeSession(
                         vault = vault,
                         expected = expected,
@@ -616,7 +643,7 @@ internal class SessionRefreshCoordinator(
         }
         try {
             // 仅当 vault 当前代次仍为 expected.generation 时原子注销并销毁旧代密文与密钥。
-            vault.logout(expected.generation)
+            vault.logout(expected.generation, expired = true)
         } catch (_: Exception) {
             // 极端持久化故障时，degradedGenerations 仍阻止本代被继续视作在线。
         }

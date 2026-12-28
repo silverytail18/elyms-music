@@ -7,7 +7,7 @@ import javax.net.ssl.SSLException
 import kotlinx.coroutines.*
 import my.elyms.music.data.protocol.*
 import my.elyms.music.rustbridge.LoginBridgeFailure
-import my.elyms.music.rustbridge.LoginBridgeError
+import my.elyms.music.domain.LoginIssue
 import my.elyms.music.domain.QrDriver
 import my.elyms.music.domain.QrLoginCommand
 import my.elyms.music.domain.QrLoginPort
@@ -148,13 +148,13 @@ internal class QrLoginMachine(
         }
     }
 
-    @Synchronized private fun finish(run: Run, state: QrLoginState) {
+    @Synchronized private fun finish(run: Run, state: QrLoginState, issue: LoginIssue? = null) {
         if (active !== run) return
         active = null
         run.pendingToken = null
         run.confirmation?.cancel()
         run.confirmation = null
-        view = QrLoginSnapshot(state, run.id, run.deadline, driver = run.driver)
+        view = QrLoginSnapshot(state, run.id, run.deadline, driver = run.driver, issue = issue)
         run.timer?.cancel()
         run.job.cancel()
     }
@@ -211,14 +211,19 @@ internal class QrLoginMachine(
                 if (event.attemptId != run.id) continue
                 when (classify(Operation.LOGIN, Layer.DATA, event.code, event.signals)) {
                     ResultKind.Success -> Unit
-                    ResultKind.RegionDenied, ResultKind.ChallengeStopped -> return finish(run, ChallengeStopped)
-                    ResultKind.Expired -> return finish(run, Expired)
-                    else -> return finish(run, Interrupted)
+                    ResultKind.RegionDenied -> return finish(run, ChallengeStopped)
+                    ResultKind.ChallengeStopped -> {
+                        val issue = businessIssue(event.code.toLong()).takeUnless { it == LoginIssue.Unsuccessful }
+                        return finish(run, ChallengeStopped, issue)
+                    }
+                    ResultKind.Expired -> return finish(run, Expired, LoginIssue.Expired)
+                    else -> return finish(run, Interrupted, businessIssue(event.code.toLong()))
                 }
                 when (event.type) {
                     "waiting" -> if (!step(run, ChallengeReady, png, challenge.launchUrl)) return
                     "scanned" -> if (!step(run, Scanned, png)) return
                     "timeout" -> return finish(run, Expired)
+                    "refused" -> return finish(run, Cancelled, LoginIssue.Refused)
                     "canceled" -> return finish(run, Cancelled)
                     "exchanging" -> {
                         if (!step(run, Confirmed) || !step(run, Exchanging)) return
@@ -235,11 +240,19 @@ internal class QrLoginMachine(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: LoginBridgeFailure) {
-            finish(run, if (failure.reason == LoginBridgeError.UNAVAILABLE) Unavailable else Interrupted)
-        } catch (_: AuthStopped) {
-            finish(run, ChallengeStopped)
-        } catch (_: Exception) {
-            finish(run, if (now() >= run.deadline) Expired else Interrupted)
+            val issue = failure.loginIssue()
+            val state = when (issue) {
+                null, LoginIssue.Refused -> Cancelled
+                LoginIssue.QrExpired, LoginIssue.Expired -> Expired
+                LoginIssue.Unavailable -> Unavailable
+                else -> Interrupted
+            }
+            finish(run, state, issue)
+        } catch (stopped: AuthStopped) {
+            finish(run, ChallengeStopped, stopped.issue)
+        } catch (error: Exception) {
+            if (now() >= run.deadline) finish(run, Expired)
+            else finish(run, Interrupted, if (error.isQrTransportLoss()) LoginIssue.Network else LoginIssue.Unexpected)
         } finally {
             gateway.close(run.id)
         }

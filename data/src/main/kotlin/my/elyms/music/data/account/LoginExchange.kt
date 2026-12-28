@@ -68,6 +68,6 @@ internal fun checkLoginStop(code: Long?) {
         451L -> throw AuthStopped(StopReason.REGION)
     }
     if (classify(Operation.LOGIN, Layer.DATA, code?.toInt()) == ResultKind.ChallengeStopped) {
-        throw AuthStopped(StopReason.CHALLENGE)
+        throw AuthStopped(StopReason.CHALLENGE, businessIssue(code))
     }
 }

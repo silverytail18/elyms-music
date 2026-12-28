@@ -4,7 +4,7 @@ import java.security.SecureRandom
 import java.util.Timer
 import java.util.UUID
 import kotlin.concurrent.schedule
-import my.elyms.music.rustbridge.LoginBridgeError
+import my.elyms.music.domain.LoginIssue
 import my.elyms.music.rustbridge.LoginBridgeFailure
 
 internal enum class LoginState {
@@ -17,7 +17,13 @@ internal class Attempt(
 
 internal class Candidate(val account: String, val bytes: ByteArray)
 internal enum class StopReason { REGION, CHALLENGE, DEVICE_LIMIT, RATE_LIMIT }
-internal class AuthStopped(val reason: StopReason) : Exception()
+private fun StopReason.issue(): LoginIssue? = when (this) {
+    StopReason.RATE_LIMIT -> LoginIssue.RateLimited
+    StopReason.DEVICE_LIMIT -> LoginIssue.DeviceLimit
+    else -> null
+}
+
+internal class AuthStopped(val reason: StopReason, val issue: LoginIssue? = reason.issue()) : Exception()
 
 internal interface AuthGateway : CandidateProbe {
     fun open(state: String) {}
@@ -33,6 +39,8 @@ internal class LoginMachine(
     private val random = SecureRandom()
     private var attempt: Attempt? = null
     private var phase = LoginState.Idle
+    @Volatile var issue: LoginIssue? = null
+        private set
     private var timeout: Timer? = null
 
     val state: LoginState
@@ -47,6 +55,7 @@ internal class LoginMachine(
         val start = Attempt(UUID.randomUUID(), nonce, now() + 120_000, vault.pointer().generation)
         gateway.open(start.state)
         attempt = start
+        issue = null
         phase = LoginState.AwaitingCallback
         timeout = Timer(true).apply {
             schedule(120_000L) {
@@ -58,7 +67,8 @@ internal class LoginMachine(
         return start
     }
 
-    private fun finish(result: LoginState) {
+    private fun finish(result: LoginState, issue: LoginIssue? = null) {
+        this.issue = issue
         phase = result
         attempt = null
         timeout?.cancel()
@@ -76,11 +86,7 @@ internal class LoginMachine(
     }
 
     @Synchronized fun stop(id: UUID, reason: StopReason) {
-        if (attempt?.attemptId != id) return
-        when (reason) {
-            StopReason.REGION, StopReason.CHALLENGE, StopReason.DEVICE_LIMIT, StopReason.RATE_LIMIT ->
-                finish(LoginState.ChallengeStopped)
-        }
+        if (attempt?.attemptId == id) finish(LoginState.ChallengeStopped, reason.issue())
     }
 
     // Consume under the monitor, then exchange outside it so cancellation remains possible.
@@ -122,12 +128,23 @@ internal class LoginMachine(
                 candidate.bytes.fill(0)
             }
         } catch (stopped: AuthStopped) {
-            stop(id, stopped.reason)
+            synchronized(this) {
+                if (attempt === current) finish(LoginState.ChallengeStopped, stopped.issue)
+            }
         } catch (error: Exception) {
             synchronized(this) {
                 if (attempt === current) {
-                    val unavailable = error is LoginBridgeFailure && error.reason == LoginBridgeError.UNAVAILABLE
-                    finish(if (unavailable) LoginState.Unavailable else LoginState.Failed)
+                    if (error is LoginBridgeFailure) {
+                        val issue = error.loginIssue()
+                        val result = when (issue) {
+                            null -> LoginState.Cancelled
+                            LoginIssue.Unavailable -> LoginState.Unavailable
+                            else -> LoginState.Failed
+                        }
+                        finish(result, issue)
+                    } else {
+                        finish(LoginState.Failed, LoginIssue.Unexpected)
+                    }
                 }
             }
         }

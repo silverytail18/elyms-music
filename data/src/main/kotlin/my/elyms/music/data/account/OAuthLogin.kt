@@ -77,7 +77,7 @@ class OAuthLogin internal constructor(
             val raw = try {
                 bridge.exchangeOAuthCodeJson(handle, code, cookieHeader, nowEpochMs())
             } catch (failure: LoginBridgeFailure) {
-                checkLoginStop(failure.statusCode)
+                checkLoginStop(failure.details()?.code ?: failure.statusCode)
                 throw failure
             }
             val result = wire.decodeFromString<OAuthExchangeResult>(raw)
@@ -122,6 +122,8 @@ class OAuthLogin internal constructor(
             }
         }
     }
+
+    val issue get() = machine.issue
 
     val status: OAuthStatus
         get() = when (machine.state) {

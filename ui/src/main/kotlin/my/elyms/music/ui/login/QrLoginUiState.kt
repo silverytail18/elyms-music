@@ -1,5 +1,6 @@
 package my.elyms.music.ui.login
 
+import my.elyms.music.domain.LoginIssue
 import my.elyms.music.domain.QrDriver
 import my.elyms.music.domain.QrLoginSnapshot
 import my.elyms.music.domain.QrLoginState
@@ -210,8 +211,8 @@ fun mapQrLoginUiState(
         QrLoginState.Expired -> QrLoginUiState(
             state = snapshot.state,
             attemptId = snapshot.attemptId,
-            headline = "二维码已过期",
-            detail = "当前二维码已失效，请刷新获取新的二维码。",
+            headline = if (snapshot.issue == LoginIssue.Expired) "登录已过期" else "二维码已过期",
+            detail = snapshot.issue?.message ?: "当前二维码已失效，请刷新获取新的二维码。",
             showQr = false,
             isLoading = false,
             isSuccess = false,
@@ -226,8 +227,8 @@ fun mapQrLoginUiState(
         QrLoginState.Cancelled -> QrLoginUiState(
             state = snapshot.state,
             attemptId = snapshot.attemptId,
-            headline = "已取消登录",
-            detail = "本次扫码已取消，可重新开始登录。",
+            headline = if (snapshot.issue == LoginIssue.Refused) "登录已被拒绝" else "已取消登录",
+            detail = snapshot.issue?.message ?: "本次扫码已取消，可重新开始登录。",
             showQr = false,
             isLoading = false,
             isSuccess = false,
@@ -242,7 +243,7 @@ fun mapQrLoginUiState(
         QrLoginState.Unavailable -> QrLoginUiState(
             state = snapshot.state,
             attemptId = snapshot.attemptId,
-            headline = "扫码登录不可用",
+            headline = "登录组件暂不可用",
             detail = if (desktop) "QQ 扫码暂不可用。若两种方式都不可用，请安装包含完整登录组件的版本。"
                 else "QQ 音乐扫码暂不可用，可切换到备用的 QQ 扫码。两种方式都需要登录组件。",
             showQr = false,
@@ -260,7 +261,7 @@ fun mapQrLoginUiState(
             state = snapshot.state,
             attemptId = snapshot.attemptId,
             headline = "扫码流程中断",
-            detail = "网络连接或会话已中断，请重试。",
+            detail = snapshot.issue?.message ?: "网络连接或会话已中断，请重试。",
             showQr = false,
             isLoading = false,
             isSuccess = false,
@@ -276,7 +277,7 @@ fun mapQrLoginUiState(
             state = snapshot.state,
             attemptId = snapshot.attemptId,
             headline = "扫码已停止",
-            detail = "触发安全校验或地区限制，已停止自动重试，请稍后再检查网络与账号状态。",
+            detail = snapshot.issue?.message ?: "触发安全校验或地区限制，已停止自动重试，请稍后再检查网络与账号状态。",
             showQr = false,
             isLoading = false,
             isSuccess = false,

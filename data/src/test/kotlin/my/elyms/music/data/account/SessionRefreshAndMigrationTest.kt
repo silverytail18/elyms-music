@@ -42,6 +42,7 @@ class SessionRefreshAndMigrationTest {
     @get:Rule val temp = TemporaryFolder()
 
     private class FakeLoginBridge(
+        var onLogout: (String) -> Unit = {},
         override var isAvailable: Boolean = true,
         var onRefresh: (String) -> String = { error("Unexpected refresh call") },
         var onCheckExpired: (String) -> Boolean = { false },
@@ -82,7 +83,7 @@ class SessionRefreshAndMigrationTest {
             nowMs: Long,
         ): String = error("unused in RB-2")
 
-        override fun logout(credentialJson: String) = error("unused in RB-2")
+        override fun logout(credentialJson: String) = onLogout(credentialJson)
     }
 
 
@@ -311,6 +312,162 @@ class SessionRefreshAndMigrationTest {
     // -----------------------------------------------------------------------
     // 合成测试 2：刷新回过期降级（-11 标记失效可断言；网络失败保留会话且可区分）
     // -----------------------------------------------------------------------
+
+    private fun CoroutineScope.runtimeFor(vault: AccountVault, bridge: LoginBridge) =
+        AccountRuntime.assemble(
+            vault = vault, workerScope = this, loginBridge = bridge,
+            sender = AccountHttpSender { _, _, _ -> error("Unexpected network") },
+            sourceProvider = null,
+        )
+
+    @Test fun pendingMigrationNoticeSurvivesDeathAndIsConsumedOnlyOnce() = runBlocking {
+        val folder = temp.newFolder()
+        val keys = TestKeys()
+        fun open() = AccountVault(FileVaultStore(folder), keys)
+        val vault = open()
+        seedVault(vault, qqSession(openid = null))
+        val initial = runtimeFor(vault, FakeLoginBridge())
+        assertNull(initial.accounts.current())
+        assertEquals(ExpiryNotice.PENDING, vault.expiryNotice())
+        val cold = runtimeFor(open(), FakeLoginBridge())
+        assertNull(cold.accounts.current())
+        assertEquals(SESSION_EXPIRED_USER_MESSAGE, cold.consumeStartupNotice())
+        assertNull(cold.consumeStartupNotice())
+        assertEquals(SESSION_EXPIRED_USER_MESSAGE, cold.accounts.sessionExpiredNotice())
+        val next = runtimeFor(open(), FakeLoginBridge())
+        assertNull(next.accounts.current())
+        assertNull(next.consumeStartupNotice())
+        assertEquals(SESSION_EXPIRED_USER_MESSAGE, next.accounts.sessionExpiredNotice())
+    }
+
+    @Test fun noticePublishFailureKeepsPendingAndLaterGenerationCanNotifyAgain() = runBlocking {
+        val folder = temp.newFolder()
+        val keys = TestKeys()
+        val vault = AccountVault(FileVaultStore(folder), keys)
+        seedVault(vault, qqSession(openid = null))
+        assertNull(runtimeFor(vault, FakeLoginBridge()).accounts.current())
+        val broken = AccountVault(FileVaultStore(folder, beforePublish = { throw java.io.IOException() }), keys)
+        assertNull(runtimeFor(broken, FakeLoginBridge()).consumeStartupNotice())
+        val reopened = AccountVault(FileVaultStore(folder), keys)
+        assertEquals(SESSION_EXPIRED_USER_MESSAGE, runtimeFor(reopened, FakeLoginBridge()).consumeStartupNotice())
+        assertNull(runtimeFor(reopened, FakeLoginBridge()).consumeStartupNotice())
+        seedVault(reopened, qqSession(loginType = 1))
+        val next = runtimeFor(reopened, FakeLoginBridge())
+        assertNull(next.accounts.current())
+        assertEquals(SESSION_EXPIRED_USER_MESSAGE, next.consumeStartupNotice())
+    }
+
+    @Test fun healthySessionExplicitLogoutAndReloginSuppressOldNotices() = runBlocking {
+        val vault = AccountVault(MemoryStore(), TestKeys())
+        val active = seedVault(vault)
+        val runtime = runtimeFor(vault, FakeLoginBridge())
+        val scope = requireNotNull(runtime.accounts.current()).scope
+        assertNull(runtime.consumeStartupNotice())
+        runtime.accounts.logout(scope)
+        assertEquals(active.generation + 1, vault.pointer().generation)
+        assertNull(runtimeFor(vault, FakeLoginBridge()).consumeStartupNotice())
+        seedVault(vault, qqSession(openid = null))
+        assertNull(runtimeFor(vault, FakeLoginBridge()).accounts.current())
+        assertEquals(ExpiryNotice.PENDING, vault.expiryNotice())
+        seedVault(vault)
+        val next = runtimeFor(vault, FakeLoginBridge())
+        assertNotNull(next.accounts.current())
+        assertNull(next.consumeStartupNotice())
+        assertNull(next.accounts.sessionExpiredNotice())
+    }
+
+    @Test fun expiredProbeAndFailedRefreshHaveDistinctStartupCopy() = runBlocking {
+        for (error in listOf(LoginBridgeError.CREDENTIAL_EXPIRED, LoginBridgeError.CREDENTIAL_REFRESH)) {
+            val vault = AccountVault(MemoryStore(), TestKeys())
+            seedVault(vault)
+            val runtime = runtimeFor(vault, FakeLoginBridge(
+                onCheckExpired = { throw LoginBridgeFailure(LoginBridgeError.LOGIN_BUSINESS, 104400) },
+                onRefresh = { throw LoginBridgeFailure(error) },
+            ))
+            val expired = error == LoginBridgeError.CREDENTIAL_EXPIRED
+            assertEquals(expired, runtime.accounts.current() == null)
+            assertEquals(if (expired) "登录已过期，请重新登录" else "登录状态刷新失败，请重新登录",
+                runtime.consumeStartupNotice())
+            assertNull(runtime.consumeStartupNotice())
+            assertEquals(expired, runtime.accounts.sessionExpiredNotice() != null)
+        }
+    }
+
+    @Test fun serverLogoutReceivesOneSnapshotAfterLocalRevocation() = runBlocking {
+        val keys = TestKeys()
+        val vault = AccountVault(MemoryStore(), keys)
+        val session = qqSession()
+        val active = seedVault(vault, session)
+        val calls = AtomicInteger()
+        val seen = AtomicReference<String>()
+        val runtime = runtimeFor(vault, FakeLoginBridge(onLogout = {
+            calls.incrementAndGet()
+            if (vault.pointer().state == State.INACTIVE && keys.aliases().isEmpty()) seen.set(it)
+        }))
+        runtime.accounts.logout(AccountScope(session.musicid.toString(), active.generation))
+        coroutineContext[kotlinx.coroutines.Job]!!.children.toList().forEach { it.join() }
+        assertEquals(1, calls.get())
+        val decoded = SessionCredentialCodec.fromCredentialJson(requireNotNull(seen.get()))
+        assertTrue(SessionCredentialCodec.toCredentialJson(session) == SessionCredentialCodec.toCredentialJson(decoded))
+        assertFalse(seen.get().contains("nickname"))
+        assertEquals(active.generation + 1, vault.pointer().generation)
+    }
+
+    @Test fun blockedOrFailedServerLogoutCannotDelayOrRollbackLocalLogout() = runBlocking {
+        for (failure in listOf(LoginBridgeFailure(LoginBridgeError.LOGIN_BUSINESS, -13),
+            java.io.IOException(), UnsatisfiedLinkError())) {
+            val vault = AccountVault(MemoryStore(), TestKeys())
+            val active = seedVault(vault)
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val finished = CountDownLatch(1)
+            val runtime = runtimeFor(vault, FakeLoginBridge(onLogout = {
+                entered.countDown()
+                try {
+                    release.await(5, TimeUnit.SECONDS)
+                    throw failure
+                } finally {
+                    finished.countDown()
+                }
+            }))
+            try {
+                runtime.accounts.logout(AccountScope(requireNotNull(active.accountKey), active.generation))
+                assertTrue(entered.await(2, TimeUnit.SECONDS))
+                assertEquals(1L, finished.count)
+                assertEquals(State.INACTIVE, vault.pointer().state)
+                assertEquals(active.generation + 1, vault.pointer().generation)
+            } finally {
+                release.countDown()
+            }
+            coroutineContext[kotlinx.coroutines.Job]!!.children.toList().forEach { it.join() }
+            assertNull(runtime.accounts.current())
+        }
+    }
+
+    @Test fun unavailableBridgeOrUnreadableSnapshotStillRevokesLocally() = runBlocking {
+        for (available in listOf(false, true)) {
+            val vault = AccountVault(MemoryStore(), TestKeys())
+            val active = if (available) vault.login(0, "77", Channel.QR, byteArrayOf(1)) else seedVault(vault)
+            val calls = AtomicInteger()
+            val runtime = runtimeFor(vault, FakeLoginBridge(isAvailable = available, onLogout = { calls.incrementAndGet() }))
+            runtime.accounts.logout(AccountScope(requireNotNull(active.accountKey), active.generation))
+            coroutineContext[kotlinx.coroutines.Job]!!.children.toList().forEach { it.join() }
+            assertEquals(0, calls.get())
+            assertEquals(State.INACTIVE, vault.pointer().state)
+            assertEquals(active.generation + 1, vault.pointer().generation)
+        }
+    }
+
+    @Test fun emptyVaultLogoutSkipsServerAndKeepsEmptyGeneration() = runBlocking {
+        val vault = AccountVault(MemoryStore(), TestKeys())
+        val calls = AtomicInteger()
+        val runtime = runtimeFor(vault, FakeLoginBridge(onLogout = { calls.incrementAndGet() }))
+        runtime.accounts.logout(AccountScope("guest", 0))
+        coroutineContext[kotlinx.coroutines.Job]!!.children.toList().forEach { it.join() }
+        assertEquals(0, calls.get())
+        assertEquals(Active(), vault.pointer())
+        assertNull(runtime.consumeStartupNotice())
+    }
 
     @Test
     fun refreshReturningCredentialExpiredDowngradesSessionAndExposesUserMessage() = runBlocking {

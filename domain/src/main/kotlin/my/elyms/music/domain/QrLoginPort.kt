@@ -20,6 +20,7 @@ class QrLoginSnapshot(
     // 与二维码同寿命，仅用于当前页面拉起确认，不记录或持久化。
     val launchUrl: String? = null,
     val driver: QrDriver = QrDriver.Mobile,
+    val issue: LoginIssue? = null,
 ) {
     // 已进入换票、候选确认或安全停机时不允许用切换命令另起一单。
     val canSwitchDriver: Boolean get() = when (state) {
