@@ -140,3 +140,4 @@
 - 第 2 项，定向修复。移动网关只在收到 exchanging 且尚未交候选时，把一般失败映为独立 ExchangeFailed，快照并列透传 LoginIssue 与可选数字码。取消、过期、拒绝、安全停机保留原有语义，换票不重放。页面显示「扫码换票失败」和固定提示，有独立码才附码，零与 JNI 保留段不展示。新增合成用例计划 :data +3、:ui +1、Rust host +1。未修改 Rust 生产代码、依赖、解密、WebView 或深链。本项解决可诊断性，扫码能否成功仍待实测。
 - 第 3 项，离线合成回归。专用 scratch 独立编译八模块，使用宿主 R、BuildConfig、SystemClock 替身。按非零预期数硬断言并逐套件与 RB-6 对账，:data 220+3=223、:ui 255+1=256、:app 5+0=5、BridgeChecks 17+0=17、Rust host 27+1=28，均通过。JUnit 与 Rust 零忽略。Rust clippy 全目标 -D warnings 通过，JNI 符号 19/19，JVM 生产与 mock 两套冒烟均通过。Kotlin 仅两处既有播放器恒真警告。未跑 Gradle、CI 或真机。
 - 第 4 项，交付。[FIX4 报告](../docs/e8-fix4-report.md) 分列案头证据、协调者探针就绪记录、代码与合成验证、待银拾在场实测。核 OPEN-ISSUES 末号 50，新增第 51 项移动扫码确认后中断、第 52 项同机回程提示版本，均保留真机待查。仅本地提交与 bundle，未合并、未推送。
+- 交付提交 `7543c7f`（基线 `4cc495b`）的 `/tmp/fix4-7543c7f.bundle` 已过 git bundle verify，SHA-256 为 `bc586bf58e314a7523e4b8205661e2112c77eab427f5946fa70a7a041516f823`。校验值由后续独立日志提交记录，含该日志的分支最终包另以最终短提交号命名并在交付消息提供校验值。
