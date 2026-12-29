@@ -4,7 +4,7 @@ enum class QrDriver { Mobile, Desktop }
 
 enum class QrLoginState {
     Idle, Starting, ChallengeReady, Scanned, Confirmed, Exchanging, CandidateVerify,
-    CandidateConfirm, Committed, Expired, Cancelled, Interrupted, ChallengeStopped, Unavailable
+    CandidateConfirm, Committed, Expired, Cancelled, Interrupted, ExchangeFailed, ChallengeStopped, Unavailable
 }
 
 // Render the supplied PNG (plain Base64) directly. Never log or persist it.
@@ -21,11 +21,14 @@ class QrLoginSnapshot(
     val launchUrl: String? = null,
     val driver: QrDriver = QrDriver.Mobile,
     val issue: LoginIssue? = null,
+    // 仅移动扫码换票失败时随定型提示显示。不得填 JNI 状态码或从错误文案提取。
+    val errorCode: Long? = null,
 ) {
     // 已进入换票、候选确认或安全停机时不允许用切换命令另起一单。
     val canSwitchDriver: Boolean get() = when (state) {
         QrLoginState.Idle, QrLoginState.Starting, QrLoginState.ChallengeReady, QrLoginState.Scanned,
-        QrLoginState.Expired, QrLoginState.Cancelled, QrLoginState.Interrupted, QrLoginState.Unavailable -> true
+        QrLoginState.Expired, QrLoginState.Cancelled, QrLoginState.Interrupted,
+        QrLoginState.ExchangeFailed, QrLoginState.Unavailable -> true
         else -> false
     }
 }

@@ -11,6 +11,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QrLoginUiStateMapperTest {
+    @Test fun exchangeFailureShowsOnlyTypedHintAndOptionalNumericCodeAndAllowsManualRestart() {
+        val failed = QrLoginSnapshot(QrLoginState.ExchangeFailed, "a", issue = LoginIssue.Binding, errorCode = 20274)
+        val state = mapQrLoginUiState(failed, 0)
+        assertEquals("扫码换票失败", state.headline)
+        assertEquals(LoginIssue.Binding.message + "（错误码 20274）", state.detail)
+        assertFalse(state.showQr)
+        assertTrue(failed.canSwitchDriver)
+        assertEquals(QrLoginPrimaryAction.Start, state.primaryAction)
+        val port = FakeQrLoginPort(failed)
+        assertTrue(QrLoginCommandDispatcher(port).start(failed))
+        assertEquals(1, port.submittedCommands.size)
+        val noCode = QrLoginSnapshot(QrLoginState.ExchangeFailed, issue = LoginIssue.Network)
+        assertEquals(LoginIssue.Network.message, mapQrLoginUiState(noCode, 0).detail)
+        assertEquals("扫码流程中断", mapQrLoginUiState(QrLoginSnapshot(QrLoginState.Interrupted), 0).headline)
+    }
+
     @Test fun specificCopyPreservesStoppedActionsAndDistinguishesRefusal() {
         fun show(state: QrLoginState, issue: LoginIssue?) =
             mapQrLoginUiState(QrLoginSnapshot(state, issue = issue), 0)

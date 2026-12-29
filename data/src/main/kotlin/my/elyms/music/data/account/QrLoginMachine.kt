@@ -148,13 +148,15 @@ internal class QrLoginMachine(
         }
     }
 
-    @Synchronized private fun finish(run: Run, state: QrLoginState, issue: LoginIssue? = null) {
+    @Synchronized private fun finish(
+        run: Run, state: QrLoginState, issue: LoginIssue? = null, errorCode: Long? = null
+    ) {
         if (active !== run) return
         active = null
         run.pendingToken = null
         run.confirmation?.cancel()
         run.confirmation = null
-        view = QrLoginSnapshot(state, run.id, run.deadline, driver = run.driver, issue = issue)
+        view = QrLoginSnapshot(state, run.id, run.deadline, driver = run.driver, issue = issue, errorCode = errorCode)
         run.timer?.cancel()
         run.job.cancel()
     }
@@ -239,6 +241,10 @@ internal class QrLoginMachine(
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (failure: MobileExchangeFailure) {
+            synchronized(this) {
+                if (valid(run)) finish(run, ExchangeFailed, failure.issue, failure.code)
+            }
         } catch (failure: LoginBridgeFailure) {
             val issue = failure.loginIssue()
             val state = when (issue) {

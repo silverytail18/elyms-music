@@ -8,6 +8,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import my.elyms.music.domain.LoginIssue
 import my.elyms.music.domain.QrLoginCommand.*
+import my.elyms.music.domain.QrLoginSnapshot
 import my.elyms.music.domain.QrLoginState.*
 import my.elyms.music.rustbridge.*
 import org.junit.Assert.*
@@ -220,13 +221,103 @@ class BridgeQrGatewayTest {
             val machine = runtime(fake).newQrLogin()
             machine.submit(Start)
             advanceUntilIdle()
-            assertEquals(Interrupted, machine.snapshot.state)
+            assertEquals(if (prefix.isEmpty()) Interrupted else ExchangeFailed, machine.snapshot.state)
+            assertNull(machine.snapshot.errorCode)
             assertEquals(LoginIssue.Network, machine.snapshot.issue)
             assertEquals(expectedRuns, fake.limits.size)
             assertTrue(fake.limits.zipWithNext().all { (a, b) -> a > b })
             assertEquals(1, fake.created)
             assertEquals(1, fake.destroyed)
         }
+    }
+
+    private fun TestScope.failedRun(events: String, failure: LoginBridgeFailure): QrLoginSnapshot {
+        val fake = Fake()
+        fake.onRun = {
+            fake.events = events
+            throw failure
+        }
+        val machine = runtime(fake).newQrLogin()
+        machine.submit(Start)
+        advanceUntilIdle()
+        assertEquals(1, fake.limits.size)
+        assertEquals(1, fake.destroyed)
+        assertEquals(0, probes)
+        assertTrue(store.read().rows.isEmpty())
+        return machine.snapshot
+    }
+
+    @Test fun exchangeFailureKeepsBusinessCodeFromEventOrSlotAndClearsOnRetry() = runTest {
+        val fake = Fake()
+        fake.onRun = {
+            fake.events = """[{"type":"scanned"},{"type":"exchanging"},{"type":"failed","code":20261}]"""
+            throw LoginBridgeFailure(LoginBridgeError.LOGIN_BUSINESS, -13)
+        }
+        val machine = runtime(fake).newQrLogin()
+        machine.submit(Start)
+        advanceTimeBy(21)
+        assertEquals(Scanned, machine.snapshot.state)
+        advanceTimeBy(10)
+        assertEquals(Exchanging, machine.snapshot.state)
+        advanceUntilIdle()
+        assertEquals(ExchangeFailed, machine.snapshot.state)
+        assertEquals(LoginIssue.Unsuccessful, machine.snapshot.issue)
+        assertEquals(20261L, machine.snapshot.errorCode)
+        assertNull(machine.snapshot.payload)
+        assertNull(machine.snapshot.launchUrl)
+        assertEquals(1, fake.limits.size)
+        fake.onRun = {
+            fake.events = """[{"type":"exchanging"}]"""
+            throw LoginBridgeFailure(LoginBridgeError.LOGIN_BUSINESS, -13, """{"code":20274,"message":"private-marker"}""")
+        }
+        machine.submit(Start)
+        assertNull(machine.snapshot.errorCode)
+        advanceUntilIdle()
+        assertEquals(ExchangeFailed, machine.snapshot.state)
+        assertEquals(LoginIssue.Binding, machine.snapshot.issue)
+        assertEquals(20274L, machine.snapshot.errorCode)
+        assertEquals(2, fake.destroyed)
+        assertEquals(0, probes)
+        assertTrue(store.read().rows.isEmpty())
+    }
+
+    @Test fun directExchangeErrorsKeepNumericCodesButNeverInventOneFromJniStatusOrText() = runTest {
+        for ((code, expected) in listOf(-1L to -1L, 403L to 403L, -16L to null, 0L to null)) {
+            val result = failedRun(
+                """[{"type":"exchanging"},{"type":"failed","code":$code}]""",
+                LoginBridgeFailure(LoginBridgeError.PROTOCOL, -16, """{"code":$code,"message":"private-marker 20261"}""")
+            )
+            assertEquals(ExchangeFailed, result.state)
+            assertEquals(LoginIssue.Unexpected, result.issue)
+            assertEquals(expected, result.errorCode)
+        }
+        val missing = failedRun(
+            """[{"type":"exchanging"},{"type":"failed"}]""",
+            LoginBridgeFailure(LoginBridgeError.LOGIN_BUSINESS, -13, "{broken")
+        )
+        assertEquals(ExchangeFailed, missing.state)
+        assertEquals(LoginIssue.Unsuccessful, missing.issue)
+        assertNull(missing.errorCode)
+    }
+
+    @Test fun exchangeDoesNotOverrideStopExpiryOrCancellationAndScannedAloneIsNotExchange() = runTest {
+        for ((code, state) in listOf(429 to ChallengeStopped, 451 to ChallengeStopped, 20279 to ChallengeStopped, 104401 to Expired)) {
+            val result = failedRun(
+                """[{"type":"exchanging"},{"type":"failed","code":$code}]""",
+                LoginBridgeFailure(LoginBridgeError.QR_FLOW, -14)
+            )
+            assertEquals(state, result.state)
+            assertNull(result.errorCode)
+        }
+        val cancelled = failedRun("""[{"type":"exchanging"}]""", LoginBridgeFailure(LoginBridgeError.CANCELLED, -15))
+        assertEquals(Cancelled, cancelled.state)
+        assertNull(cancelled.issue)
+        val early = failedRun(
+            """[{"type":"scanned"},{"type":"failed","code":-14}]""",
+            LoginBridgeFailure(LoginBridgeError.QR_FLOW, -14, """{"reason":"login_failed"}""")
+        )
+        assertEquals(Interrupted, early.state)
+        assertNull(early.errorCode)
     }
 
     @Test fun nonRetryableNetworkFailureStopsImmediately() = runTest {
