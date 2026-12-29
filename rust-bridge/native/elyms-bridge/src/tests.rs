@@ -996,6 +996,36 @@ fn mobile_create_network_failure_is_scoped_and_redacted() {
 }
 
 #[test]
+fn mobile_exchange_preserves_observed_and_direct_codes_in_event_and_error_slot() {
+    let mut env = TEST_VM.attach_current_thread().unwrap();
+    for (observed, error, status, code) in [
+        (Some(20261), QmError::Login { code: 20261, message: "synthetic".into() }, STATUS_LOGIN_BUSINESS, 20261),
+        (None, QmError::GlobalApi { code: -1, data: "synthetic".into() }, STATUS_PROTOCOL, -1),
+    ] {
+        let id = mobile_fixture(&mut env);
+        let result = super::login::mobile_run(id, 1000, |_, _, _, observe| async move {
+            observe(MobileLoginEvent::Scanned);
+            observe(MobileLoginEvent::Exchanging);
+            if observed.is_some() {
+                observe(MobileLoginEvent::Failure { code: observed });
+            }
+            Err(error)
+        });
+        assert_eq!(result, Err(status));
+        let raw = login_poll_events(TEST_VM.get_env().unwrap(), JObject::null(), id);
+        let events: Vec<LoginEvent> = serde_json::from_str(&read_returned_jstring(&mut env, raw)).unwrap();
+        assert_eq!(events.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["scanned", "exchanging", "failed"]);
+        assert_eq!(events[2].code, Some(code));
+        assert!(events.iter().all(|e| e.credential.is_none()));
+        let payload = super::login::take_error(id).unwrap();
+        assert_eq!(payload.code, Some(code));
+        assert_eq!(payload.message, "移动扫码失败");
+        assert!(!payload.retryable);
+        login_attempt_destroy(TEST_VM.get_env().unwrap(), JObject::null(), id);
+    }
+}
+
+#[test]
 fn mobile_never_replays_a_dropped_exchange() {
     let mut env = TEST_VM.attach_current_thread().unwrap();
     let current = || TEST_VM.get_env().unwrap();

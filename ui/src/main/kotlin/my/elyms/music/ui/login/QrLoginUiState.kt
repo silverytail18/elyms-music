@@ -257,11 +257,14 @@ fun mapQrLoginUiState(
             canCancel = false,
         )
 
-        QrLoginState.Interrupted -> QrLoginUiState(
+        QrLoginState.Interrupted, QrLoginState.ExchangeFailed -> QrLoginUiState(
             state = snapshot.state,
             attemptId = snapshot.attemptId,
-            headline = "扫码流程中断",
-            detail = snapshot.issue?.message ?: "网络连接或会话已中断，请重试。",
+            headline = if (snapshot.state == QrLoginState.ExchangeFailed) "扫码换票失败" else "扫码流程中断",
+            detail = if (snapshot.state == QrLoginState.ExchangeFailed) {
+                (snapshot.issue ?: LoginIssue.Unsuccessful).message +
+                    (snapshot.errorCode?.let { "（错误码 $it）" } ?: "")
+            } else snapshot.issue?.message ?: "网络连接或会话已中断，请重试。",
             showQr = false,
             isLoading = false,
             isSuccess = false,

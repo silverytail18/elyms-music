@@ -85,6 +85,7 @@ class QrLoginCommandDispatcher(
             QrLoginState.Idle,
             QrLoginState.Cancelled,
             QrLoginState.Interrupted,
+            QrLoginState.ExchangeFailed,
         )
 
         val CANCELLABLE_STATES = setOf(

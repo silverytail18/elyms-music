@@ -13,10 +13,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import my.elyms.music.data.protocol.*
+import my.elyms.music.domain.LoginIssue
 import my.elyms.music.rustbridge.LoginAttemptHandle
 import my.elyms.music.rustbridge.LoginBridge
 import my.elyms.music.rustbridge.LoginBridgeError
 import my.elyms.music.rustbridge.LoginBridgeFailure
+
+internal class MobileExchangeFailure(val issue: LoginIssue, val code: Long?) : Exception()
 
 /** 每个状态机尝试独占原生句柄。只有 execute 协程读写本次尝试的事件与候选。 */
 internal class BridgeQrGateway(
@@ -111,11 +114,28 @@ internal class BridgeQrGateway(
             }
             else -> Unit
         }
-        if (businessCode != null && businessCode in 1L..Int.MAX_VALUE.toLong() &&
-            (failure == null || failure.reason == LoginBridgeError.LOGIN_BUSINESS || failure.reason == LoginBridgeError.QR_FLOW)
-        ) {
-            return QrEvent(id, "error", code = businessCode.toInt())
+        val eventCode = businessCode?.takeIf {
+            it in 1L..Int.MAX_VALUE.toLong() &&
+                (failure == null || failure.reason == LoginBridgeError.LOGIN_BUSINESS || failure.reason == LoginBridgeError.QR_FLOW)
+        }?.toInt()
+        if (attempt.exchanging) {
+            // 仅换票开始后、交付候选前标记换票失败。过期、拒绝与取消仍走原有终态。
+            val issue = when {
+                eventCode != null -> businessIssue(eventCode.toLong())
+                failure != null -> failure.loginIssue()
+                else -> LoginIssue.Unsuccessful
+            }
+            when (issue) {
+                null, LoginIssue.Refused, LoginIssue.QrExpired, LoginIssue.Expired -> Unit
+                else -> {
+                    // failed 事件和错误槽还会复用 JNI 负状态码。无独立错误码时只显示固定提示。
+                    val serverCode = listOfNotNull(code, details?.code, failure?.statusCode)
+                        .firstOrNull { it != 0L && it !in -17L..-10L }
+                    throw MobileExchangeFailure(issue, serverCode)
+                }
+            }
         }
+        if (eventCode != null) return QrEvent(id, "error", code = eventCode)
         throw failure ?: LoginBridgeFailure(LoginBridgeError.LOGIN_BUSINESS, -13)
     }
 
