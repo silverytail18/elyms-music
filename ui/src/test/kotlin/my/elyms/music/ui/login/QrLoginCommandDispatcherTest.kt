@@ -36,16 +36,42 @@ class QrLoginCommandDispatcherTest {
     }
 
     @Test fun openOnDeviceKeepsSessionOnFailureAndRejectsExpiredOrStaleLinks() {
-        val ready = QrLoginSnapshot(QrLoginState.ChallengeReady, "a", 100, launchUrl = "synthetic")
+        val link = "https://y.qq.com/m/client/qr_code_login/authorize.html?qrcode_id=example"
+        val ready = QrLoginSnapshot(QrLoginState.ChallengeReady, "a", 100, launchUrl = link)
         val port = FakeQrLoginPort(ready)
         val dispatcher = QrLoginCommandDispatcher(port)
         assertFalse(dispatcher.openOnDevice(ready, 1) { throw SecurityException() })
         assertTrue(port.snapshot === ready)
-        assertTrue(dispatcher.openOnDevice(ready, 99) { assertEquals("synthetic", it) })
+        assertTrue(dispatcher.openOnDevice(ready, 99) { assertEquals(link, it) })
         assertFalse(dispatcher.openOnDevice(ready, 100) { throw AssertionError() })
         port.setSnapshot(QrLoginSnapshot(QrLoginState.ChallengeReady, "b", 200, launchUrl = "new"))
         assertFalse(dispatcher.openOnDevice(ready, 2) { throw AssertionError() })
         assertTrue(port.submittedCommands.isEmpty())
+    }
+
+    @Test fun authorizationNormalizesOneIdentifierWithoutChangingTheTarget() {
+        val prefix = "https://y.qq.com/m/client/qr_code_login/authorize.html?qrcode_id="
+        assertEquals(prefix + "a~b%2Bc%2Fd%3De%26f", musicAuthorizationUrl(prefix + "a%7Eb%2Bc%2fd%3De%26f"))
+        assertEquals(prefix + "x%2By%20z", musicAuthorizationUrl(prefix + "x+y%20z"))
+        assertEquals(prefix + "s".repeat(512), musicAuthorizationUrl(prefix + "s".repeat(512)))
+        val ready = QrLoginSnapshot(QrLoginState.ChallengeReady, "a", 100, launchUrl = prefix + "x")
+        assertTrue(mapQrLoginUiState(ready, 0).detail.contains("电脑端"))
+    }
+
+    @Test fun invalidAuthorizationNeverReachesExternalApp() {
+        val prefix = "https://y.qq.com/m/client/qr_code_login/authorize.html?qrcode_id="
+        val invalid = listOf(
+            prefix.replace("https:", "http:") + "x", prefix.replace("y.qq.com", "y.qq.com.invalid") + "x",
+            prefix.replace("y.qq.com", "other@y.qq.com") + "x", prefix.replace(".html", ".html/") + "x",
+            prefix, prefix + "x&other=y", prefix + "x&qrcode_id=y", prefix + "x#fragment",
+            prefix + "%00", prefix + "%0a", prefix + "%20x", prefix + "%", prefix + "%ff",
+            prefix + "a".repeat(513), prefix + "%E4%B8%AD".repeat(171), prefix + "z".repeat(2049)
+        )
+        for (url in invalid) {
+            val ready = QrLoginSnapshot(QrLoginState.ChallengeReady, "a", 100, launchUrl = url)
+            val dispatcher = QrLoginCommandDispatcher(FakeQrLoginPort(ready))
+            assertFalse(dispatcher.openOnDevice(ready, 1) { throw AssertionError() })
+        }
     }
 
     @Test fun unavailableHasExplicitCopyAndNoStartAction() {

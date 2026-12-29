@@ -916,7 +916,9 @@ fn mobile_create(id: jlong) -> Result<String, jlong> {
                 return Err(attempt_protocol("本次尝试已有二维码"));
             }
             let client = state.client.clone();
-            Ok(async move { client.login.get_mobile_qr().await })
+            // QQ 音乐 App 接力使用 PC 会话。钉版以 QR 类型同时选择建码和换票平台，
+            // 不改共享尝试的默认平台，避免波及 OAuth 与 ptlogin。
+            Ok(async move { client.login.get_pc_qr().await })
         },
         |state, result| {
             let qr = result.map_err(|err| mobile_error(&err))?;

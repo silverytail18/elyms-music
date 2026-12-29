@@ -19,7 +19,12 @@ internal data class PollSpec(val intervalMs: Long = 1500, val limitMs: Long = 18
     init { require(intervalMs > 0 && limitMs in 1L..180_000L) }
 }
 
-internal class Challenge(val image: QrImage, val deadlineMs: Long? = null, val launchUrl: String? = null)
+internal class Challenge(
+    val image: QrImage,
+    val deadlineMs: Long? = null,
+    val launchUrl: String? = null,
+    val awaitSubscription: Boolean = false
+)
 
 internal class QrEvent(
     val attemptId: String, val type: String, val payload: QrPayload = QrPayload(),
@@ -194,7 +199,8 @@ internal class QrLoginMachine(
             synchronized(this) {
                 if (!valid(run)) return
                 challenge.deadlineMs?.let { run.deadline = minOf(it, run.deadline) }
-                if (!step(run, ChallengeReady, png, challenge.launchUrl)) return
+                // MQTT 必须等订阅确认后才允许扫码或同机拉起，避免错过单播授权。
+                if (!challenge.awaitSubscription && !step(run, ChallengeReady, png, challenge.launchUrl)) return
                 arm(run)
             }
             var retries = 0

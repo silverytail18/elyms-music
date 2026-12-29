@@ -34,6 +34,7 @@ internal class BridgeQrGateway(
     private class Attempt(val handle: LoginAttemptHandle, val deadline: Long) {
         var run: Deferred<Result<Unit>>? = null
         val pending = ArrayDeque<Event>()
+        var subscribed = false
         var exchanging = false
         var credential: JsonObject? = null
     }
@@ -48,25 +49,31 @@ internal class BridgeQrGateway(
         }
         val raw = qrCall(io) { bridge.createMobileQrJson(attempt.handle) }
         val image = wire.decodeFromString<Image>(raw)
-        return Challenge(
+        val challenge = Challenge(
             checkedQrImage(image.imagePngBase64, image.mime, image.qrcodeId),
-            launchUrl = bridge.buildMobileQrLaunchUrl(image.qrcodeId)
+            launchUrl = bridge.buildMobileQrLaunchUrl(image.qrcodeId),
+            awaitSubscription = true
         )
+        attempt.run = subscribe(attempt)
+        return challenge
     }
 
-    override suspend fun poll(attemptId: String, subscription: QrRequests.Subscription): QrEvent? {
-        val attempt = checkNotNull(attempts[attemptId])
-        val run = attempt.run ?: CoroutineScope(currentCoroutineContext()).async(io) {
+    private suspend fun subscribe(attempt: Attempt) =
+        CoroutineScope(currentCoroutineContext()).async(io) {
             runCatching {
                 val remaining = attempt.deadline - now()
                 check(remaining > 0)
                 bridge.runMobileQr(attempt.handle, remaining)
             }
-        }.also { attempt.run = it }
+        }
 
+    override suspend fun poll(attemptId: String, subscription: QrRequests.Subscription): QrEvent? {
+        val attempt = checkNotNull(attempts[attemptId])
+        val run = attempt.run ?: subscribe(attempt).also { attempt.run = it }
+
+        // 先取完成标志再抽干，防止最后一批入队恰好落在空读与任务返回之间。
+        val finished = run.isCompleted
         if (attempt.pending.isEmpty()) {
-            // 先取完成标志再抽干，防止最后一批入队恰好落在空读与任务返回之间。
-            val finished = run.isCompleted
             val events = wire.decodeFromString<List<Event>>(bridge.pollEventsJson(attempt.handle))
             attempt.pending.addAll(events)
             if (finished && events.isEmpty()) return failed(attemptId, attempt, null)
@@ -74,7 +81,12 @@ internal class BridgeQrGateway(
         while (attempt.pending.isNotEmpty()) {
             val event = attempt.pending.removeFirst()
             when (event.type) {
-                "connected", "subscribed" -> continue
+                "connected" -> continue
+                "subscribed" -> {
+                    attempt.subscribed = true
+                    // 同批已有扫码或终态时直接处理，避免短暂放行失效的深链。
+                    if (attempt.pending.isEmpty() && !finished) return QrEvent(attemptId, "waiting")
+                }
                 "scanned" -> return QrEvent(attemptId, "scanned")
                 "exchanging" -> {
                     attempt.exchanging = true
@@ -106,8 +118,8 @@ internal class BridgeQrGateway(
             LoginBridgeError.UNAVAILABLE -> throw failure
             LoginBridgeError.CANCELLED -> return QrEvent(id, "canceled")
             LoginBridgeError.NETWORK -> {
-                // 仅由机器决定下次 poll 是否重订。换票属于写操作，绝不重放。
-                if (!attempt.exchanging && details?.retryable == true) {
+                // 只重试尚未成功的订阅。单播授权无法保证补发，已订阅或换票后须显式新开。
+                if (!attempt.subscribed && !attempt.exchanging && details?.retryable == true) {
                     attempt.run = null
                     throw IOException("扫码连接中断")
                 }

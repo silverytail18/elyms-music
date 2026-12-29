@@ -829,10 +829,13 @@ fn mobile_fixture(env: &mut JNIEnv<'_>) -> i64 {
     let id = login_attempt_create(current(), JObject::null());
     let transport = MockApiTransport::new(|req| {
         let qqmusic_api::HttpBody::Json(body) = &req.body else { panic!() };
-        if body.get("qimeiParams").is_some() {
-            return Ok(mock_json_response(&req.url, serde_json::json!({})));
-        }
         assert_eq!(body["req_0"]["method"], "CreateQRCode");
+        assert_eq!(body["req_0"]["param"]["ct"], 19);
+        assert_eq!(body["req_0"]["param"]["cv"], 2201);
+        assert_eq!(body["comm"]["ct"], 23);
+        assert_eq!(body["comm"]["cv"], 0);
+        assert_eq!(body["comm"]["platform"], "yqq");
+        assert!(body["comm"].get("QIMEI36").is_none());
         Ok(mock_json_response(&req.url, serde_json::json!({
             "code": 0, "req_0": {"code": 0, "data": {
                 "qrcodeID": "synthetic", "qrcode": "data:image/png;base64,iVBORw0KGgo="
@@ -847,6 +850,18 @@ fn mobile_fixture(env: &mut JNIEnv<'_>) -> i64 {
         "qrcodeId": "synthetic", "imagePngBase64": "iVBORw0KGgo=", "mime": "image/png"
     }));
     id
+}
+
+#[test]
+fn music_app_qr_keeps_pc_type_until_observed_exchange() {
+    let mut env = TEST_VM.attach_current_thread().unwrap();
+    let id = mobile_fixture(&mut env);
+    let result = super::login::mobile_run(id, 180_000, |_, qr, _, _| async move {
+        assert!(matches!(qr.qr_type, qqmusic_api::models::login::QRLoginType::Pc));
+        Ok(mobile_success())
+    });
+    assert_eq!(result, Ok(LOGIN_OK));
+    assert_eq!(login_attempt_destroy(TEST_VM.get_env().unwrap(), JObject::null(), id), LOGIN_OK);
 }
 
 fn mobile_success() -> Vec<qqmusic_api::models::login::QRLoginResult> {

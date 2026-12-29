@@ -1,7 +1,6 @@
 package my.elyms.music.ui.login
 
 import android.content.Intent
-import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -134,7 +133,10 @@ fun QrLoginScreen(
         onOpen = renderedSnapshot.launchUrl?.let {
             {
                 openFailed = !dispatcher.openOnDevice(renderedSnapshot, clockElapsedMs()) { url ->
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.tencent.qqmusic"))
+                    val intent = Intent(Intent.ACTION_VIEW, musicAuthorizationUri(url))
+                        .setPackage("com.tencent.qqmusic")
+                        .addCategory(Intent.CATEGORY_BROWSABLE)
+                    context.startActivity(intent)
                 }
             }
         },
