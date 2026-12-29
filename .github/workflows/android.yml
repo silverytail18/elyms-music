@@ -68,8 +68,10 @@ jobs:
                     r"\s*\.setPackage\(target\)\.addCategory\(Intent\.CATEGORY_BROWSABLE\)")
           if len(re.findall(launch, browser.read_text())) != 1:
               raise SystemExit(f"::error file={browser}::Expected one package-scoped QQ/TIM launch")
-          # 同机扫码确认只允许这一处逐字匹配的 QQ 音乐拉起。
-          qr_launch = 'Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.tencent.qqmusic")'
+          # 同机扫码确认只允许这一处逐字匹配的 QQ 音乐拉起（FIX5 起经 qqmusic:// 应用内路由）。
+          qr_launch = ('Intent(Intent.ACTION_VIEW, musicAuthorizationUri(url))\n'
+                       '                        .setPackage("com.tencent.qqmusic")\n'
+                       '                        .addCategory(Intent.CATEGORY_BROWSABLE)')
           if qr_screen.read_text().count(qr_launch) != 1:
               raise SystemExit(f"::error file={qr_screen}::Expected one package-scoped QQ Music launch")
           login.read_text()  # Missing entry points must fail even when the scan finds no matches.
