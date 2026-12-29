@@ -91,7 +91,7 @@ fun mapQrLoginUiState(
                 attemptId = snapshot.attemptId,
                 headline = if (desktop) "请用手机 QQ 扫码" else "请用 QQ 音乐 App 扫码",
                 detail = if (desktop) "请用另一台设备上的 QQ 扫描二维码并确认登录。"
-                    else "可在本机打开 QQ 音乐确认，或用另一台设备扫码。",
+                    else "本次申请电脑端登录，可在本机打开 QQ 音乐确认，或用另一台设备扫码。",
                 showQr = true,
                 isLoading = false,
                 isSuccess = false,
@@ -108,7 +108,7 @@ fun mapQrLoginUiState(
             state = snapshot.state,
             attemptId = snapshot.attemptId,
             headline = "已扫码，待确认",
-            detail = if (desktop) "请在手机 QQ 中确认登录。" else "请在 QQ 音乐 App 中点击确认登录。",
+            detail = if (desktop) "请在手机 QQ 中确认登录。" else "请在 QQ 音乐 App 中确认本次电脑端登录。",
             showQr = false,
             isLoading = true,
             isSuccess = false,

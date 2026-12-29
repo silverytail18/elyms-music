@@ -215,7 +215,9 @@ class DesktopQrGatewayTest {
         fake.mobileAvailable = true
         port.submit(SwitchDriver(port.snapshot.attemptId, QrDriver.Mobile))
         runCurrent()
-        assertEquals("synthetic-launch", port.snapshot.launchUrl)
+        assertEquals(Starting, port.snapshot.state)
+        assertNull(port.snapshot.launchUrl)
+        assertEquals(2, fake.mobile)
         port.submit(Cancel(requireNotNull(port.snapshot.attemptId)))
         advanceUntilIdle()
         assertEquals(0, fake.polls)

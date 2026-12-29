@@ -57,7 +57,7 @@ class QrLoginCommandDispatcher(
     internal fun openOnDevice(rendered: QrLoginSnapshot, now: Long, open: (String) -> Unit): Boolean {
         if (!isCurrentSnapshot(rendered) || rendered.state != QrLoginState.ChallengeReady) return false
         if (rendered.attemptId.isNullOrBlank() || now >= (rendered.expiresAtMs ?: return false)) return false
-        val url = rendered.launchUrl?.takeIf { it.isNotBlank() } ?: return false
+        val url = rendered.launchUrl?.let(::musicAuthorizationUrl) ?: return false
         return try {
             open(url)
             true

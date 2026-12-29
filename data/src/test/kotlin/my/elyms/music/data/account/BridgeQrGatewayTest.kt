@@ -88,12 +88,9 @@ class BridgeQrGatewayTest {
         val machine = runtime.newQrLogin()
         machine.submit(Start)
         runCurrent()
-        val ready = machine.snapshot
-        assertEquals(ChallengeReady, ready.state)
-        assertEquals("synthetic-launch", ready.launchUrl)
-        assertEquals("iVBORw0KGgo=", ready.payload)
-        assertEquals(180_000L, ready.expiresAtMs)
-        advanceTimeBy(21)
+        assertEquals(Starting, machine.snapshot.state)
+        val id = requireNotNull(machine.snapshot.attemptId)
+        advanceTimeBy(11)
         assertEquals(Scanned, machine.snapshot.state)
         assertSame(machine, runtime.newQrLogin())
         advanceTimeBy(10)
@@ -104,7 +101,6 @@ class BridgeQrGatewayTest {
         assertEquals("合成昵称", pending.candidateNickname)
         assertNull(pending.launchUrl)
         assertEquals(2, probes)
-        val id = requireNotNull(ready.attemptId)
         machine.submit(ConfirmCandidate(id, "wrong"))
         runCurrent()
         assertTrue(store.read().rows.isEmpty())
@@ -121,9 +117,61 @@ class BridgeQrGatewayTest {
             assertEquals(100L, session.keyExpiresIn)
             assertTrue(SessionCredentialCodec.hasRequiredRefreshFields(session))
         })
-        assertEquals(listOf(179_990L), fake.limits)
+        assertEquals(listOf(180_000L), fake.limits)
         assertEquals(1, fake.cancelled)
         assertEquals(1, fake.destroyed)
+    }
+
+    @Test fun publishesImageAndLinkOnlyAfterSubscriptionAndKeepsOriginalDeadline() = runBlocking {
+        val fake = Fake()
+        val connected = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        fake.onRun = {
+            fake.events = """[{"type":"connected"}]"""
+            check(release.await(5, TimeUnit.SECONDS))
+        }
+        val allowSubscription = CountDownLatch(1)
+        fake.onDrain = {
+            connected.countDown()
+            check(allowSubscription.await(5, TimeUnit.SECONDS))
+        }
+        fake.onCancel = { release.countDown() }
+        val job = SupervisorJob()
+        val machine = AccountRuntime.assemble(
+            vault = vault, sender = sender, workerScope = CoroutineScope(job + Dispatchers.IO),
+            now = { 0L }, spec = PollSpec(intervalMs = 10), loginBridge = fake
+        ).newQrLogin()
+        try {
+            machine.submit(Start)
+            assertTrue(connected.await(5, TimeUnit.SECONDS))
+            assertEquals(Starting, machine.snapshot.state)
+            assertNull(machine.snapshot.launchUrl)
+            assertNull(machine.snapshot.payload)
+            fake.events = """[{"type":"subscribed"}]"""
+            allowSubscription.countDown()
+            withTimeout(5_000) { while (machine.snapshot.state == Starting) delay(10) }
+            val ready = machine.snapshot
+            assertEquals(ChallengeReady, ready.state)
+            assertEquals("synthetic-launch", ready.launchUrl)
+            assertEquals("iVBORw0KGgo=", ready.payload)
+            assertEquals(180_000L, ready.expiresAtMs)
+            machine.submit(Cancel(requireNotNull(ready.attemptId)))
+            withTimeout(5_000) { job.children.toList().joinAll() }
+            assertEquals(1, fake.destroyed)
+        } finally {
+            release.countDown()
+            job.cancelAndJoin()
+        }
+    }
+
+    @Test fun subscribedUnicastLossRequiresNewAttempt() = runTest {
+        val result = failedRun(
+            """[{"type":"subscribed"},{"type":"scanned"},{"type":"failed","code":-10}]""",
+            LoginBridgeFailure(LoginBridgeError.NETWORK, -10, """{"retryable":true}""")
+        )
+        assertEquals(Interrupted, result.state)
+        assertEquals(LoginIssue.Network, result.issue)
+        assertNull(result.launchUrl)
     }
 
     @Test fun cancelledRunCanReturnLateSuccessWithoutPublishingOrBlockingClose() = runBlocking {
@@ -255,7 +303,7 @@ class BridgeQrGatewayTest {
         }
         val machine = runtime(fake).newQrLogin()
         machine.submit(Start)
-        advanceTimeBy(21)
+        advanceTimeBy(11)
         assertEquals(Scanned, machine.snapshot.state)
         advanceTimeBy(10)
         assertEquals(Exchanging, machine.snapshot.state)
