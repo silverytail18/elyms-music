@@ -151,3 +151,8 @@
 - 第 4 项，离线旁证。在自有 scratch 以 6 个合成输入调用生产 .so 的建链 JNI，分别过上游 MobileLoginPolicy 和我方校验，再用 Android 15 的 Uri / JSONObject 核外层字符串和反向解析。6/6 内外层与参考一致，2 例内页发生规范化（波浪号、空格），无网络建码、扫码或会话材料。只验证 URL 形态，不验证官方应用能接收或授权。
 - 第 5 项，合成回归与交付。专用 scratch 独立编译八模块（R、BuildConfig、SystemClock 宿主替身），JUnit 枚举与各套实跑正数硬断言均通过。对账 FIX4，:data 223+2=225、:ui 256+2=258、:app 5+0=5、BridgeChecks 17+0=17、Rust host 28+1=29，合计 534 项，零失败零忽略。逐套件增量只在 BridgeQrGatewayTest、QrLoginCommandDispatcherTest 和 Rust PC 类型测试。clippy 全目标 -D warnings 与 JNI 符号 19/19 通过，Kotlin 仅两处原播放器警告。报告及 OPEN-ISSUES 第 51、52 项已回写。未跑 Gradle、CI 或真机，未合并、未推送。
 - 修复与报告提交 `3ffd525`，基线 `c41e2ec`，交付包 `/tmp/fix5-3ffd525.bundle` 通过 git bundle verify，SHA-256 为 `695fa7b0394e955f4ebdf78590461f1ee67fb3c0400e5ec1ed0b4d9ac2e91f20`。沿用 FIX4 做法，以独立日志提交记包校验值，含此日志的最终包按最终短提交号命名，SHA-256 随交付消息提供，避免包内校验值自引用。
+
+### 0.3.1 交付（2026-12-30，曳尔沐主会话收官）
+- FIX4 merge `c41e2ec`、FIX5 merge `b495fa7` 推送 CI 均全绿；FIX5 合并首跑 verify 红于 VIEW 守卫逐字串未对齐新 qqmusic:// 拉起构造，曳尔沐审读新拉起代码后对齐守卫许可串（`a99bffb`，本地守卫脚本实跑通过后提交），复跑全绿。
+- 版本提交 `90f5189`（0.3.1/code 8）推送 verify 全绿；收官 dispatch Android `52595467434`（verify/candidate/sign 全 success）、Native Bridge `52595473875`（host/android 全 success）。
+- 正式签名包 `elyms-music-e8-v0.3.1.apk`：38,081,068 B，SHA-256 `6910b950b9a621cb6ee5f0fdfa3ee0b1efb68169e5e38250248c55cf6d028d15` 与 sign 作业 SHA256SUMS 一致，证书指纹为专用密钥，二进制清单 0.3.1/code 8，包内 libelyms_bridge.so（7,926,192 B）在位——曳尔沐独立复验后已交付主对话。未动 main、未合 E7、未打 tag、未发 Release。真机复验（第 51/52 项）待银拾 K80。
